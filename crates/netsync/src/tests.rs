@@ -203,10 +203,9 @@ fn pair(joiner: &Node, host: &Node) {
 fn paired_and_synced(a: &Node, b: &Node) {
     a.wait(|| a.row(b).is_some_and(|row| row.last_sync_ms.is_some()));
     b.wait(|| b.row(a).is_some_and(|row| row.last_sync_ms.is_some()));
-    assert_eq!(a.store.received(b.id()), 1);
-    assert_eq!(b.store.received(a.id()), 1);
-    assert_eq!(a.store.acked(b.id()).unwrap(), 1);
-    assert_eq!(b.store.acked(a.id()).unwrap(), 1);
+    // With a session in each direction, the one with nothing to send can end first.
+    a.wait(|| a.store.received(b.id()) == 1 && a.store.acked(b.id()) == Ok(1));
+    b.wait(|| b.store.received(a.id()) == 1 && b.store.acked(a.id()) == Ok(1));
 }
 
 #[test]
