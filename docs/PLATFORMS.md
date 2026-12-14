@@ -3,8 +3,8 @@
 Tokencup was built and used on Windows first. This page says, for each system, what runs automatically, what still
 needs a person in front of a real desktop, and what is known not to work.
 
-State in December 2026: the macOS and Linux runs below are written but have not run yet, because the repository is
-not public. Until the first run is green, treat both systems as untested.
+State in December 2026: all runs below are green for 0.1.0. They use sample data on a machine without a user. Nobody has
+used Tokencup on macOS or Linux day to day, and the rows marked "Needs a person" are still open.
 
 ## What runs automatically
 

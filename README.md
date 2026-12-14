@@ -67,7 +67,7 @@ Make a shareable card for any week, month or custom range. From December 1 to Ja
 
 **Windows 10 / 11 (x64):** get the installer from [Releases](https://github.com/deepslit/tokencup/releases). It isn't code-signed yet, so Windows SmartScreen will warn you. If no release is listed yet, build from source.
 
-**macOS and Linux:** the code is written to support both, but nobody has tested the app there yet. Building from source and reporting what breaks is a real help.
+**macOS and Linux:** there is no download yet. Automated tests build the app, start it and import sample data on both systems, but nobody has used it there day to day. Building from source and [reporting what breaks](https://github.com/deepslit/tokencup/issues) is a real help. [What is tested and what is known not to work](docs/PLATFORMS.md).
 
 <details>
 <summary><b>Build from source</b></summary>

@@ -67,7 +67,7 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 **Windows 10 / 11（x64）：** 从 [Releases](https://github.com/deepslit/tokencup/releases) 下载安装包，国内用户也可以从 [Gitee](https://gitee.com/deepslit/tokencup/releases) 下载。安装包还没有代码签名，Windows SmartScreen 会弹出提醒。如果页面上还没有版本，请先从源码构建。
 
-**macOS 和 Linux：** 代码按支持这两个系统来写，但还没有人实际测试过。欢迎从源码构建，并告诉我们哪里有问题。
+**macOS 和 Linux：** 暂时没有安装包。自动测试会在这两个系统上打包、启动并导入示例数据，但还没有人在上面日常使用过。欢迎从源码构建，并[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
 
 <details>
 <summary><b>从源码构建</b></summary>
