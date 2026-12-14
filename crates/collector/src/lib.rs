@@ -110,6 +110,12 @@ fn add<S: UsageSource + 'static>(sources: &mut Vec<Box<dyn UsageSource>>, source
     }
 }
 
+/// Whether the tool left any files on this machine. Some sources are registered before
+/// their folder exists, so that a tool installed later is noticed.
+pub fn is_present(source: &dyn UsageSource) -> bool {
+    source.watch_roots().iter().any(|root| root.exists())
+}
+
 /// All sources detected on this machine, for the app shell to register.
 /// One line per source; keep this list sorted by module name.
 pub fn default_sources() -> Vec<Box<dyn UsageSource>> {

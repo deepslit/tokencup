@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::DateTime;
 use rusqlite::{Connection, Result};
-use tokencup_collector::{common::dir_from_env_or_home, default_sources};
+use tokencup_collector::{common::dir_from_env_or_home, default_sources, is_present};
 use tokencup_model::{Harness, QuotaSnapshot};
 
 use crate::{db, status::single_line, MISSING_DB};
@@ -49,7 +49,7 @@ pub(crate) fn report(path: Option<&Path>, now_ms: i64) -> String {
 
     let detected: BTreeSet<_> = default_sources()
         .into_iter()
-        .filter(|source| source.watch_roots().iter().any(|root| root.is_dir()))
+        .filter(|source| is_present(source.as_ref()))
         .map(|source| source.harness())
         .collect();
     lines.push("Sources (detected / data directory / retained events)".into());

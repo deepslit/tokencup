@@ -540,11 +540,14 @@ impl Workers {
                 worker.replays_checked = false;
             }
         }
+        let present: BTreeSet<_> = sources
+            .iter()
+            .filter(|source| tokencup_collector::is_present(source.as_ref()))
+            .map(|source| source.harness())
+            .collect();
         if let Ok(mut status) = state.status.lock() {
             for item in &mut status.sources {
-                item.detected = sources
-                    .iter()
-                    .any(|source| source.harness() == item.harness);
+                item.detected = present.contains(&item.harness);
             }
         }
     }
@@ -1163,6 +1166,25 @@ mod tests {
             .unwrap()
             .needs_timing_replay(harness, version)
             .unwrap());
+    }
+
+    #[test]
+    fn a_tool_counts_as_found_once_its_folder_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _receivers, _) = AppState::open(dir.path().join("tokencup.db")).unwrap();
+        let home = dir.path().join("kimi");
+        let sources: Vec<Arc<dyn UsageSource>> =
+            vec![Arc::new(tokencup_collector::kimi::KimiSource::new(&home))];
+        let found = || {
+            let status = state.status.lock().unwrap();
+            status.sources.iter().any(|source| source.detected)
+        };
+        let mut workers = Workers::new(Watchdog::default());
+        workers.update(&state, &sources, None);
+        assert!(!found());
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        workers.update(&state, &sources, None);
+        assert!(found());
     }
 
     #[test]
