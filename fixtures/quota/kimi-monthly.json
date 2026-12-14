@@ -1,0 +1,8 @@
+{
+  "usages": {
+    "limit_5h": {"used_ratio":0,"reset_time":1893456000},
+    "limit_month_total": {"used_ratio":"0.40","reset_time":"2030-02-01T00:00:00Z"},
+    "limit_month_code": {"used_ratio":0.35,"reset_time":"2030-02-01T00:00:00Z"},
+    "limit_7d": {"used_ratio":"NaN"}
+  }
+}

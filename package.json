@@ -1,0 +1,21 @@
+{
+  "name": "tokencup-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "packageManager": "pnpm@10.12.1",
+  "scripts": {
+    "release:version": "node scripts/release/index.mjs version",
+    "release:check": "node scripts/release/index.mjs check",
+    "release:key": "node scripts/release/index.mjs key",
+    "release:build": "node scripts/release/index.mjs build",
+    "release:mirror": "node scripts/release/index.mjs mirror",
+    "test:release": "node --test scripts/release/core.test.mjs scripts/release/mirror.test.mjs",
+    "dev": "pnpm --filter @tokencup/desktop dev",
+    "tauri": "pnpm --filter @tokencup/desktop tauri",
+    "app": "pnpm --filter @tokencup/desktop tauri dev --no-watch",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "contract": "cargo test -p tokencup-model export_bindings"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "auth_mode": "chatgpt",
+  "unknown": "keep me",
+  "OPENAI_API_KEY": null,
+  "tokens": {
+    "access_token": "fixture-codex-oauth",
+    "refresh_token": "fixture-codex-refresh"
+  }
+}

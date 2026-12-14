@@ -1,0 +1,7 @@
+{"type":"user","sessionId":"title-demo","timestamp":"2026-06-02T16:40:00Z","message":{"content":"Initial synthetic prompt"}}
+{"type":"agent-name","sessionId":"title-demo","agentName":"Generated agent name"}
+{"type":"summary","summary":"Generated summary"}
+{"type":"custom-title","sessionId":"title-demo","customTitle":"First custom title"}
+{"type":"custom-title","sessionId":"title-demo","customTitle":"Latest custom title","timestamp":"2026-06-02T17:00:00Z"}
+{"type":"ai-title","sessionId":"title-demo","aiTitle":"Later generated title"}
+{"type":"custom-title","sessionId":"another-session","customTitle":"Foreign title"}

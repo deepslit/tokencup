@@ -1,0 +1,8 @@
+{
+  "sessionId": "old-session",
+  "startTime": "2026-10-04T10:00:00Z",
+  "messages": [
+    {"id":"user","type":"user","content":"Review docs","timestamp":"2026-10-04T10:00:01Z"},
+    {"id":"answer","type":"gemini","model":"gemini-2.5-flash","tokens":{"input":100,"output":50},"timestamp":"2026-10-04T10:00:03.010Z"}
+  ]
+}

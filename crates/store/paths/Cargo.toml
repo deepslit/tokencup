@@ -1,0 +1,11 @@
+[package]
+name = "tokencup-paths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dirs = "7"
+
+[dev-dependencies]
+tempfile = "3"

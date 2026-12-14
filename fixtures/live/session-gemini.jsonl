@@ -1,0 +1,7 @@
+{"sessionId":"fixture-gemini","startTime":"2026-05-10T10:00:00Z"}
+{"id":"u1","type":"user","timestamp":"2026-05-10T10:00:01Z","content":[{"text":"Synthetic prompt"}]}
+{"id":"g1","type":"gemini","timestamp":"2026-05-10T10:00:05Z","model":"fixture-model","tokens":{"output":10}}
+{"id":"g1","type":"gemini","timestamp":"2026-05-10T10:00:06Z","model":"fixture-model","tokens":{"output":25}}
+{"id":"u2","type":"user","timestamp":"2026-05-10T10:00:30Z","content":"Synthetic discarded turn"}
+{"id":"g2","type":"gemini","timestamp":"2026-05-10T10:00:35Z","model":"fixture-model","tokens":{"output":100}}
+{"$rewindTo":"u2"}

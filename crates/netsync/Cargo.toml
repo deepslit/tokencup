@@ -1,0 +1,44 @@
+[package]
+name = "tokencup-netsync"
+description = "Authenticated peer-to-peer transport for Tokencup device summaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-support = []
+sync-lab = []
+
+[dependencies]
+tokencup-model.workspace = true
+blake2 = "0.10"
+chacha20poly1305 = "0.10"
+getrandom = "0.4"
+mdns-sd = { version = "0.18", default-features = false, features = ["async"] }
+serde.workspace = true
+serde_json.workspace = true
+snow = "0.10"
+socket2 = "0.6"
+spake2 = "0.4"
+tempfile = "3"
+thiserror.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[dev-dependencies]
+tokencup-peerdata.workspace = true
+tokencup-store.workspace = true
+rusqlite = "0.43.0"
+tokio = { version = "1", features = ["test-util"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }

@@ -1,0 +1,19 @@
+[package]
+name = "tokencup-peerdata"
+description = "Versioned, compressed multi-device usage summaries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokencup-model.workspace = true
+tokencup-store.workspace = true
+chrono = "0.4.45"
+iana-time-zone = "0.1"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
+serde_json.workspace = true
+serde.workspace = true
+zstd = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_System_Power"] }

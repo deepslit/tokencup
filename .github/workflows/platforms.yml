@@ -1,0 +1,176 @@
+name: Platform smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'crates/**'
+      - 'packages/**'
+      - 'fixtures/**'
+      - 'scripts/ci/**'
+      - '.cargo/**'
+      - '.github/workflows/platforms.yml'
+      - 'Cargo.*'
+      - 'rust-toolchain*'
+      - 'package.json'
+      - 'pnpm-*.yaml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packaged:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon, Intel Mac, and the oldest and newest Ubuntu we support.
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        # With -e and pipefail, so a command before `| tee` still fails its step.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        id: rust
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          key: ${{ matrix.os }}
+          cache-on-failure: true
+      - uses: pnpm/action-setup@v4
+        id: pnpm-setup
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: 22
+          cache: pnpm
+
+      # Every step below writes diagnostics/<its id>.log. The last step shows the end of it on failure.
+      - name: Prepare diagnostics
+        id: setup
+        run: |
+          mkdir -p diagnostics
+          {
+            host=$(rustc -vV | sed -n 's/^host: //p')
+            target=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+            echo "BUNDLE=$target/$host/release/bundle" >> "$GITHUB_ENV"
+            rustc -vV; node -v; uname -smr; echo "$target/$host"
+          } 2>&1 | tee diagnostics/setup.log
+      - name: Linux libraries and test tools
+        id: packages
+        if: runner.os == 'Linux'
+        run: |
+          {
+            sudo apt-get update
+            sudo apt-get install -y build-essential curl file wget libssl-dev libdbus-1-dev \
+              libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
+              xvfb xauth x11-utils openbox dbus-x11 imagemagick procps
+          } 2>&1 | tee diagnostics/packages.log
+      - name: Frontend packages
+        id: pnpm
+        run: pnpm install --frozen-lockfile 2>&1 | tee diagnostics/pnpm.log
+      - name: Test the smoke test
+        id: selftest
+        run: node scripts/ci/smoke.mjs --self-test 2>&1 | tee diagnostics/selftest.log
+
+      - name: Build unsigned bundles
+        id: build
+        # A broken self-test should not cost us the build.
+        if: ${{ !cancelled() && steps.pnpm.outcome == 'success' }}
+        env:
+          # The strip tool inside linuxdeploy can't read newer libraries. Our program is stripped already.
+          NO_STRIP: 'true'
+        run: |
+          formats=deb,appimage
+          if [[ "$RUNNER_OS" == macOS ]]; then formats=app,dmg; fi
+          pnpm tauri build --ci --no-sign --bundles "$formats" 2>&1 | tee diagnostics/build.log
+
+      # If only one bundle failed to build, the other one is still tested.
+      - name: Test the macOS app
+        id: app
+        timeout-minutes: 20
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.build.outcome != 'skipped' }}
+        run: |
+          {
+            app="$BUNDLE/macos/Tokencup.app"
+            if [[ ! -d "$app" ]]; then echo "No app bundle was built, see build.log"; exit 1; fi
+            tar -czf diagnostics/Tokencup.app.tar.gz -C "$BUNDLE/macos" Tokencup.app
+            exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+            file "$exe"
+            otool -L "$exe"
+            codesign -dv "$app" || true
+            node scripts/ci/smoke.mjs app "$exe"
+          } 2>&1 | tee diagnostics/app.log
+      - name: Check the disk image
+        id: dmg
+        timeout-minutes: 20
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.build.outcome != 'skipped' }}
+        run: |
+          {
+            image=("$BUNDLE"/dmg/*.dmg)
+            if [[ ! -s "${image[0]}" ]]; then echo "No disk image was built, see build.log"; exit 1; fi
+            hdiutil verify "${image[0]}"
+            mkdir -p "$RUNNER_TEMP/dmg"
+            hdiutil attach "${image[0]}" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+            ls -la "$RUNNER_TEMP/dmg"
+            test -d "$RUNNER_TEMP/dmg/Tokencup.app"
+            hdiutil detach "$RUNNER_TEMP/dmg" || true
+          } 2>&1 | tee diagnostics/dmg.log
+
+      - name: Test the deb package
+        id: deb
+        timeout-minutes: 20
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build.outcome != 'skipped' }}
+        run: |
+          {
+            package=("$BUNDLE"/deb/*.deb)
+            if [[ ! -s "${package[0]}" ]]; then echo "No deb package was built, see build.log"; exit 1; fi
+            dpkg-deb -I "${package[0]}"
+            dpkg-deb -c "${package[0]}"
+            # The tray library is loaded at run time, and without it the app stops at start. This
+            # runner has it from the build, so check that the package asks for it.
+            dpkg-deb -f "${package[0]}" Depends | grep appindicator ||
+              { echo "The deb package does not depend on the tray library"; exit 1; }
+            sudo apt-get install -y "${package[0]}"
+            if ldd /usr/bin/tokencup | grep 'not found'; then echo "Libraries are missing"; exit 1; fi
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- \
+              bash -c 'openbox > diagnostics/openbox.log 2>&1 & node scripts/ci/smoke.mjs deb /usr/bin/tokencup'
+          } 2>&1 | tee diagnostics/deb.log
+      - name: Test the AppImage, unpacked because runners have no FUSE
+        id: appimage
+        timeout-minutes: 20
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build.outcome != 'skipped' }}
+        run: |
+          {
+            image=("$BUNDLE"/appimage/*.AppImage)
+            if [[ ! -s "${image[0]}" ]]; then echo "No AppImage was built, see build.log"; exit 1; fi
+            (cd "$RUNNER_TEMP" && "${image[0]}" --appimage-extract > /dev/null)
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- \
+              bash -c 'openbox > diagnostics/openbox.log 2>&1 & node scripts/ci/smoke.mjs appimage "$1"' smoke "$RUNNER_TEMP/squashfs-root/AppRun"
+          } 2>&1 | tee diagnostics/appimage.log
+
+      - name: Name the failed steps in the summary
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: node scripts/ci/report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tokencup-${{ matrix.os }}-${{ runner.arch }}
+          retention-days: 7
+          path: |
+            diagnostics/
+            ${{ env.BUNDLE }}/dmg/*.dmg
+            ${{ env.BUNDLE }}/deb/*.deb
+            ${{ env.BUNDLE }}/appimage/*.AppImage

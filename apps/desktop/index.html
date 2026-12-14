@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/tokencup.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tokencup</title>
+    <script>
+      // UI preferences saved under the old name (docs/design/BRAND.md): copied once, before anything in this window
+      // reads the new keys. The old ones stay for an older build. A value already saved under the new name wins, and
+      // the mark keeps a preference cleared later from coming back. Every window loads this page, the widget too.
+      ["localStorage", "sessionStorage"].forEach(function (name) {
+        try {
+          var s = window[name];
+          if (s.getItem("tokencup.copiedOldKeys")) return;
+          Object.keys(s).forEach(function (k) {
+            if (k.indexOf("ccpulse.") !== 0 || k.indexOf("ccpulse.mock.") === 0) return;
+            var to = "tokencup." + k.slice(8);
+            if (s.getItem(to) === null) s.setItem(to, s.getItem(k));
+          });
+          s.setItem("tokencup.copiedOldKeys", "1");
+        } catch (e) {}
+      });
+    </script>
+    <script>
+      // Apply the theme before first paint to avoid a flash.
+      (function () {
+        try {
+          var pref = localStorage.getItem("tokencup.theme") || "system";
+          var dark = pref === "dark" || (pref === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          var palette = localStorage.getItem("tokencup.palette");
+          if (palette) document.documentElement.dataset.palette = palette;
+          if (location.pathname.indexOf("/widget") === 0) document.documentElement.dataset.surface = "widget";
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Keep recovery independent of the module graph, stylesheets and translations. -->
+    <style>
+      #tc-recovery { position:fixed; inset:0; z-index:999; display:grid; place-content:center; justify-items:center;
+        gap:14px; padding:20px; font:14px/1.6 system-ui,sans-serif; text-align:center; background:#f6f6f7; color:#25272b }
+      #tc-recovery[hidden] { display:none }
+      #tc-recovery strong { font-size:20px }
+      #tc-recovery button { appearance:none; border:0; cursor:pointer; background:#25272b; color:white;
+        border-radius:20px; padding:8px 24px; font:600 14px/1.5 system-ui,sans-serif; outline-offset:2px }
+      #tc-recovery button:focus-visible { outline:2px solid #e2633c }
+      html[data-theme="dark"] #tc-recovery { background:#15161a; color:#eee }
+      html[data-theme="dark"] #tc-recovery button { background:#eee; color:#191a20 }
+      #tc-recovery.compact { padding:0; border-radius:12px }
+      #tc-recovery.compact strong, #tc-recovery.compact span { display:none }
+      #tc-recovery.compact button { font-size:12px; padding:3px 10px }
+    </style>
+    <section id="tc-recovery" role="alert" hidden>
+      <strong>Tokencup</strong><span></span><button type="button"></button>
+    </section>
+    <script>
+      (function () {
+        var panel = document.getElementById("tc-recovery");
+        var button = panel.querySelector("button");
+        if (location.pathname.indexOf("/widget") === 0) panel.className = "compact";
+        button.onclick = function () { location.reload(); };
+        function show(failed) {
+          var en = document.documentElement.lang === "en";
+          try { en = (localStorage.getItem("tokencup.lang") || "").indexOf("en") === 0; } catch (e) {}
+          var text = failed
+            ? (en ? "This window couldn't load. Try reopening it." : "窗口加载失败，请重新加载。")
+            : (en ? "This window is taking longer than usual to load." : "窗口加载时间较长，你可以继续等待或重试。");
+          panel.lang = en ? "en" : "zh-CN";
+          panel.querySelector("span").textContent = text;
+          button.textContent = en ? "Retry" : "重试";
+          button.title = text;
+          panel.hidden = false;
+        }
+        var slow = setTimeout(function () { show(false); }, 8000);
+        function stop() {
+          clearTimeout(slow);
+          window.removeEventListener("error", bootError, true);
+        }
+        function bootError(event) {
+          if (event.target === window || event.target.tagName === "SCRIPT") failed();
+        }
+        function failed() {
+          stop();
+          show(true);
+        }
+        window.addEventListener("error", bootError, true);
+        window.addEventListener("tokencup:failed", failed);
+        window.addEventListener("tokencup:mounted", function () {
+          stop();
+          panel.hidden = true;
+        }, { once: true });
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

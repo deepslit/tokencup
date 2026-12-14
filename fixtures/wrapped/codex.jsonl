@@ -1,0 +1,8 @@
+{"type":"session_meta","timestamp":"2026-06-02T15:00:00Z","payload":{"id":"codex-demo"}}
+{"type":"response_item","timestamp":"2026-06-02T15:00:01Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>internal</environment_context>"},{"type":"input_text","text":"<user_instructions>internal</user_instructions>"}]}}
+{"type":"response_item","timestamp":"2026-06-02T16:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}}
+{"type":"event_msg","timestamp":"2026-06-02T16:00:00Z","payload":{"type":"user_message","message":"continue"}}
+{"type":"compacted","timestamp":"2026-06-02T16:01:00Z","payload":{"message":"internal"}}
+{"type":"event_msg","timestamp":"2026-06-02T16:01:01Z","payload":{"type":"context_compacted"}}
+{"type":"event_msg","timestamp":"2026-06-02T16:10:00Z","payload":{"type":"context_compacted"}}
+{"type":"event_msg","timestamp":"2026-06-02T17:02:01Z","payload":{"type":"user_message","message":"Continue https://example.test/synthetic"}}

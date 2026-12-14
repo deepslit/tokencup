@@ -1,0 +1,11 @@
+{"sessionId":"g-session","startTime":"2026-10-04T10:00:00Z","lastUpdated":"2026-10-04T10:00:00Z","gitBranch":"main"}
+{"$set":{"messages":[{"id":"context","type":"user","content":[{"text":"<session_context>Injected workspace text</session_context>"}]}]}}
+{"id":"command","type":"user","content":"/model"}
+{"id":"u1","type":"user","timestamp":"2026-10-04T10:00:01Z","content":[{"text":"Fix the build"}]}
+{"id":"g1","type":"gemini","timestamp":"2026-10-04T10:00:02Z","model":"gemini-2.5-pro","tokens":{"input":8522,"output":1,"cached":3138,"thoughts":5}}
+{"id":"g1","type":"gemini","timestamp":"2026-10-04T10:00:03.125Z","model":"gemini-2.5-pro","tokens":{"input":8522,"output":29,"cached":3138,"thoughts":405},"toolCalls":[{"name":"read_file"},{"name":"read_file"}]}
+{"id":"discard","type":"gemini","timestamp":"2026-10-04T10:00:04Z","tokens":{"input":10}}
+{"$rewindTo":"discard"}
+{"id":"empty","type":"gemini","timestamp":"2026-10-04T10:00:05Z","tokens":{"input":0,"cached":0}}
+{"id":"cache","type":"gemini","timestamp":"2026-10-04T10:00:06Z","model":"gemini-2.5-flash","tokens":{"cached":5000}}
+{"$set":{"lastUpdated":"2026-10-04T10:30:00Z"}}

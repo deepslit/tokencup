@@ -1,0 +1,47 @@
+{
+  "requests": [
+    {
+      "id": "first",
+      "type": "craft",
+      "state": "complete",
+      "startedAt": 1795657325993,
+      "messages": ["prompt", "answer"],
+      "usage": {
+        "inputTokens": 1000,
+        "outputTokens": 50,
+        "cacheTokens": 600,
+        "cachedWriteTokens": 100,
+        "credit": 1.5
+      },
+      "completedAt": 1795657326103
+    },
+    {
+      "id": "pending",
+      "type": "craft",
+      "state": "running",
+      "startedAt": 1795657325993,
+      "messages": [],
+      "usage": {
+        "inputTokens": 150,
+        "outputTokens": 14,
+        "cacheTokens": 100,
+        "cachedWriteTokens": 0,
+        "credit": 1.5
+      }
+    },
+    {
+      "id": "older",
+      "type": "craft",
+      "state": "complete",
+      "startedAt": 1795657325993,
+      "messages": ["../outside"],
+      "usage": {
+        "inputTokens": 500,
+        "outputTokens": 7,
+        "cacheTokens": 400,
+        "cachedWriteTokens": 0,
+        "credit": 1.5
+      }
+    }
+  ]
+}

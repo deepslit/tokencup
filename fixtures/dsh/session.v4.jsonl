@@ -1,0 +1,5 @@
+{"type":"session","version":4,"id":"dsh-demo","createdAt":1700000000000,"cwd":"D:\\demo\\","delegationDepth":1,"gitBranch":"feature/demo"}
+{"type":"user/message","time":1700000000100,"data":{"source":{"kind":"system"},"content":[{"type":"text","text":"Injected context"}]}}
+{"type":"user/message","time":1700000000200,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"Run the demo checks"}]}}
+{"type":"step/start","seq":1,"time":1700000001000,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":2,"time":1700000004000,"data":{"turn":1,"step":1,"message":{"role":"assistant","id":"reply1","source":{"kind":"model","provider":"deepseek-account","model":"global:deepseek-flash"},"content":[{"type":"text","text":"Checked"},{"type":"tool-call","name":"test"},{"type":"tool-call","name":"test"}]},"usage":{"inputTokens":100,"outputTokens":50,"cacheReadTokens":900,"cacheWriteTokens":5,"reasoningTokens":20},"stream":[{"time":1700000001500,"time0":1700000001200},{"time":1700000001700}]}}

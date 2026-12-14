@@ -1,0 +1,7 @@
+{"type":"message","id":"meta","sessionId":"s1","timestamp":1795657325993,"role":"user","cwd":"G:\\work\\sample\\","gitBranch":"main","content":[{"type":"input_text","text":"Synthetic injected context"}],"providerData":{"isMeta":true}}
+{"type":"message","id":"user","sessionId":"s1","timestamp":1795657325993,"role":"user","content":[{"type":"input_text","text":"Add synthetic parser coverage"}]}
+{"type":"reasoning","id":"r","sessionId":"s1","timestamp":1795657325993,"providerData":{"messageId":"m1","stepSeq":1,"model":"gpt-demo"}}
+{"type":"function_call","id":"c0","sessionId":"s1","timestamp":1795657325993,"callId":"call-read","name":"Read","providerData":{"messageId":"m1","stepSeq":1,"model":"gpt-demo"}}
+{"type":"function_call","id":"c1","sessionId":"s1","timestamp":1795657325993,"callId":"call-bash","name":"Bash","providerData":{"messageId":"m1","stepSeq":1,"model":"gpt-demo","requestModelId":"custom-local:gpt-demo","rawUsage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_cache_hit_tokens":1000,"completion_thinking_tokens":3}}}
+{"type":"message","id":"a1","sessionId":"s1","timestamp":1795657326093,"role":"assistant","content":[{"type":"output_text","text":"Fixture response"}],"providerData":{"messageId":"m1","stepSeq":2,"model":"glm-demo","usage":{"inputTokens":500,"outputTokens":7,"inputTokensDetails":[{"cached_tokens":400}]}}}
+{"type":"ai-title","id":"title","sessionId":"s1","timestamp":1795657325993,"aiTitle":"Collector test session"}

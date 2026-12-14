@@ -1,0 +1,12 @@
+{"timestamp":"2026-12-07T09:59:59Z","type":"session_meta","payload":{"id":"thread-delayed","model":"gpt-fixture"}}
+{"timestamp":"2026-12-07T10:00:00Z","type":"event_msg","payload":{"type":"turn_started"}}
+{"timestamp":"2026-12-07T10:00:12Z","type":"response_item","payload":{"type":"reasoning"}}
+{"timestamp":"2026-12-07T10:00:24.300Z","type":"response_item","payload":{"type":"function_call","name":"first"}}
+{"timestamp":"2026-12-07T10:00:24.384Z","type":"response_item","payload":{"type":"custom_tool_call","name":"second"}}
+{"timestamp":"2026-12-07T10:00:24.484Z","type":"response_item","payload":{"type":"custom_tool_call_output"}}
+{"timestamp":"2026-12-07T10:00:24.600Z","type":"token_usage_record","payload":{}}
+{"timestamp":"2026-12-07T10:00:24.764Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":1146,"reasoning_output_tokens":300}}}}
+{"timestamp":"2026-12-07T10:00:25Z","type":"response_item","payload":{"type":"function_call_output"}}
+{"timestamp":"2026-12-07T10:00:27Z","type":"response_item","payload":{"type":"reasoning"}}
+{"timestamp":"2026-12-07T10:00:28.900Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":1246}}}}
+{"timestamp":"2026-12-07T10:00:29Z","type":"response_item","payload":{"type":"message","role":"assistant"}}

@@ -1,0 +1,10 @@
+{
+  // Gemini accepts comments in user settings.
+  "security": {
+    "auth": {
+      "selectedType": "oauth-personal", /* restore this selector */
+      "useExternal": false
+    }
+  },
+  "ui": { "theme": "test", "literal": "keep // and /* inside strings" }
+}

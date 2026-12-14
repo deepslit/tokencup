@@ -1,0 +1,33 @@
+# The dashboard can call every command except the widget's internal frame callback.
+
+[[permission]]
+identifier = "dashboard"
+description = "Query and manage Tokencup from the dashboard"
+commands.allow = [
+    "get_overview", "get_projects", "get_project", "get_git_projects", "get_commits", "get_git_summary", "merge_projects", "split_project",
+    "rename_project", "set_project_hidden", "get_project_rules", "delete_project_rule",
+    "get_project_suggestions", "get_merge_candidates", "get_sessions", "rate_session", "get_model_stats",
+    "get_requests", "get_breakdown", "get_series",
+    "get_update_status", "check_for_update", "install_update", "skip_update", "open_release_page",
+    "get_price_status", "refresh_prices", "set_manual_price",
+    "get_quotas", "get_quota_shares", "get_quota_weights",
+    "quotas_page_opened", "refresh_quotas", "get_providers", "save_provider", "delete_provider",
+    "set_provider_quota", "sync_providers",
+    "get_live", "get_live_sessions", "get_resources", "get_heatmap", "get_rhythm",
+    "get_subscription_roi", "get_subscription_history", "get_detected_plans", "get_recap",
+    "get_year_wrapped", "get_wrapped_agent_prompt", "import_wrapped_agent", "clear_year_wrapped",
+    "get_history_sources", "set_history_source_enabled",
+    "get_sync_status", "sync_now", "get_settings", "set_settings", "get_desktop_status", "retry_desktop_settings", "show_widget",
+    "get_devices", "start_pairing", "cancel_pairing", "pair_device", "unpair_device", "add_device_address",
+    "hide_widget", "show_widget_menu", "open_main_window", "save_png",
+]
+
+[[permission]]
+identifier = "widget"
+description = "Read widget data, adjust widget settings, open the dashboard"
+commands.allow = [
+    "get_live", "get_live_sessions", "get_resources", "get_overview", "get_quotas", "get_quota_shares",
+    "get_providers", "get_devices",
+    "get_settings", "set_settings", "hide_widget", "widget_frame_ready", "fit_widget", "show_widget_menu", "open_main_window",
+    "get_subscription_roi", "get_detected_plans",
+]

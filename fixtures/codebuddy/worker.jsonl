@@ -1,0 +1,1 @@
+{"type":"function_call","id":"c9","sessionId":"agent-session","timestamp":1795657326193,"callId":"worker-call","name":"Read","providerData":{"messageId":"m1","stepSeq":1,"model":"gpt-demo","rawUsage":{"prompt_tokens":50,"completion_tokens":2,"prompt_cache_hit_tokens":10}}}

@@ -1,0 +1,5 @@
+{"type":"turn_context","timestamp":"2026-05-10T10:00:01Z","payload":{"turn_id":"fixture-turn","model":"fixture-model","effort":"xhigh"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:02Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":99999},"last_token_usage":{"input_tokens":600,"cached_input_tokens":400,"output_tokens":50},"model_context_window":8192}}}
+{"type":"compacted","timestamp":"2026-05-10T10:00:03Z","payload":{}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:04Z","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:05Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":128,"output_tokens":10},"model_context_window":8192}}}

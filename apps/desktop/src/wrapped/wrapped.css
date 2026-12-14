@@ -1,0 +1,62 @@
+/* Year Wrapped — ambient animations (CSS so html[data-paused] stops them). */
+@keyframes wb-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+/* ambient loops settle: a few cycles while the slide is fresh, then the page is still (idle CPU/GPU ≈ 0) */
+.wb-float { animation: wb-float 4.2s ease-in-out 3; }
+
+@keyframes wm-wobble {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg) translateY(-2px); }
+}
+.wm-wobble { display: inline-block; animation: wm-wobble 1.6s ease-in-out 4; transform-origin: 50% 90%; }
+
+/* one sweep of the gradient when the title appears, then it rests (was: a 6 s repaint loop, forever) */
+@keyframes wb-shine {
+  from { background-position: 0% center; }
+  to { background-position: 100% center; }
+}
+.wb-shine {
+  background: linear-gradient(90deg, #ffd58a, #ff7aa8, #a99bff, #ffd58a);
+  background-size: 200% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  background-position: 100% center;
+  animation: wb-shine 2.4s cubic-bezier(0.4, 0, 0.2, 1) 1 both;
+}
+
+@keyframes wb-twinkle {
+  0%, 100% { opacity: 0.15; }
+  50% { opacity: 0.9; }
+}
+.wb-star { position: absolute; border-radius: 9999px; background: white; opacity: 0.5; animation: wb-twinkle 3s ease-in-out 4 backwards; }
+
+@keyframes wb-bob {
+  0%, 100% { transform: translateY(0) rotate(-4deg); }
+  50% { transform: translateY(-14px) rotate(4deg); }
+}
+.wb-bob { animation: wb-bob 1.8s ease-in-out infinite; }
+
+@keyframes wb-scan {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+.wb-scan { animation: wb-scan 1.6s cubic-bezier(0.6, 0, 0.4, 1) infinite; }
+
+/* the slide background settles in once (was: a 14 s full-screen transform loop with a permanent layer) */
+@keyframes wb-drift {
+  from { transform: translate(3%, -2%) scale(1.06); }
+  to { transform: none; }
+}
+.wb-drift { animation: wb-drift 2.8s cubic-bezier(0.2, 0.8, 0.2, 1) 1 both; }
+
+/* tap zones: the left strip goes back, the rest forward */
+.wb-tap { cursor: pointer; }
+.wb-main[data-back="true"] .wb-tap { cursor: w-resize; }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-bob, .wb-scan, .wb-drift) { animation: none; }
+}
+html[data-motion="off"] :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-bob, .wb-scan, .wb-drift) { animation: none; }

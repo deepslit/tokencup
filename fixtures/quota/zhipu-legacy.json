@@ -1,0 +1,6 @@
+{
+  "success": true,
+  "data": {"limits": [
+    {"type":"tokens_limit","percentage":36,"nextResetTime":1893456000000}
+  ]}
+}

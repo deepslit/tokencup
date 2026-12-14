@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["apps/desktop/src-tauri", "crates/*", "crates/store/paths"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokencup-paths = { path = "crates/store/paths" }
+tokencup-model = { path = "crates/model" }
+tokencup-store = { path = "crates/store" }
+tokencup-pricing = { path = "crates/pricing" }
+tokencup-collector = { path = "crates/collector" }
+tokencup-quota = { path = "crates/quota" }
+tokencup-resources = { path = "crates/resources" }
+tokencup-insights = { path = "crates/insights" }
+tokencup-wrapped = { path = "crates/wrapped" }
+tokencup-netsync = { path = "crates/netsync" }
+tokencup-peerdata = { path = "crates/peerdata" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+anyhow = "1"
+ts-rs = "10"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true

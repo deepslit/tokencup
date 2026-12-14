@@ -1,0 +1,8 @@
+# Keep this prelude and the inline comments.
+model = 'official-model' # retain this comment
+approval_policy = "never"
+
+[model_providers.other]
+name = "Existing provider"
+base_url = "https://other.example.invalid"
+wire_api = "responses"

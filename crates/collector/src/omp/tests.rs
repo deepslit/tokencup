@@ -1,0 +1,168 @@
+// Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
+// Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+
+use tokencup_model::MemorySink;
+
+use super::*;
+
+const OMP: &str = include_str!("../../../../fixtures/omp/usage.jsonl");
+
+#[test]
+fn imports_title_slot_and_off_thread_usage_with_measured_timing() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    fs::write(&path, OMP).unwrap();
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!(stats.events_inserted, 2);
+    assert_eq!(source.sync(&mut sink).files_changed, 0);
+    let session = &sink.sessions[&(Harness::Omp, "omp-demo".into())];
+    assert!(session.cwd.is_none());
+    assert_eq!(session.title.as_deref(), Some("Oh My Pi demo"));
+    let event = &sink.events["omp:assistant:1700000001500:request"];
+    assert_eq!(event.latency_ms, Some(1035));
+    assert_eq!(event.ttft_ms, Some(410));
+    assert!(!event.timing_estimated);
+    assert_eq!(event.tokens.input, 5);
+    assert_eq!(event.tokens.cache_read, 6);
+    assert_eq!(event.tokens.reasoning, 1);
+    assert!(sink.events["omp:model_usage:1700000002000:judge"].is_error);
+}
+
+#[test]
+fn append_reuses_header_and_shorter_rewrite_keeps_the_id() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    fs::write(&path, OMP).unwrap();
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    assert_eq!(source.sync(&mut sink).events_inserted, 2);
+    let appended = r#"{"type":"model_usage","id":"late","timestamp":"2023-11-14T22:13:24Z","model":"late","usage":{"input":10}}"#;
+    writeln!(
+        OpenOptions::new().append(true).open(&path).unwrap(),
+        "{appended}"
+    )
+    .unwrap();
+    assert_eq!(source.sync(&mut sink).events_inserted, 1);
+    assert_eq!(
+        sink.events["omp:model_usage:1700000004000:late"].session_id,
+        "omp-demo"
+    );
+    fs::write(
+        &path,
+        format!(
+            "{}\n{appended}\n",
+            OMP.lines().take(2).collect::<Vec<_>>().join("\n")
+        ),
+    )
+    .unwrap();
+    let result = source.sync(&mut sink);
+    assert_eq!((result.files_changed, result.events_inserted), (1, 0));
+}
+
+#[test]
+fn validates_profile_components() {
+    assert_eq!(parser::profile(Some(" work-1 ")), Some(Some("work-1")));
+    assert_eq!(parser::profile(Some("default")), Some(None));
+    assert_eq!(parser::profile(Some("../bad")), None);
+    assert_eq!(parser::profile(Some("com1.profile")), None);
+}
+
+#[test]
+fn picks_up_a_title_slot_edit_alongside_an_append() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    let padding = " ".repeat(5000);
+    fs::write(&path, format!("{OMP}{padding}\n")).unwrap();
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    assert_eq!(source.sync(&mut sink).events_inserted, 2);
+    let content = OMP.replace("Oh My Pi demo", "Edited title!");
+    fs::write(&path, format!("{content}{padding}\n{{\"type\":\"model_usage\",\"id\":\"new\",\"usage\":{{\"input\":1}}}}\n")).unwrap();
+    assert_eq!(source.sync(&mut sink).events_inserted, 1);
+    assert_eq!(
+        sink.sessions[&(Harness::Omp, "omp-demo".into())]
+            .title
+            .as_deref(),
+        Some("Edited title!")
+    );
+}
+
+/// Model keys by entry id.
+fn models(sink: &MemorySink) -> Vec<(&str, &str)> {
+    let mut models: Vec<_> = sink
+        .events
+        .iter()
+        .map(|(id, event)| (id.rsplit(':').next().unwrap(), event.model.as_str()))
+        .collect();
+    models.sort_unstable();
+    models
+}
+
+const TIERS: &str = include_str!("../../../../fixtures/omp/service-tiers.jsonl");
+const TIER_MODELS: [(&str, &str); 16] = [
+    ("a1", "gpt-demo"),
+    ("a2", "gpt-demo [Fast?]"),
+    ("a3", "openrouter/claude-demo"),
+    ("a4", "claude-demo [Ultrafast?]"),
+    ("a5", "gpt-demo [Fast]"),
+    ("a6", "gpt-demo [Standard]"),
+    ("a7", "gpt-demo [Flex]"),
+    ("a8", "gpt-demo"),
+    ("a9", "gpt-demo"),
+    ("b1", "gemini-demo"),
+    ("b2", "other-demo"),
+    ("c1", "gpt-demo"),
+    ("c2", "gpt-demo [Fast?]"),
+    ("c3", "claude-demo [Fast?]"),
+    ("c4", "gpt-demo"),
+    ("m1", "gpt-demo"),
+];
+
+#[test]
+fn reads_served_tiers_first_and_settings_only_as_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    fs::write(&path, TIERS).unwrap();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!(models(&sink), TIER_MODELS);
+
+    // The setting survives a checkpoint between any two lines.
+    let mut sink = MemorySink::default();
+    fs::write(&path, "").unwrap();
+    for line in TIERS.lines() {
+        writeln!(
+            OpenOptions::new().append(true).open(&path).unwrap(),
+            "{line}"
+        )
+        .unwrap();
+        assert!(source.sync(&mut sink).errors.is_empty());
+    }
+    assert_eq!(models(&sink), TIER_MODELS);
+}
+
+#[test]
+fn usage_replay_reads_only_sessions_that_name_a_tier() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("tiers.jsonl"), TIERS).unwrap();
+    fs::write(root.path().join("plain.jsonl"), OMP).unwrap();
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    let stats =
+        crate::common::with_replay_scope(crate::ReplayScope::Usage, || source.sync(&mut sink));
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!((stats.files_scanned, stats.files_changed), (2, 1));
+    let marked: Vec<_> = TIER_MODELS
+        .into_iter()
+        .filter(|(_, model)| model.ends_with(']'))
+        .collect();
+    assert_eq!(models(&sink), marked);
+}

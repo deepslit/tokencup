@@ -1,0 +1,8 @@
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.ai/coding/v1"
+
+[providers."managed:kimi-code".oauth]
+storage = "file"
+key = "oauth/kimi-code-synthetic"
+oauth_host = "https://auth.kimi.ai"

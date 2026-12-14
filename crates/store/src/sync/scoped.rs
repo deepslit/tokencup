@@ -1,0 +1,862 @@
+use std::cell::RefCell;
+
+use tokencup_collector::{legacy_parser_version, ReplayScope, ReplayVersions};
+use tokencup_model::CaptureBatch;
+
+use super::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayJob {
+    Legacy(u32),
+    Scoped(ReplayScope, u32),
+}
+
+impl ReplayJob {
+    pub fn scope(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "legacy",
+            Self::Scoped(scope, _) => scope.as_str(),
+        }
+    }
+
+    pub fn affects_usage(self) -> bool {
+        !matches!(self, Self::Scoped(ReplayScope::Capture, _))
+    }
+
+    fn prefix(self) -> String {
+        let version = match self {
+            Self::Legacy(version) | Self::Scoped(_, version) => version,
+        };
+        format!("{REPLAY_PREFIX}{}.{version}.", self.scope())
+    }
+
+    fn bounds(self, harness: Harness) -> (String, String) {
+        let (start, end) = cursor_bounds(harness);
+        let prefix = self.prefix();
+        (format!("{prefix}{start}"), format!("{prefix}{end}"))
+    }
+}
+
+impl Store {
+    /// Whether retained usage of this tool still waits for its parser replay,
+    /// including one this build has not prepared yet.
+    pub fn usage_replay_pending(&self, harness: Harness) -> StoreResult<bool> {
+        let version = tokencup_collector::replay_versions(harness).usage;
+        if version == 0 {
+            return Ok(false);
+        }
+        match self.kv_get::<Progress>(&progress_key(harness, ReplayScope::Usage))? {
+            Some(progress) if progress.version >= version => Ok(progress.pending),
+            _ => has_history(self, harness),
+        }
+    }
+
+    pub fn replay_checkpoint_count(&self, harness: Harness, job: ReplayJob) -> StoreResult<u64> {
+        let (start, end) = if matches!(job, ReplayJob::Legacy(_)) {
+            let (start, end) = cursor_bounds(harness);
+            (
+                format!("{REPLAY_PREFIX}{start}"),
+                format!("{REPLAY_PREFIX}{end}"),
+            )
+        } else {
+            job.bounds(harness)
+        };
+        Ok(self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM cursors WHERE key >= ? AND key < ?")?
+            .query_row([start, end], |row| row.get(0))?)
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Progress {
+    version: u32,
+    pending: bool,
+    #[serde(default)]
+    parsed: bool,
+    #[serde(default)]
+    wall_ms: u64,
+    #[serde(default)]
+    cpu_ms: u64,
+    #[serde(default)]
+    files: usize,
+}
+
+#[derive(Default)]
+pub struct ReplayReport {
+    pub pending: bool,
+    pub changed: bool,
+    pub files: usize,
+    pub wall: Duration,
+    pub cpu: Duration,
+}
+
+fn progress_key(harness: Harness, scope: ReplayScope) -> String {
+    key(&format!("parser.{}", scope.as_str()), harness)
+}
+
+pub(super) fn has_history(store: &Store, harness: Harness) -> StoreResult<bool> {
+    let (start, end) = cursor_bounds(harness);
+    Ok(store
+        .conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM cursors WHERE key >= ?1 AND key < ?2)
+             OR EXISTS(SELECT 1 FROM events WHERE harness = ?3)",
+        )?
+        .query_row(params![start, end, harness.as_str()], |row| row.get(0))?)
+}
+
+/// Decide what needs replay before ingest creates this installation's first cursors.
+/// Current legacy versions migrate without a scoped replay.
+pub fn prepare_replays(
+    storage: &mut impl SyncStorage,
+    harness: Harness,
+    versions: ReplayVersions,
+) -> StoreResult<Vec<ReplayJob>> {
+    let mut jobs = Vec::new();
+    let legacy_version = legacy_parser_version(harness);
+    let legacy_key = key("parser_version", harness);
+    let legacy: Option<ParserProgress> = storage.reader().kv_get(&legacy_key)?;
+    if legacy.is_none() && legacy_version > 0 && !has_history(storage.reader(), harness)? {
+        storage.write(|store| {
+            store.kv_set(
+                &legacy_key,
+                &ParserProgress {
+                    version: legacy_version,
+                    ..ParserProgress::default()
+                },
+            )
+        })?;
+    } else if legacy_version > 0
+        && legacy.is_none_or(|state| {
+            state.version < legacy_version
+                || (state.version == legacy_version && state.replay_pending)
+        })
+    {
+        jobs.push(ReplayJob::Legacy(legacy_version));
+    }
+
+    for scope in ReplayScope::ALL {
+        let version = versions.version(scope);
+        if version == 0 {
+            continue;
+        }
+        let key = progress_key(harness, scope);
+        let mut progress: Progress = storage.reader().kv_get(&key)?.unwrap_or_default();
+        if progress.version < version {
+            progress = Progress {
+                version,
+                pending: has_history(storage.reader(), harness)?,
+                ..Progress::default()
+            };
+            storage.write(|store| store.kv_set(&key, &progress))?;
+        }
+        if progress.version == version && progress.pending {
+            jobs.push(ReplayJob::Scoped(scope, version));
+        }
+    }
+    Ok(jobs)
+}
+
+/// Run only replay work. The caller schedules it behind all live ingest.
+pub fn run_replay(
+    storage: &mut impl SyncStorage,
+    source: &dyn UsageSource,
+    job: ReplayJob,
+) -> StoreResult<ReplayReport> {
+    tokencup_collector::common::ReadControl::run_if_needed(|| replay_pass(storage, source, job))
+}
+
+fn replay_pass(
+    storage: &mut impl SyncStorage,
+    source: &dyn UsageSource,
+    job: ReplayJob,
+) -> StoreResult<ReplayReport> {
+    let started = Instant::now();
+    let cpu_before = replay_budget::thread_cpu_time();
+    let harness = source.harness();
+    let (mut progress, metrics_key, changed) = match job {
+        ReplayJob::Legacy(version) => {
+            let metrics_key = key("parser.legacy.metrics", harness);
+            let mut progress: Progress = storage.reader().kv_get(&metrics_key)?.unwrap_or_default();
+            if progress.version != version {
+                progress = Progress {
+                    version,
+                    ..Progress::default()
+                };
+            }
+            let stats = run_legacy_replay(storage, source, version)?;
+            progress.pending = storage.reader().needs_timing_replay(harness, version)?;
+            progress.files += stats.files_changed;
+            (progress, metrics_key, stats.files_changed != 0)
+        }
+        ReplayJob::Scoped(scope, version) => {
+            let metrics_key = progress_key(harness, scope);
+            let mut progress: Progress = storage.reader().kv_get(&metrics_key)?.unwrap_or_default();
+            if progress.version != version || !progress.pending {
+                return Ok(ReplayReport::default());
+            }
+            if scope == ReplayScope::Capture
+                && !matches!(
+                    harness,
+                    Harness::Claude | Harness::Codex | Harness::Antigravity
+                )
+            {
+                return Err(StoreError::UnsupportedReplay);
+            }
+            let Some(budget) = ReplayBudget::start(
+                storage.throttles_parser_replay(),
+                storage.parser_replay_core_divisor(),
+            ) else {
+                return Ok(ReplayReport {
+                    pending: true,
+                    files: progress.files,
+                    wall: Duration::from_millis(progress.wall_ms),
+                    cpu: Duration::from_millis(progress.cpu_ms),
+                    changed: false,
+                });
+            };
+            let mut budget = budget;
+            let (start, end) = job.bounds(harness);
+            let mut changed = false;
+            if !progress.parsed {
+                let mut sink = ScopedSink {
+                    storage,
+                    scope,
+                    prefix: job.prefix(),
+                    budget: RefCell::new(budget),
+                };
+                let stats =
+                    tokencup_collector::common::with_replay_scope(scope, || source.sync(&mut sink));
+                changed = stats.files_changed != 0;
+                budget = sink.budget.into_inner();
+                budget.pace();
+                progress.parsed = stats.errors.is_empty()
+                    && !tokencup_collector::common::has_deferred_reads()
+                    && !tokencup_collector::common::interrupt_requested();
+                progress.files = storage
+                    .reader()
+                    .conn
+                    .prepare_cached("SELECT COUNT(*) FROM cursors WHERE key >= ? AND key < ?")?
+                    .query_row([&start, &end], |row| row.get(0))?;
+                if progress.parsed {
+                    // Commit the phase before dropping any checkpoints.
+                    storage.write(|store| store.kv_set(&metrics_key, &progress))?;
+                }
+            }
+            if progress.parsed {
+                while !tokencup_collector::common::interrupt_requested() {
+                    let removed = storage.write(|store| -> StoreResult<_> {
+                        Ok(store
+                            .conn
+                            .prepare_cached(
+                                "DELETE FROM cursors WHERE key IN (
+                               SELECT key FROM cursors WHERE key >= ? AND key < ? LIMIT ?
+                             )",
+                            )?
+                            .execute(params![start, end, CURSOR_CHUNK_ROWS])?)
+                    })?;
+                    budget.checkpoint();
+                    if removed == 0 {
+                        progress.pending = false;
+                        break;
+                    }
+                }
+                budget.pace();
+            }
+            (progress, metrics_key, changed)
+        }
+    };
+    let wall = started.elapsed();
+    let cpu = cpu_before
+        .zip(replay_budget::thread_cpu_time())
+        .map_or(wall, |(before, after)| after.saturating_sub(before));
+    progress.wall_ms += wall.as_millis() as u64;
+    progress.cpu_ms += cpu.as_millis() as u64;
+    storage.write(|store| store.kv_set(&metrics_key, &progress))?;
+    Ok(ReplayReport {
+        pending: progress.pending,
+        changed,
+        files: progress.files,
+        wall: Duration::from_millis(progress.wall_ms),
+        cpu: Duration::from_millis(progress.cpu_ms),
+    })
+}
+
+struct ScopedSink<'a, S> {
+    storage: &'a mut S,
+    scope: ReplayScope,
+    prefix: String,
+    budget: RefCell<ReplayBudget>,
+}
+
+impl<S: SyncStorage> ScopedSink<'_, S> {
+    fn save(
+        &mut self,
+        mut cursor: FileCursor,
+        capture: Option<(Harness, &str, &str, CaptureBatch)>,
+    ) -> ModelResult<()> {
+        let live = cursor.key.clone();
+        cursor.key.insert_str(0, &self.prefix);
+        self.storage.write(|store| match capture {
+            Some((harness, session, source, batch)) if self.scope == ReplayScope::Capture => store
+                .write_capture_checkpoint(harness, session, source, batch, true, |conn| {
+                    promote_capture_state(conn, harness, &live, &cursor)?;
+                    crate::write_cursor(conn, cursor)
+                }),
+            _ if self.scope == ReplayScope::Usage => {
+                let tx = store
+                    .conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                promote_usage_state(&tx, &live, &cursor)?;
+                crate::write_cursor(&tx, cursor)?;
+                Ok(tx.commit()?)
+            }
+            _ => crate::write_cursor(&store.conn, cursor),
+        })?;
+        self.budget.get_mut().checkpoint();
+        Ok(())
+    }
+}
+
+fn promote_usage_state(conn: &Connection, live: &str, replay: &FileCursor) -> StoreResult<()> {
+    let (claude, fields) = if live.starts_with("claude:") {
+        (true, ["$.last_prompt_id", "$.last_answer"])
+    } else if live.starts_with("codex:") {
+        (false, ["$.prompt_source", "$.recent_compaction"])
+    } else {
+        if live.starts_with("omp:") {
+            // Later lines of this session need the setting found by the replay.
+            conn.prepare_cached(
+                "UPDATE cursors SET parser_state = json_set(parser_state, '$.tiers', json_extract(?1, '$.tiers'))
+                 WHERE key = ?2 AND byte_offset = ?3 AND mtime_ms = ?4 AND tail_fingerprint = ?5
+                   AND json_valid(parser_state) AND json_valid(?1)",
+            )?
+            .execute(params![
+                replay.parser_state,
+                live,
+                replay.byte_offset as i64,
+                replay.mtime_ms,
+                replay.tail_fingerprint as i64,
+            ])?;
+        }
+        return Ok(());
+    };
+    let changed = conn
+        .prepare_cached(
+            "UPDATE cursors SET parser_state = json_replace(?1,
+             '$.capture', json_extract(parser_state, '$.capture'),
+             '$.title', json_extract(parser_state, '$.title'),
+             ?2, json_extract(parser_state, ?2), ?3, json_extract(parser_state, ?3))
+         WHERE key = ?4 AND byte_offset = ?5 AND mtime_ms = ?6 AND tail_fingerprint = ?7
+           AND json_valid(parser_state) AND json_valid(?1)",
+        )?
+        .execute(params![
+            replay.parser_state,
+            fields[0],
+            fields[1],
+            live,
+            replay.byte_offset as i64,
+            replay.mtime_ms,
+            replay.tail_fingerprint as i64,
+        ])?;
+    if changed > 0 && claude {
+        crate::claude_cursor::clear(conn, live)?;
+    }
+    Ok(())
+}
+
+fn promote_capture_state(
+    conn: &Connection,
+    harness: Harness,
+    live: &str,
+    replay: &FileCursor,
+) -> StoreResult<()> {
+    let fields = match harness {
+        Harness::Claude => ["last_prompt_id", "last_answer"],
+        Harness::Codex => ["prompt_source", "recent_compaction"],
+        _ => return Ok(()),
+    };
+    // Leave live counters, response indexes and byte annotations in place.
+    conn.prepare_cached(
+        "UPDATE cursors SET parser_state = json_replace(parser_state,
+             '$.capture', json_extract(?1, '$.capture'),
+             ?2, json_extract(?1, ?2), ?3, json_extract(?1, ?3))
+         WHERE key = ?4 AND byte_offset = ?5 AND mtime_ms = ?6 AND tail_fingerprint = ?7
+           AND json_valid(parser_state)",
+    )?
+    .execute(params![
+        replay.parser_state,
+        format!("$.{}", fields[0]),
+        format!("$.{}", fields[1]),
+        live,
+        replay.byte_offset as i64,
+        replay.mtime_ms,
+        replay.tail_fingerprint as i64,
+    ])?;
+    Ok(())
+}
+
+impl<S: SyncStorage> UsageSink for ScopedSink<'_, S> {
+    fn get_cursor(&self, key: &str) -> ModelResult<Option<FileCursor>> {
+        self.budget.borrow_mut().checkpoint();
+        if tokencup_collector::common::interrupt_requested() {
+            return Err(ModelError::Io("parser replay paused".into()));
+        }
+        if self.scope == ReplayScope::Capture && key.starts_with("antigravity:") {
+            if let Some(live) = key.strip_suffix("#capture-context") {
+                return Ok(self.storage.reader().compact_cursor(live)?);
+            }
+        }
+        let mut cursor = self
+            .storage
+            .reader()
+            .compact_cursor(&format!("{}{key}", self.prefix))?;
+        if let Some(cursor) = &mut cursor {
+            cursor.key = key.to_owned();
+        }
+        Ok(cursor)
+    }
+
+    fn set_cursor(&mut self, cursor: FileCursor) -> ModelResult<()> {
+        self.save(cursor, None)
+    }
+
+    fn commit_capture(
+        &mut self,
+        cursor: FileCursor,
+        harness: Harness,
+        session: &str,
+        source: &str,
+        batch: CaptureBatch,
+    ) -> ModelResult<()> {
+        self.save(cursor, Some((harness, session, source, batch)))
+    }
+
+    fn upsert_session(&mut self, _session: SessionMeta) -> ModelResult<()> {
+        Ok(())
+    }
+
+    fn insert_events(&mut self, events: Vec<UsageEvent>) -> ModelResult<usize> {
+        if self.scope != ReplayScope::Usage || events.is_empty() {
+            return Ok(0);
+        }
+        let mut events = events.into_iter();
+        let mut inserted = 0;
+        while events.len() != 0 {
+            let mut retained = {
+                // Repair rows with retained detail, even if the parser moves
+                // their timestamp earlier. Leave pruned rollups intact.
+                let mut retained = Vec::new();
+                let mut eligible = self
+                    .storage
+                    .reader()
+                    .conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM events WHERE id = ?1)
+                        OR COALESCE(?2 >= (
+                            SELECT MIN(ts_ms) FROM events WHERE harness = ?3 AND session_id = ?4
+                        ), 0)",
+                    )
+                    .map_err(StoreError::from)?;
+                for event in events.by_ref().take(EVENT_CHUNK_ROWS) {
+                    let allowed: bool = eligible
+                        .query_row(
+                            params![
+                                event.id,
+                                event.ts_ms,
+                                event.harness.as_str(),
+                                &event.session_id
+                            ],
+                            |row| row.get(0),
+                        )
+                        .map_err(StoreError::from)?;
+                    if allowed {
+                        retained.push(event);
+                    }
+                }
+                retained.into_iter()
+            };
+            while retained.len() != 0 {
+                if tokencup_collector::common::interrupt_requested() {
+                    return Err(ModelError::Io("parser replay paused".into()));
+                }
+                inserted += self.storage.write(|store| {
+                    let deadline = Instant::now() + CHUNK_TIME;
+                    store.write_event_chunk(
+                        &mut retained,
+                        current_offset(),
+                        EVENT_CHUNK_ROWS,
+                        Some(deadline),
+                        None,
+                        false,
+                    )
+                })?;
+                self.budget.get_mut().checkpoint();
+            }
+            self.budget.get_mut().pace();
+        }
+        Ok(inserted)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeSet, path::PathBuf};
+    use tokencup_collector::common::ReadControl;
+
+    const HARNESS: Harness = Harness::Claude;
+    const CAPTURE: ReplayVersions = ReplayVersions {
+        usage: 0,
+        capture: 1,
+    };
+
+    struct Interrupted {
+        source: ClaudeSource,
+        control: ReadControl,
+    }
+
+    impl UsageSource for Interrupted {
+        fn harness(&self) -> Harness {
+            HARNESS
+        }
+
+        fn watch_roots(&self) -> Vec<PathBuf> {
+            self.source.watch_roots()
+        }
+
+        fn sync(&self, sink: &mut dyn UsageSink) -> SyncStats {
+            let stats = self.source.sync(sink);
+            self.control.interrupt();
+            stats
+        }
+    }
+
+    #[test]
+    fn capture_only_replay_is_scoped_and_resumes_after_reopen() -> StoreResult<()> {
+        let root = tempfile::tempdir()?;
+        let projects = root.path().join("projects");
+        let fixture = include_str!("../../../../fixtures/claude/capture.jsonl");
+        for project in ["one", "two"] {
+            std::fs::create_dir_all(projects.join(project))?;
+            std::fs::write(projects.join(project).join("session.jsonl"), fixture)?;
+        }
+        std::fs::create_dir_all(projects.join("two/other/nested"))?;
+        std::fs::write(projects.join("two/other/nested/ineligible.jsonl"), fixture)?;
+        let db = root.path().join("usage.db");
+        let source = ClaudeSource::new(root.path());
+        let mut store = Store::open(&db)?;
+        assert!(prepare_replays(&mut store, HARNESS, ReplayVersions::default())?.is_empty());
+        let stats = sync_live_source(&mut store, &source)?;
+        assert!(stats.events_inserted > 0 && stats.errors.is_empty());
+        assert!(prepare_replays(&mut store, HARNESS, ReplayVersions::default())?.is_empty());
+        store.conn.execute_batch(
+            "DELETE FROM captured_tools;
+             CREATE TRIGGER forbid_event_update BEFORE UPDATE ON events
+             BEGIN SELECT RAISE(ABORT, 'capture replay updated an event'); END;
+             CREATE TRIGGER forbid_event_insert BEFORE INSERT ON events
+             BEGIN SELECT RAISE(ABORT, 'capture replay inserted an event'); END;",
+        )?;
+        let jobs = prepare_replays(&mut store, HARNESS, CAPTURE)?;
+        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Capture, 1)]);
+        let job = jobs[0];
+        let control = ReadControl::default();
+        let partial = Interrupted {
+            source: ClaudeSource::changed_transcripts(
+                projects,
+                BTreeSet::from([PathBuf::from("one").join("session.jsonl")]),
+            ),
+            control: control.clone(),
+        };
+        let (report, _) = control.run(|| run_replay(&mut store, &partial, job));
+        let report = report?;
+        assert!(report.pending);
+        assert_eq!(report.files, 1);
+        drop(store);
+
+        let mut store = Store::open(db)?;
+        assert_eq!(prepare_replays(&mut store, HARNESS, CAPTURE)?, [job]);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, job));
+        let report = report?;
+        assert!(!report.pending);
+        assert_eq!(report.files, 2);
+        let captured: u64 =
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM captured_tools", [], |row| row.get(0))?;
+        assert!(captured > 0);
+        assert!(prepare_replays(&mut store, HARNESS, CAPTURE)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn usage_replay_repairs_rows_without_rebuilding_capture() -> StoreResult<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("projects/fixture");
+        std::fs::create_dir_all(&project)?;
+        std::fs::write(
+            project.join("session.jsonl"),
+            include_str!("../../../../fixtures/claude/capture.jsonl"),
+        )?;
+        let source = ClaudeSource::new(root.path());
+        let mut store = Store::open_in_memory()?;
+        prepare_replays(&mut store, HARNESS, ReplayVersions::default())?;
+        let original = sync_live_source(&mut store, &source)?;
+        assert!(original.events_inserted > 0);
+        store.conn.execute_batch(
+            "UPDATE events SET latency_ms = -1;
+             CREATE TRIGGER forbid_tool_rebuild BEFORE INSERT ON captured_tools
+             BEGIN SELECT RAISE(ABORT, 'usage replay rebuilt captured tools'); END;",
+        )?;
+        let versions = ReplayVersions {
+            usage: 1,
+            capture: 0,
+        };
+        let jobs = prepare_replays(&mut store, HARNESS, versions)?;
+        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        let report = report?;
+        assert!(!report.pending);
+        assert_eq!(report.files, 1);
+        let stale: u64 = store.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE latency_ms = -1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stale, 0);
+        assert!(prepare_replays(&mut store, HARNESS, versions)?.is_empty());
+        assert_eq!(sync_live_source(&mut store, &source)?.files_changed, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn tier_replay_marks_old_codex_requests_once_and_resumes() -> StoreResult<()> {
+        use tokencup_collector::codex::CodexSource;
+        use tokencup_model::ServiceTier;
+        const TIERS: &str = include_str!("../../../../fixtures/codex/service-tiers.jsonl");
+        let root = tempfile::tempdir()?;
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions)?;
+        for name in ["one", "two", "gone"] {
+            let text = TIERS
+                .replace("fictional-speed", name)
+                .replace("gpt-demo", "gpt-7-demo");
+            std::fs::write(sessions.join(format!("rollout-{name}.jsonl")), text)?;
+        }
+        let plain = include_str!("../../../../fixtures/codex/counters-and-tools.jsonl");
+        std::fs::write(sessions.join("rollout-plain.jsonl"), plain)?;
+        let db = root.path().join("usage.db");
+        let source = CodexSource::new(root.path());
+        let mut store = Store::open(&db)?;
+        let prices = include_bytes!("../../../../fixtures/pricing/service-tiers.json");
+        store.set_price_table(
+            tokencup_pricing::PriceTable::from_models_dev(prices.as_slice()).unwrap(),
+        );
+        // A new installation has nothing to replay.
+        let versions = tokencup_collector::replay_versions(Harness::Codex);
+        assert!(prepare_replays(&mut store, Harness::Codex, versions)?.is_empty());
+        assert!(!store.usage_replay_pending(Harness::Codex)?);
+        assert!(sync_live_source(&mut store, &source)?.errors.is_empty());
+        type Row = (String, String, u64, Option<f64>, Option<i64>);
+        let rows = |store: &Store| -> StoreResult<Vec<Row>> {
+            Ok(store
+                .conn
+                .prepare(
+                    "SELECT id, model, input + output + cache_read + cache_write, cost_usd, ttft_ms
+                     FROM events ORDER BY id",
+                )?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let expected = rows(&store)?;
+
+        // Rewrite the rows and checkpoints as a build without tiers left them.
+        #[derive(Default)]
+        struct Events(Vec<UsageEvent>);
+        impl UsageSink for Events {
+            fn get_cursor(&self, _: &str) -> ModelResult<Option<FileCursor>> {
+                Ok(None)
+            }
+            fn set_cursor(&mut self, _: FileCursor) -> ModelResult<()> {
+                Ok(())
+            }
+            fn upsert_session(&mut self, _: SessionMeta) -> ModelResult<()> {
+                Ok(())
+            }
+            fn insert_events(&mut self, events: Vec<UsageEvent>) -> ModelResult<usize> {
+                self.0.extend(events);
+                Ok(0)
+            }
+        }
+        let mut old = Events::default();
+        assert!(source.sync(&mut old).errors.is_empty());
+        for event in &mut old.0 {
+            event.model = ServiceTier::base_key(&event.model);
+        }
+        store.insert_events(old.0).unwrap();
+        store.conn.execute_batch(
+            "DELETE FROM kv WHERE key = 'sync.parser.usage.codex';
+             UPDATE cursors SET parser_state = json_remove(parser_state, '$.thread_tier', '$.requested_tier')
+             WHERE key GLOB 'codex:*' AND json_valid(parser_state);",
+        )?;
+        std::fs::remove_file(sessions.join("rollout-gone.jsonl"))?;
+        let unmarked = rows(&store)?;
+        assert!(store.usage_replay_pending(Harness::Codex)?);
+        let job = ReplayJob::Scoped(ReplayScope::Usage, 1);
+        assert_eq!(
+            prepare_replays(&mut store, Harness::Codex, versions)?,
+            [job]
+        );
+
+        struct Partial(CodexSource, ReadControl);
+        impl UsageSource for Partial {
+            fn harness(&self) -> Harness {
+                Harness::Codex
+            }
+            fn watch_roots(&self) -> Vec<PathBuf> {
+                self.0.watch_roots()
+            }
+            fn sync(&self, sink: &mut dyn UsageSink) -> SyncStats {
+                let stats = self.0.sync(sink);
+                self.1.interrupt();
+                stats
+            }
+        }
+        let control = ReadControl::default();
+        let first = BTreeSet::from([PathBuf::from("sessions/rollout-one.jsonl")]);
+        let partial = Partial(
+            CodexSource::changed_rollouts(root.path(), first),
+            control.clone(),
+        );
+        let revision = store.quota_rate_revision()?.usage;
+        assert!(
+            control
+                .run(|| run_replay(&mut store, &partial, job))
+                .0?
+                .pending
+        );
+        assert!(store.quota_rate_revision()?.usage > revision);
+        drop(store);
+
+        let mut store = Store::open(&db)?;
+        store.set_price_table(
+            tokencup_pricing::PriceTable::from_models_dev(prices.as_slice()).unwrap(),
+        );
+        assert_eq!(
+            prepare_replays(&mut store, Harness::Codex, versions)?,
+            [job]
+        );
+        let report = ReadControl::default()
+            .run(|| run_replay(&mut store, &source, job))
+            .0?;
+        assert!(!report.pending);
+        // Three rollouts and the title index.
+        assert_eq!(report.files, 4);
+        assert!(!store.usage_replay_pending(Harness::Codex)?);
+
+        let marked = rows(&store)?;
+        assert_eq!(marked.len(), expected.len());
+        for ((new, old), full) in marked.iter().zip(&unmarked).zip(&expected) {
+            // A deleted file leaves its requests as they are.
+            let source = if new.0.contains(":gone:") { old } else { full };
+            assert_eq!(new, source);
+            assert_eq!((&new.0, new.2), (&old.0, old.2));
+        }
+        // Rollups and read models follow the new key.
+        for table in ["daily_rollups", "read_hours"] {
+            let totals = |sql: &str| -> StoreResult<Vec<(String, u64)>> {
+                Ok(store
+                    .conn
+                    .prepare(sql)?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?)
+            };
+            assert_eq!(
+                totals(&format!(
+                    "SELECT model, SUM(requests) FROM {table} GROUP BY 1 HAVING SUM(requests) > 0 ORDER BY 1"
+                ))?,
+                totals("SELECT model, COUNT(*) FROM events GROUP BY 1 ORDER BY 1")?,
+                "{table}"
+            );
+        }
+        let dirty: u64 = store.conn.query_row(
+            "SELECT COUNT(*) FROM sync_dirty WHERE kind = 'day' AND c LIKE '% [Fast?]'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(dirty > 0);
+        // Nothing is left to read, and new lines continue with the setting.
+        assert_eq!(sync_live_source(&mut store, &source)?.files_changed, 0);
+        assert!(prepare_replays(&mut store, Harness::Codex, versions)?.is_empty());
+        assert_eq!(rows(&store)?, marked);
+        Ok(())
+    }
+
+    #[test]
+    fn tier_replay_marks_oh_my_pi_requests_and_keeps_the_setting() -> StoreResult<()> {
+        use tokencup_collector::omp::OmpSource;
+        use tokencup_model::ServiceTier;
+        const TIERS: &str = include_str!("../../../../fixtures/omp/service-tiers.jsonl");
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("session.jsonl");
+        // End while Fast is the setting.
+        let text = TIERS.split_inclusive('\n').take(5).collect::<String>();
+        std::fs::write(&path, &text)?;
+        let source = OmpSource::new(root.path());
+        let mut store = Store::open_in_memory()?;
+        let versions = tokencup_collector::replay_versions(Harness::Omp);
+        assert!(prepare_replays(&mut store, Harness::Omp, versions)?.is_empty());
+        assert!(sync_live_source(&mut store, &source)?.errors.is_empty());
+        let models = |store: &Store| -> StoreResult<Vec<String>> {
+            Ok(store
+                .conn
+                .prepare("SELECT model FROM events ORDER BY ts_ms")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        let expected = models(&store)?;
+        assert_eq!(expected, ["gpt-demo", "gpt-demo [Fast?]"]);
+
+        // The rows and the checkpoint of a build that ignored tiers.
+        struct Unmarked<'a>(&'a mut Store);
+        impl UsageSink for Unmarked<'_> {
+            fn get_cursor(&self, _: &str) -> ModelResult<Option<FileCursor>> {
+                Ok(None)
+            }
+            fn set_cursor(&mut self, _: FileCursor) -> ModelResult<()> {
+                Ok(())
+            }
+            fn upsert_session(&mut self, _: SessionMeta) -> ModelResult<()> {
+                Ok(())
+            }
+            fn insert_events(&mut self, mut events: Vec<UsageEvent>) -> ModelResult<usize> {
+                for event in &mut events {
+                    event.model = ServiceTier::base_key(&event.model);
+                }
+                self.0.insert_events(events)
+            }
+        }
+        assert!(source.sync(&mut Unmarked(&mut store)).errors.is_empty());
+        store.conn.execute_batch(
+            "DELETE FROM kv WHERE key = 'sync.parser.usage.omp';
+             UPDATE cursors SET parser_state = json_remove(parser_state, '$.tiers')
+             WHERE key GLOB 'omp:*';",
+        )?;
+        assert_eq!(models(&store)?, ["gpt-demo", "gpt-demo"]);
+        let jobs = prepare_replays(&mut store, Harness::Omp, versions)?;
+        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        assert!(!report?.pending);
+        assert_eq!(models(&store)?, expected);
+
+        // New lines continue with the setting.
+        let next = r#"{"type":"message","id":"next","timestamp":"2026-11-26T10:01:00Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}"#;
+        std::fs::write(&path, format!("{text}{next}\n"))?;
+        assert!(sync_live_source(&mut store, &source)?.errors.is_empty());
+        assert_eq!(models(&store)?[2], "gpt-demo [Fast?]");
+        Ok(())
+    }
+}

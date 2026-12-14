@@ -1,0 +1,8 @@
+{
+  "success": true,
+  "data": {"level": "Pro", "limits": [
+    {"type":"TOKENS_LIMIT","percentage":12,"unit":6,"number":1,"nextResetTime":1893456000000},
+    {"type":"CREDIT_LIMIT","percentage":"57","unit":3,"number":5,"nextResetTime":1893456990000},
+    {"type":"TIME_LIMIT","percentage":100}
+  ]}
+}

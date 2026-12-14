@@ -1,0 +1,18 @@
+[
+  ["scratch", "${DRIVE}:/fixture/Users/AnotherUser/AppData/Local/Temp/Claude/fixture-id/scratchpad/judge"],
+  ["scratch-r1", "${DRIVE}:/fixture/Users/AnotherUser/appdata/local/temp/claude/fixture-id/scratchpad/judge/r1"],
+  ["scratch-r2", "${DRIVE}:/fixture/Users/AnotherUser/AppData/Local/TEMP/Claude/fixture-id/scratchpad/judge/r2"],
+  ["scratch-solo", "${DRIVE}:/fixture/Users/AnotherUser/AppData/Local/Temp/Claude/fixture-id/scratchpad/judge/solo"],
+  ["temp-tool", "${DRIVE}:/fixture/Users/AnotherUser/AppData/Local/Temp/other-tool/output"],
+  ["temp-tool-child", "${DRIVE}:/fixture/Users/AnotherUser/AppData/Local/Temp/other-tool/output/work"],
+  ["generic-left", "b:/fixture/left/app"],
+  ["generic-right", "b:/fixture/right/app"],
+  ["named-left", "b:/fixture/left/catalog"],
+  ["named-right", "b:/fixture/right/catalog"],
+  ["parent", "b:/fixture/orchard"],
+  ["child", "b:/fixture/orchard/module"],
+  ["leaf", "b:/fixture/orchard/module/component"],
+  ["observer", "b:/fixture/observer"],
+  ["overlap", "b:/fixture/overlap"],
+  ["branch", "b:/fixture/branch"]
+]

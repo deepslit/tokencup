@@ -1,0 +1,9 @@
+{"type":"session.start","timestamp":"2026-10-10T09:07:56.748Z","data":{"sessionId":"local-1","startTime":"2026-10-10T09:07:56.720Z","context":{"cwd":"C:\\work\\demo-app\\","branch":"test"}}}
+{"type":"user.message","timestamp":"2026-10-10T09:08:00Z","data":{"content":"<environment_context>Injected</environment_context>"}}
+{"type":"user.message","timestamp":"2026-10-10T09:08:00.043Z","data":{"content":"Fix the build"}}
+{"type":"session.usage_record","id":"u1","timestamp":"2026-10-10T09:08:03.054Z","data":{"usage":{"model":"gpt-5-mini","inputTokens":25303,"outputTokens":85,"cacheReadTokens":7680,"cacheWriteTokens":2,"duration":2988,"timeToFirstTokenMs":2906.8,"copilotUsage":{"tokenDetails":[{"tokenType":"input","tokenCount":17621},{"tokenType":"cache_read","tokenCount":7680},{"tokenType":"cache_write","tokenCount":2},{"tokenType":"output","tokenCount":85}]}}}}
+{"type":"session.usage_record","timestamp":"2026-10-10T09:08:03.055Z","data":{"parentToolCallId":"task1","usage":{"accounting":{"sequence":2},"model":"gpt-5-mini","inputTokens":25303,"outputTokens":85,"cacheReadTokens":7680,"cacheWriteTokens":2,"duration":2988,"timeToFirstTokenMs":2906.8}}}
+{"type":"assistant.message","timestamp":"2026-10-10T09:08:04Z","data":{"parentToolCallId":"task1","toolRequests":[{"name":"view"}]}}
+{"type":"assistant.message","timestamp":"2026-10-10T09:08:04.500Z","data":{"toolRequests":[{"name":"report_intent"}]}}
+{"type":"assistant.message","timestamp":"2026-10-10T09:08:05Z","data":{"toolRequests":[{"name":"report_intent"},{"name":"bash"},{"name":"bash"}]}}
+{"type":"session.usage_record","id":"empty","timestamp":"2026-10-10T09:08:07Z","data":{"usage":{"model":"gpt-5-mini","inputTokens":0}}}

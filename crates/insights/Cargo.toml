@@ -1,0 +1,18 @@
+[package]
+name = "tokencup-insights"
+description = "Aggregations and read models for the UI: overview, projects, model stats, and forecasts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tokencup-model.workspace = true
+tokencup-store.workspace = true
+chrono = "0.4.45"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokencup-peerdata.workspace = true
+zstd = "0.14"

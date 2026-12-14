@@ -1,0 +1,12 @@
+{"type":"user","sessionId":"session-main","cwd":"G:\\work\\synthetic\\","gitBranch":"main","timestamp":"2026-11-26T10:00:00Z","message":{"content":"<command-name>/clear</command-name>"}}
+{"type":"user","sessionId":"session-main","uuid":"prompt","timestamp":"2026-11-26T10:00:01Z","message":{"content":[{"type":"text","text":"<system-reminder>Demo context</system-reminder>"},{"type":"text","text":"Fix the   synthetic build"}]}}
+{"type":"attachment","uuid":"extra","parentUuid":"prompt","timestamp":"2026-11-26T10:00:04Z"}
+{"type":"api-request","id":"attempt","timestamp":"2026-11-26T10:00:02Z"}
+{"type":"assistant","uuid":"block-0","parentUuid":"extra","requestRef":"attempt","apiBlockIndex":0,"thinkingDurationMs":2000,"timestamp":"2026-11-26T10:00:05Z","message":{"id":"msg_stream","model":"claude-opus-demo","content":[{"type":"thinking","thinking":"Synthetic thinking"}],"usage":{"input_tokens":7,"output_tokens":50,"cache_read_input_tokens":40,"cache_creation_input_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":10}}}}
+{"type":"assistant","uuid":"block-1","parentUuid":"block-0","apiBlockIndex":1,"timestamp":"2026-11-26T10:00:06Z","message":{"id":"msg_stream","model":"claude-opus-demo","content":[{"type":"tool_use","id":"call-1","name":"Read"}]}}
+{"type":"assistant","uuid":"block-2","parentUuid":"block-1","apiBlockIndex":2,"timestamp":"2026-11-26T10:00:07Z","message":{"id":"msg_stream","model":"claude-opus-demo","content":[{"type":"tool_use","id":"call-1","name":"Read"},{"type":"tool_use","id":"call-2","name":"Read"},{"type":"tool_use","id":"call-3","name":"Bash"}],"stop_reason":"tool_use","usage":{"input_tokens":7,"output_tokens":30,"cache_read_input_tokens":40,"cache_creation_input_tokens":30,"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":10}}}}
+{"type":"assistant","timestamp":"2026-11-26T10:00:08Z","message":{"id":"msg_stream","model":"claude-opus-demo","usage":{"output_tokens":60}}}
+{"type":"assistant","timestamp":"2026-11-26T10:00:09Z","gitBranch":"fix/test","isApiErrorMessage":true,"message":{"id":"msg_error","model":"claude-sonnet-demo","usage":{"input_tokens":2}}}
+{"type":"assistant","timestamp":"2026-11-26T10:00:10Z","message":{"id":"msg_zero","model":"claude-opus-demo","usage":{"output_tokens":0}}}
+{"type":"assistant","timestamp":"2026-11-26T10:00:11Z","message":{"id":"msg_synthetic","model":"<synthetic>","usage":{"output_tokens":42}}}
+{"type":"summary","summary":"Build repaired","leafUuid":"block-2"}

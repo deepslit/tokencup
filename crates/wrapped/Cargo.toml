@@ -1,0 +1,21 @@
+[package]
+name = "tokencup-wrapped"
+description = "Private local year-end recap and optional user-agent handoff"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokencup-collector.workspace = true
+tokencup-insights.workspace = true
+tokencup-model.workspace = true
+tokencup-store.workspace = true
+chrono = "0.4"
+memchr = "2"
+regex = "1"
+rusqlite = "0.43.0"
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+tempfile = "3"
+walkdir = "2"

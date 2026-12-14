@@ -1,0 +1,15 @@
+{"type":"session_meta","timestamp":"2026-12-05T10:00:00Z","payload":{"id":"private-codex","model":"codex-test"}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:00Z","payload":{"type":"task_started","turn_id":"turn1"}}
+{"type":"turn_context","timestamp":"2026-12-05T10:00:00Z","payload":{"turn_id":"turn1","model":"codex-test","reasoning_effort":"xhigh"}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:00Z","payload":{"type":"user_message","message":"capture-private-prompt ?"}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"capture-private-prompt ?"}]}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:02Z","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"patch","input":"*** Begin Patch\n*** Update File: src/example.rs\n@@\n capture-private-context\n-capture-private-old\n+capture-private-new\n+capture-private-new2\n*** End Patch"}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:04Z","payload":{"type":"custom_tool_call_output","call_id":"patch","output":"Success. Updated the following files:\nM src/example.rs"}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:05Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":50,"cached_input_tokens":40,"output_tokens":5}}}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:06Z","payload":{"type":"function_call","name":"exec_command","call_id":"shell","arguments":"{\"cmd\": \"cargo capture-private-argument\"}"}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:08Z","payload":{"type":"function_call_output","call_id":"shell","output":"Chunk ID: fixture\nWall time: 0.2 seconds\nProcess exited with code 7\nOutput:\ncapture-private-output"}}
+{"type":"response_item","timestamp":"2026-12-05T10:00:10Z","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"capture-private-answer"}]}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:11Z","payload":{"type":"error","message":"connection reset: capture-private-error","codex_error_info":"streamDisconnected"}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:12Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":80,"cached_input_tokens":40,"output_tokens":6}}}}
+{"type":"event_msg","timestamp":"2026-12-05T10:00:13Z","payload":{"type":"turn_aborted","turn_id":"turn1","reason":"interrupted"}}
+{"type":"compacted","timestamp":"2026-12-05T10:00:15Z","payload":{"trigger":"manual","duration_ms":360,"message":"capture-private-compaction"}}

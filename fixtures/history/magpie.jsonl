@@ -1,0 +1,5 @@
+{"t":"2026-10-15T10:00:00Z","agent":"claude","session":"shared","rid":"msg_shared","model":"claude-sonnet-4-5","in":12,"out":3,"cache_read":25,"cache_write":9,"reasoning":2}
+{"t":"2026-10-15T10:00:01Z","agent":"codex","session":"native-codex","rid":"request-1","model":"gpt-5","in":20,"out":9,"cache_read":50,"cache_write":10,"reasoning":4}
+{"t":"2026-10-15T10:00:02Z","agent":"codex","session":"native-codex","rid":"handed","model":"gpt-5","in":1000,"out":1000,"handed_on":true}
+{"t":"2026-10-15T10:00:03Z","agent":"codex","session":"native-codex","rid":"remote","model":"gpt-5","in":1000,"out":1000,"computer":"fixture-device"}
+{"t":"2026-10-15T10:00:04Z","agent":"fixture-unknown","session":"discard","rid":"unknown","model":"unknown","in":1,"out":1}

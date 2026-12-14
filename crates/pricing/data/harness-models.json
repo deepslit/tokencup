@@ -1,0 +1,19 @@
+{
+  "claude-sonnet-5-5-medium": "claude-sonnet-5-5",
+  "codex-auto-review": null,
+  "gemini-3.8-flash-medium": "gemini-3.8-flash",
+  "gemini-4-carbon-high": "gemini-4-carbon",
+  "gemini-4-carbon-low": "gemini-4-carbon",
+  "gemini-4-hydrogen-high": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-low": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-medium": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-orchestrator": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-tiered-high": "gemini-4-hydrogen",
+  "gemini-4-hydrogen-xhigh": "gemini-4-hydrogen",
+  "gemini-4-neon-high": "gemini-4-neon",
+  "gemini-4-neon-low": "gemini-4-neon",
+  "gemini-4-neon-medium": "gemini-4-neon",
+  "gemini-4-neon-xhigh": "gemini-4-neon",
+  "k3": "kimi-k3",
+  "k3.1-pro": "kimi-k3.1-pro"
+}

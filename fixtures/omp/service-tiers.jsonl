@@ -1,0 +1,24 @@
+{"type":"title","title":"Tier demo"}
+{"type":"session","id":"omp-tiers","version":3,"timestamp":"2026-11-26T10:00:00Z"}
+{"type":"message","id":"a1","timestamp":"2026-11-26T10:00:01Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t1","timestamp":"2026-11-26T10:00:02Z","serviceTier":{"openai":"priority","anthropic":"default"}}
+{"type":"message","id":"a2","timestamp":"2026-11-26T10:00:03Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}
+{"type":"message","id":"a3","timestamp":"2026-11-26T10:00:04Z","message":{"role":"assistant","model":"openrouter/claude-demo","usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t4","timestamp":"2026-11-26T10:00:05Z","serviceTier":{"openai":"priority","anthropic":"ultrafast","google":"flex"}}
+{"type":"message","id":"a4","timestamp":"2026-11-26T10:00:06Z","message":{"role":"assistant","model":"claude-demo","usage":{"input":10,"output":5}}}
+{"type":"message","id":"a5","timestamp":"2026-11-26T10:00:07Z","message":{"role":"assistant","model":"gpt-demo","serviceTier":"priority","usage":{"input":10,"output":5}}}
+{"type":"message","id":"a6","timestamp":"2026-11-26T10:00:08Z","message":{"role":"assistant","model":"gpt-demo","serviceTier":"default","usage":{"input":10,"output":5}}}
+{"type":"message","id":"a7","timestamp":"2026-11-26T10:00:09Z","message":{"role":"assistant","model":"gpt-demo","serviceTier":"flex","usage":{"input":10,"output":5}}}
+{"type":"message","id":"a8","timestamp":"2026-11-26T10:00:10Z","message":{"role":"assistant","model":"gpt-demo","serviceTier":"scale","usage":{"input":10,"output":5}}}
+{"type":"model_usage","id":"m1","timestamp":"2026-11-26T10:00:11Z","model":"gpt-demo","usage":{"input":2,"output":1}}
+{"type":"message","id":"b1","timestamp":"2026-11-26T10:00:12Z","message":{"role":"assistant","model":"gemini-demo","usage":{"input":10,"output":5}}}
+{"type":"message","id":"b2","timestamp":"2026-11-26T10:00:13Z","message":{"role":"assistant","model":"other-demo","usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t13","timestamp":"2026-11-26T10:00:14Z","serviceTier":null}
+{"type":"message","id":"a9","timestamp":"2026-11-26T10:00:15Z","message":{"role":"assistant","model":"gpt-demo","serviceTier":null,"usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t15","timestamp":"2026-11-26T10:00:16Z","serviceTier":"auto"}
+{"type":"message","id":"c1","timestamp":"2026-11-26T10:00:17Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t17","timestamp":"2026-11-26T10:00:18Z","serviceTier":"priority"}
+{"type":"message","id":"c2","timestamp":"2026-11-26T10:00:19Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}
+{"type":"message","id":"c3","timestamp":"2026-11-26T10:00:20Z","message":{"role":"assistant","model":"claude-demo","usage":{"input":10,"output":5}}}
+{"type":"service_tier_change","id":"t20","timestamp":"2026-11-26T10:00:21Z","serviceTier":{"openai":"warp","anthropic":7}}
+{"type":"message","id":"c4","timestamp":"2026-11-26T10:00:22Z","message":{"role":"assistant","model":"gpt-demo","usage":{"input":10,"output":5}}}

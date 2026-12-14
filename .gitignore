@@ -1,0 +1,29 @@
+# Rust
+/target
+**/src-tauri/gen/schemas
+
+# Node
+node_modules
+dist
+dist-ssr
+*.local
+*.log
+
+# Editors / OS
+.idea
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+
+# Local data — never commit real usage logs or credentials
+*.db
+*.db-wal
+*.db-shm
+.env*
+/.worktrees
+/.refs
+
+# Local-only workspace: toolchain, caches, dev app data, task worktrees (see docs/DEV-ENVIRONMENT.md)
+/.dev
+/tasks

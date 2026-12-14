@@ -1,0 +1,8 @@
+{
+  "auth_mode": "chatgpt",
+  "tokens": {
+    "account_id": "fixture-codex-user",
+    "access_token": "synthetic.eyJleHAiOjEwMDB9.signature",
+    "refresh_token": "fixture-codex-refresh-token"
+  }
+}

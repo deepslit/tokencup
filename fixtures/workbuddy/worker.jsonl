@@ -1,0 +1,1 @@
+{"type":"function_call","id":"c2","sessionId":"agent-own-id","timestamp":1795657325993,"callId":"c2","name":"Read","providerData":{"requestModelId":"custom-local:demo","rawUsage":{"prompt_tokens":1000,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":900}}}}

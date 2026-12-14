@@ -1,0 +1,7 @@
+{"type":"user","sessionId":"timing","uuid":"prompt-1","timestamp":"2026-11-26T10:00:00Z","message":{"content":"Synthetic generation"}}
+{"type":"assistant","sessionId":"timing","uuid":"reply-1","parentUuid":"prompt-1","timestamp":"2026-11-26T10:00:40Z","message":{"id":"timed","model":"claude-demo","stop_reason":"end_turn","usage":{"output_tokens":400}}}
+{"type":"user","sessionId":"timing","uuid":"prompt-2","parentUuid":"reply-1","timestamp":"2026-11-26T10:01:00Z","message":{"content":"Synthetic idle gap"}}
+{"type":"assistant","sessionId":"timing","uuid":"reply-2","parentUuid":"prompt-2","timestamp":"2026-11-26T10:31:00Z","message":{"id":"idle","model":"claude-demo","stop_reason":"end_turn","usage":{"output_tokens":60}}}
+{"type":"user","sessionId":"timing","uuid":"result","parentUuid":"reply-2","timestamp":"2026-11-26T10:31:10Z","message":{"content":[{"type":"tool_result","tool_use_id":"demo","content":"Synthetic result"}]}}
+{"type":"assistant","sessionId":"timing","uuid":"partial","parentUuid":"result","apiBlockIndex":0,"timestamp":"2026-11-26T10:31:40Z","message":{"id":"from-tool","content":[{"type":"thinking","thinking":"Synthetic thinking"}]}}
+{"type":"assistant","sessionId":"timing","uuid":"final","parentUuid":"partial","apiBlockIndex":1,"timestamp":"2026-11-26T10:31:50Z","message":{"id":"from-tool","model":"claude-demo","stop_reason":"end_turn","usage":{"output_tokens":400}}}

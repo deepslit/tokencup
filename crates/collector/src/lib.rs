@@ -1,0 +1,135 @@
+//! tokencup-collector — incremental, idempotent parsers for harness session
+//! logs. One [`tokencup_model::UsageSource`] implementation per harness.
+//!
+//! Module ownership (so tasks can run in parallel):
+//! * `common`, `project`   — maintainer (shared reader, path helpers, project-root grouping)
+//! * `claude`, `codex`     — task B3
+//! * `antigravity`, `kimi` — task B4
+//! * `copilot`, `gemini`, `opencode`, `zcode` — task B10
+//! * `codebuddy`, `codebuddy_ide`, `grokbuild`, `qoder`, `workbuddy` — task B11
+//! * `dsh`, `mcode`, `omp`, `pi` — task B12
+
+pub mod antigravity;
+mod capture;
+pub mod claude;
+pub mod codebuddy;
+pub mod codebuddy_ide;
+pub mod codex;
+pub mod common;
+pub mod copilot;
+pub mod dsh;
+pub mod gemini;
+pub mod grokbuild;
+pub mod history;
+pub mod kimi;
+pub mod live;
+pub mod mcode;
+pub mod omp;
+pub mod opencode;
+pub mod pi;
+pub mod project;
+pub mod qoder;
+pub mod workbuddy;
+pub mod zcode;
+
+use tokencup_model::{Harness, UsageSource};
+
+/// Versions shipped before scoped replay. Keep these fixed for migration.
+pub fn legacy_parser_version(harness: Harness) -> u32 {
+    match harness {
+        Harness::Codex => 4,
+        Harness::Claude | Harness::Copilot | Harness::Gemini | Harness::Kimi => 3,
+        Harness::Antigravity
+        | Harness::Codebuddy
+        | Harness::Dsh
+        | Harness::Grokbuild
+        | Harness::Opencode
+        | Harness::Pi
+        | Harness::Qoder
+        | Harness::Workbuddy => 2,
+        Harness::Unknown => 0,
+        _ => 1,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayScope {
+    Usage,
+    Capture,
+}
+
+impl ReplayScope {
+    pub const ALL: [Self; 2] = [Self::Usage, Self::Capture];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::Capture => "capture",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct ReplayVersions {
+    pub usage: u32,
+    pub capture: u32,
+}
+
+impl ReplayVersions {
+    pub const fn version(self, scope: ReplayScope) -> u32 {
+        match scope {
+            ReplayScope::Usage => self.usage,
+            ReplayScope::Capture => self.capture,
+        }
+    }
+}
+
+/// Bump only the changed scope, at most once per release. Describe the scope
+/// and the measured replay cost in that release's notes.
+pub fn replay_versions(harness: Harness) -> ReplayVersions {
+    match harness {
+        // Usage 1: mark requests made under a Fast or Ultrafast setting. Only
+        // rollouts that contain such a setting are parsed again.
+        Harness::Codex => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
+        // Usage 1: mark requests by their served tier or the tier setting. Only
+        // sessions that name a tier are parsed again.
+        Harness::Omp => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
+        _ => ReplayVersions::default(),
+    }
+}
+
+fn add<S: UsageSource + 'static>(sources: &mut Vec<Box<dyn UsageSource>>, source: Option<S>) {
+    if let Some(source) = source {
+        sources.push(Box::new(source));
+    }
+}
+
+/// All sources detected on this machine, for the app shell to register.
+/// One line per source; keep this list sorted by module name.
+pub fn default_sources() -> Vec<Box<dyn UsageSource>> {
+    let mut sources: Vec<Box<dyn UsageSource>> = Vec::new();
+    add(&mut sources, antigravity::AntigravitySource::detect());
+    add(&mut sources, claude::ClaudeSource::detect());
+    add(&mut sources, codebuddy::CodeBuddySource::detect());
+    add(&mut sources, codebuddy_ide::CodeBuddyIdeSource::detect());
+    add(&mut sources, codex::CodexSource::detect());
+    add(&mut sources, copilot::CopilotSource::detect());
+    add(&mut sources, dsh::DshSource::detect());
+    add(&mut sources, gemini::GeminiSource::detect());
+    add(&mut sources, grokbuild::GrokBuildSource::detect());
+    add(&mut sources, kimi::KimiSource::detect());
+    add(&mut sources, mcode::McodeSource::detect());
+    add(&mut sources, omp::OmpSource::detect());
+    add(&mut sources, opencode::OpenCodeSource::detect());
+    add(&mut sources, pi::PiSource::detect());
+    add(&mut sources, qoder::QoderSource::detect());
+    add(&mut sources, workbuddy::WorkBuddySource::detect());
+    add(&mut sources, zcode::ZCodeSource::detect());
+    sources
+}

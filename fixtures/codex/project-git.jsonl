@@ -1,0 +1,1 @@
+{"timestamp":"2026-12-01T00:00:00Z","type":"session_meta","payload":{"id":"deleted-worktree","cwd":"${WORKTREE}","git":{"branch":"issue-101","repository_url":"https://github.com/Synthetic/render-cli.git"}}}

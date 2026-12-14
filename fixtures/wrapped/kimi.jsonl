@@ -1,0 +1,7 @@
+{"type":"metadata","created_at":"2026-06-02T16:40:00Z"}
+{"type":"turn.prompt","agentId":"main","time":1780418400100,"input":"谢谢，为什么？"}
+{"type":"context.append_message","agentId":"main","time":1780418400200,"message":{"role":"user","content":"谢谢，为什么？"}}
+{"type":"turn.prompt","agentId":"agent-1","time":1780418400300,"input":"Internal subagent task"}
+{"type":"llm.request","agentId":"main","time":1780418400400,"kind":"compaction","turnStep":"test.1"}
+{"type":"llm.request","agentId":"main","time":1780418400500,"kind":"compaction","turnStep":"test.1"}
+{"type":"context.compacted","agentId":"main","time":1780418400600}

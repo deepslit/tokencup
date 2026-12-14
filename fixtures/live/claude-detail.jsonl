@@ -1,0 +1,4 @@
+{"type":"assistant","sessionId":"fixture-detail","timestamp":"2026-05-10T10:00:01Z","effort":"high","message":{"id":"fixture-one","model":"claude-sonnet-4[1m]","stop_reason":"end_turn","usage":{"input_tokens":10,"cache_read_input_tokens":300,"cache_creation_input_tokens":120,"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":100}}}}
+{"type":"system","subtype":"compact_boundary","sessionId":"fixture-detail","timestamp":"2026-05-10T10:00:02Z"}
+{"type":"assistant","sessionId":"fixture-detail","timestamp":"2026-05-10T10:00:03Z","message":{"id":"fixture-two","model":"claude-sonnet-4","stop_reason":"end_turn","usage":{"input_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":20}}}
+{"type":"assistant","sessionId":"fixture-detail","timestamp":"2026-05-10T10:00:04Z","contextWindow":1000000,"message":{"id":"fixture-three","model":"claude-sonnet-4","stop_reason":"end_turn","usage":{"input_tokens":12}}}

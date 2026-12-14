@@ -1,0 +1,2 @@
+CREATE TABLE sessions (session_key TEXT PRIMARY KEY, entry_json TEXT NOT NULL);
+INSERT INTO sessions VALUES ('synthetic', '{"sessionId":"archive-key","nativeSessionId":"native-codex","client":"codex","periods":{"allTime":{"startedAt":"2026-10-15T09:59:59Z","lastUsedAt":"2026-10-15T10:00:01Z","models":{"gpt-5":{"inputTokens":20,"outputTokens":9,"cacheReadTokens":50,"cacheWriteTokens":10,"reasoningTokens":4}}}}}');

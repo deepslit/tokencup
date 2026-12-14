@@ -1,0 +1,224 @@
+/* Beta dashboard: light-through ("透光") cards. Static gradients only: no backdrop-filter, no blur filter, no
+   animated gradient, no SVG noise. Each card takes one palette role (--c / --c2) and places its light with
+   --at (the hot core), --at2 (the partner light) and --hp (the dark hole the content sits in). */
+
+/* in the components layer, so Tailwind utilities on a card (flex-row, padding) win */
+@layer components {
+  .bx-card {
+    --c: var(--p-neu);
+    --c2: var(--p-neu-2);
+    --at: 100% 0%;
+    --at2: 0% 100%;
+    --hp: 45% 50%;
+    --bx-base: #0a0a0c;
+    --bx-hole: rgb(5 5 7 / 0.93);
+    --bx-hole2: rgb(5 5 7 / 0.55);
+    --bx-mix: 100%;
+    --bx-hi: #fff;
+    --bx-track: rgb(255 255 255 / 0.09);
+    --bx-chip: rgb(255 255 255 / 0.07);
+    --glow: color-mix(in oklab, var(--c) var(--bx-mix), #fff);
+    --core: color-mix(in oklab, var(--c) 45%, #fff);
+    --g2: color-mix(in oklab, var(--c2) var(--bx-mix), #fff);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: 26px;
+    padding: 18px 20px;
+    isolation: isolate;
+    color: var(--ink);
+    background:
+      radial-gradient(62% 66% at var(--hp), var(--bx-hole), var(--bx-hole2) 46%, transparent 78%),
+      radial-gradient(
+        in oklab 75% 75% at var(--at),
+        var(--core) 0%,
+        var(--glow) 16%,
+        color-mix(in oklab, var(--glow) 62%, transparent) 32%,
+        color-mix(in oklab, var(--glow) 30%, transparent) 48%,
+        color-mix(in oklab, var(--glow) 10%, transparent) 62%,
+        transparent 76%
+      ),
+      radial-gradient(in oklab 85% 80% at var(--at2), var(--g2) 0%, color-mix(in oklab, var(--g2) 55%, transparent) 26%, color-mix(in oklab, var(--g2) 18%, transparent) 50%, transparent 70%),
+      var(--bx-base);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--ink) 6%, transparent),
+      inset 0 1px 0 color-mix(in oklab, var(--bx-hi) 14%, transparent),
+      inset 0 0 36px -8px color-mix(in oklab, var(--glow) 50%, transparent);
+  }
+  html:not([data-theme="dark"]) .bx-card {
+    --bx-base: #fbfbfc;
+    --bx-hole: rgb(255 255 255 / 0.95);
+    --bx-hole2: rgb(255 255 255 / 0.6);
+    --bx-mix: 55%;
+    --bx-hi: #15171a;
+    --bx-track: rgb(0 0 0 / 0.08);
+    --bx-chip: rgb(0 0 0 / 0.05);
+    --core: color-mix(in oklab, var(--c) 70%, #fff);
+    --g2: color-mix(in oklab, var(--c) 35%, #fff);
+  }
+  .bx-cost {
+    --c: var(--p-cost);
+    --c2: var(--p-cost-2);
+  }
+  .bx-tok {
+    --c: var(--p-tok);
+    --c2: var(--p-tok-2);
+  }
+  .bx-quota {
+    --c: var(--p-quota);
+    --c2: var(--p-quota-2);
+  }
+  .bx-req {
+    --c: var(--p-req);
+    --c2: var(--p-req-2);
+  }
+  .bx-speed {
+    --c: var(--p-speed);
+    --c2: var(--p-speed-2);
+  }
+  .bx-neu {
+    --c: var(--p-neu);
+    --c2: var(--p-neu-2);
+  }
+
+  /* skeleton parts */
+  .bx-q {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .bx-scope {
+    white-space: nowrap;
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11px;
+    color: var(--ink-2);
+    background: var(--bx-chip);
+  }
+  .bx-big {
+    margin-top: 14px;
+    font-family: var(--font-display);
+    font-size: 40px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    line-height: 1;
+  }
+  .bx-big small {
+    font-size: 0.5em;
+    color: var(--ink-2);
+  }
+  .bx-big .bx-cur {
+    margin-right: 1px;
+    font-size: 0.5em;
+    vertical-align: 0.5em;
+  }
+  .bx-delta {
+    margin-top: 8px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+  .bx-delta b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .bx-delta b.bx-up {
+    color: var(--bad);
+  }
+  .bx-delta b.bx-down {
+    color: var(--good);
+  }
+  .bx-foot {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-top: auto;
+    padding-top: 14px;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--ink-2);
+  }
+  .bx-foot::before {
+    content: "●";
+    color: var(--c);
+    font-size: 10px;
+  }
+  .bx-foot b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .bx-ends {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+  .bx-meta {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-2);
+  }
+  .bx-row {
+    display: grid;
+    align-items: center;
+    gap: 12px;
+    min-height: 46px;
+    border-top: 1px solid color-mix(in oklab, var(--ink) 8%, transparent);
+  }
+  .bx-row:first-child {
+    border-top: 0;
+  }
+  .bx-track {
+    background: var(--bx-track);
+  }
+  .bx-pill {
+    border-radius: 999px;
+    padding: 2px 8px;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .bx-pill-up {
+    color: var(--bad);
+    background: color-mix(in oklab, var(--bad) 16%, transparent);
+  }
+  .bx-pill-down {
+    color: var(--good);
+    background: color-mix(in oklab, var(--good) 16%, transparent);
+  }
+  .bx-pill-eq {
+    color: var(--ink-2);
+    background: var(--bx-chip);
+  }
+  /* the bar or cell under the pointer stays, the rest dim (CSS only; the tooltip moves by DOM writes) */
+  .bx-cells:hover > i {
+    opacity: 0.45;
+  }
+  .bx-cells > i:hover {
+    opacity: 1;
+  }
+  .bx-cells > i {
+    transition: opacity 120ms ease;
+  }
+  html[data-motion="off"] .bx-cells > i {
+    transition: none;
+  }
+
+  /* widget tiles (Beta widget): the same recipe, smaller */
+  .bx-tile {
+    border-radius: 14px;
+    padding: 7px 10px;
+    color: var(--ink);
+  }
+  button.bx-tile {
+    cursor: default;
+  }
+  button.bx-tile:hover {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in oklab, var(--c) 45%, transparent),
+      inset 0 1px 0 color-mix(in oklab, var(--bx-hi) 14%, transparent),
+      inset 0 0 36px -8px color-mix(in oklab, var(--glow) 50%, transparent);
+  }
+}

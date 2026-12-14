@@ -1,0 +1,8 @@
+{
+  "zFirst": true,
+  "env": {
+    "UNRELATED": "preserve me",
+    "ANTHROPIC_API_KEY": "fixture-claude-original"
+  },
+  "aLast": {"level": "strict"}
+}

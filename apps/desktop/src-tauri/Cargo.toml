@@ -1,0 +1,73 @@
+[package]
+name = "tokencup-desktop"
+description = "Tokencup desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "tokencup_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon"] }
+auto-launch = "0.6.1"
+tauri-plugin-autostart = "=2.7.0"
+tauri-plugin-dialog = { version = "=2.8.4", default-features = false, features = ["xdg-portal"] }
+tauri-plugin-global-shortcut = "=2.4.1"
+tauri-plugin-log = "=2.10.2"
+tauri-plugin-notification = "=2.8.1"
+tauri-plugin-single-instance = "=2.5.5"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+log = "0.4"
+notify = "=8.2.2"
+notify-debouncer-full = "=0.7.0"
+png = "0.18"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["sync", "time"] }
+window-vibrancy = "0.8"
+tokencup-collector.workspace = true
+tokencup-insights.workspace = true
+tokencup-model.workspace = true
+tokencup-netsync.workspace = true
+tokencup-peerdata.workspace = true
+tokencup-pricing = { workspace = true, features = ["net"] }
+tokencup-quota = { workspace = true, features = ["net"] }
+tokencup-resources.workspace = true
+tokencup-store.workspace = true
+tokencup-wrapped.workspace = true
+semver = "1"
+tokencup-net = { path = "../../../crates/net" }
+reqwest = { version = "0.13", default-features = false }
+tauri-plugin-updater = "=2.14.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = "0.25"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAccessibility", "NSRunningApplication", "NSWindow", "NSWorkspace", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+
+[dev-dependencies]
+tokencup-netsync = { workspace = true, features = ["test-support"] }
+ring = "0.17"
+tauri = { version = "2.13", features = ["test"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus"] }
+

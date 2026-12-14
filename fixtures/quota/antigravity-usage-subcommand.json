@@ -1,0 +1,12 @@
+{
+  "command": {
+    "name": "usage",
+    "data": {
+      "plan": "g1-pro-tier",
+      "groups": [{
+        "name": "Gemini Models",
+        "buckets": [{"id": "gemini-weekly", "remaining_fraction": 0.75}]
+      }]
+    }
+  }
+}

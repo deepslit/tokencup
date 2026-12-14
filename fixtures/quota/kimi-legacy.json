@@ -1,0 +1,7 @@
+{
+  "limits": [
+    {"detail":{"limit":"100","remaining":"75","resetTime":"2030-01-01T00:00:00Z"}}
+  ],
+  "usage": {"limit":"100","remaining":"40","resetTime":1893456000000},
+  "usages": {"limit_5h":{"used_ratio":0},"limit_7d":{"used_ratio":0}}
+}

@@ -1,0 +1,5 @@
+{"type":"message","id":"u1","sessionId":"s1","timestamp":1795657325993,"role":"user","content":[{"type":"input_text","text":"Generated context <user_query>Read synthetic inputs</user_query>"}]}
+{"type":"reasoning","id":"r1","sessionId":"s1","timestamp":1795657325993,"providerData":{"model":"demo"}}
+{"type":"message","id":"a1","sessionId":"s1","timestamp":1795657325993,"role":"assistant","providerData":{"model":"custom-local:demo","rawUsage":{"prompt_tokens":1200,"completion_tokens":34,"prompt_cache_hit_tokens":1000,"credit":2.3}}}
+{"type":"function_call","id":"c0","sessionId":"s1","timestamp":1795657325993,"callId":"c0","name":"Glob","providerData":{"model":"demo"}}
+{"type":"function_call","id":"c1","sessionId":"s1","timestamp":1795657325993,"callId":"c1","name":"Read","providerData":{"model":"demo","rawUsage":{"prompt_tokens":500,"completion_tokens":10,"prompt_cache_write_tokens":100,"completion_tokens_details":{"reasoning_tokens":4}}}}

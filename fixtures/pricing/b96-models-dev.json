@@ -1,0 +1,5 @@
+{
+  "openai": { "models": {
+    "gpt-6.3-astra": { "cost": { "input": 8.0, "output": 32.0, "cache_read": 0.8 } }
+  }}
+}

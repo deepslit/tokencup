@@ -1,0 +1,167 @@
+/* Palettes (色卡, AppSettings.palette, lib/palette.ts)
+ * ─────────────────────────────────────────────────────
+ * Each palette assigns colours by meaning. A view takes its colours only from these roles:
+ *   --p-cost   money          --p-tok    tokens        --p-quota  quota left
+ *   --p-req    requests       --p-speed  speed         --p-neu    neutral / "other"
+ * `-2` is each role's partner colour: the second stop of a gradient (dark: deep shade, light: pale tint).
+ * `--p-cat-1…8` is the order for stacked series (by model / harness / project).
+ * Status colours (--good / --warn / --bad) are not part of a palette.
+ *
+ * 余烬 (ember) is the default and matches the coral look the app always had, so it overrides nothing else.
+ * The other palettes also re-point the standard look's accent tokens at their own cost colour.
+ */
+
+:root {
+  /* 余烬 · light */
+  --p-cost: #f0643c;
+  --p-cost-2: #ffc6ae;
+  --p-tok: #2f74e8;
+  --p-tok-2: #bcd0ff;
+  --p-quota: #8048e8;
+  --p-quota-2: #ddc9ff;
+  --p-req: #12a594;
+  --p-req-2: #b2ebe3;
+  --p-speed: #5f9e12;
+  --p-speed-2: #d3edaf;
+  --p-neu: #7c8792;
+  --p-neu-2: #d4d9e0;
+  /* 双圈 2.0 tip */
+  --ring-tip: #15171a;
+}
+[data-theme="dark"] {
+  /* 余烬 · dark */
+  --p-cost: #ff6a3d;
+  --p-cost-2: #8a2a10;
+  --p-tok: #3d8bff;
+  --p-tok-2: #3a1f8a;
+  --p-quota: #9b5cff;
+  --p-quota-2: #8a1f6e;
+  --p-req: #2fd4c0;
+  --p-req-2: #0b3e4a;
+  --p-speed: #a6e22e;
+  --p-speed-2: #1d4a10;
+  --p-neu: #9aa3b2;
+  --p-neu-2: #2c3240;
+  --ring-tip: rgb(255 255 255 / 0.95);
+}
+
+/* 极光 (aurora) */
+html[data-palette="aurora"] {
+  --p-cost: #e0358a;
+  --p-cost-2: #ffc0de;
+  --p-tok: #0aa2c0;
+  --p-tok-2: #b0eaf5;
+  --p-quota: #6e9a00;
+  --p-quota-2: #dcf3a0;
+  --p-req: #d98a00;
+  --p-req-2: #ffe0a8;
+  --p-speed: #5a4ae8;
+  --p-speed-2: #cfc8ff;
+  --p-neu: #7a7f99;
+  --p-neu-2: #d6d8e4;
+}
+html[data-palette="aurora"][data-theme="dark"] {
+  --p-cost: #ff4fa3;
+  --p-cost-2: #5a1a8a;
+  --p-tok: #22d3ee;
+  --p-tok-2: #0b3a6a;
+  --p-quota: #c6f432;
+  --p-quota-2: #0e5a3a;
+  --p-req: #ffb020;
+  --p-req-2: #7a2a10;
+  --p-speed: #7c6cff;
+  --p-speed-2: #1a2a7a;
+  --p-neu: #a3a8c2;
+  --p-neu-2: #2a2a44;
+}
+
+/* 石墨 (graphite): near-monochrome, speed keeps the one warm colour */
+html[data-palette="graphite"] {
+  --p-cost: #3e3a32;
+  --p-cost-2: #d8d2c4;
+  --p-tok: #3a4452;
+  --p-tok-2: #cdd4de;
+  --p-quota: #4a4060;
+  --p-quota-2: #d8d0e6;
+  --p-req: #35504a;
+  --p-req-2: #c8dcd6;
+  --p-speed: #e8552a;
+  --p-speed-2: #ffc8b4;
+  --p-neu: #6c7078;
+  --p-neu-2: #d4d6da;
+  --p-cat-1: #3e3a32;
+  --p-cat-2: #6d7d94;
+  --p-cat-3: #7d6e9a;
+  --p-cat-4: #4f7a70;
+  --p-cat-5: #e8552a;
+  --p-cat-6: #a0a6b0;
+  --p-cat-7: #9a8a70;
+  --p-cat-8: #2a2e36;
+}
+html[data-palette="graphite"][data-theme="dark"] {
+  --p-cost: #e8e3d8;
+  --p-cost-2: #5a5040;
+  --p-tok: #c8d0dc;
+  --p-tok-2: #343c4a;
+  --p-quota: #d8d0e8;
+  --p-quota-2: #3e3450;
+  --p-req: #cfe0dc;
+  --p-req-2: #2e403c;
+  --p-speed: #ff6a3d;
+  --p-speed-2: #5a2010;
+  --p-neu: #b4b8c0;
+  --p-neu-2: #2c2e34;
+  --p-cat-1: #e8e3d8;
+  --p-cat-2: #9aa6b8;
+  --p-cat-3: #c9bfdc;
+  --p-cat-4: #7d9690;
+  --p-cat-5: #ff6a3d;
+  --p-cat-6: #6c7380;
+  --p-cat-7: #b8ad98;
+  --p-cat-8: #4f5560;
+}
+
+/* Stacked-series order, from the roles (graphite sets its own steps above). Declared on the same element as the
+   roles so var() resolves to the current palette. */
+:root,
+[data-theme="dark"],
+html[data-palette="aurora"],
+html[data-palette="aurora"][data-theme="dark"] {
+  --p-cat-1: var(--p-tok);
+  --p-cat-2: var(--p-cost);
+  --p-cat-3: var(--p-quota);
+  --p-cat-4: var(--p-req);
+  --p-cat-5: var(--p-speed);
+  --p-cat-6: color-mix(in oklab, var(--p-tok) 50%, var(--p-req));
+  --p-cat-7: color-mix(in oklab, var(--p-cost) 50%, var(--p-quota));
+  --p-cat-8: var(--p-neu);
+}
+:root,
+[data-theme="dark"],
+html[data-palette] {
+  --p-cat-other: color-mix(in oklab, var(--p-neu) 55%, transparent);
+}
+
+html[data-palette="aurora"] { --accent-ink: #9e1f64; }
+html[data-palette="aurora"][data-theme="dark"] { --accent-ink: #ff9ace; }
+html[data-palette="graphite"] { --accent-ink: var(--p-cost); }
+
+/* Non-default palettes re-point the standard look's accents. */
+html[data-palette="aurora"],
+html[data-palette="graphite"] {
+  --accent: var(--p-cost);
+  --accent-2: color-mix(in oklab, var(--p-cost) 72%, white);
+  --accent-soft: color-mix(in oklab, var(--p-cost) 13%, transparent);
+  --violet: var(--p-quota);
+  --cyan: var(--p-tok);
+  --glow-coral: color-mix(in oklab, var(--p-cost) 12%, transparent);
+  --glow-violet: color-mix(in oklab, var(--p-quota) 12%, transparent);
+  --chart-fill-top: color-mix(in oklab, var(--p-cost) 24%, transparent);
+  --chart-fill-bottom: color-mix(in oklab, var(--p-cost) 0%, transparent);
+}
+html[data-palette="aurora"][data-theme="dark"],
+html[data-palette="graphite"][data-theme="dark"] {
+  --chart-line: var(--p-cost);
+  --glow-coral: color-mix(in oklab, var(--p-cost) 9%, transparent);
+  --glow-violet: color-mix(in oklab, var(--p-quota) 9%, transparent);
+}

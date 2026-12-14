@@ -1,0 +1,12 @@
+{"type":"user","sessionId":"fixture-claude","timestamp":"2026-05-10T10:00:00Z","message":{"content":"Synthetic prompt"}}
+{"type":"assistant","sessionId":"fixture-claude","timestamp":"2026-05-10T10:00:02Z","message":{"id":"a","model":"fixture-model","stop_reason":"tool_use","usage":{"output_tokens":5},"content":[{"type":"tool_use","id":"t1"},{"type":"tool_use","id":"t2"}]}}
+{"type":"system","subtype":"compact_boundary","timestamp":"2026-05-10T10:00:07Z"}
+{"type":"user","isMeta":true,"timestamp":"2026-05-10T10:00:08Z","message":{"content":"Synthetic injection"}}
+{"type":"user","timestamp":"2026-05-10T10:00:09Z","message":{"content":"<system-reminder>synthetic</system-reminder>"}}
+{"type":"user","timestamp":"2026-05-10T10:00:10Z","message":{"content":"<command-name>/synthetic</command-name>"}}
+{"type":"user","timestamp":"2026-05-10T10:00:22Z","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}
+{"type":"user","timestamp":"2026-05-10T10:00:23Z","message":{"content":[{"type":"tool_result","tool_use_id":"t2"}]}}
+{"type":"assistant","sessionId":"fixture-claude","timestamp":"2026-05-10T10:00:30Z","message":{"id":"b","model":"fixture-model","stop_reason":"end_turn","usage":{"output_tokens":12},"content":[{"type":"text","text":"Synthetic reply"}]}}
+{"type":"user","timestamp":"2026-05-10T10:00:40Z","message":{"content":"Synthetic follow-up"}}
+{"type":"user","timestamp":"2026-05-10T10:00:45Z","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"user","timestamp":"2026-05-10T13:00:45Z","message":{"content":"Synthetic late turn"}}

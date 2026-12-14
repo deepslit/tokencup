@@ -1,0 +1,4 @@
+{"type":"agent.message.appended","time":1780380000.0,"message":{"message":{"role":"user","content":[{"type":"text","text":"First synthetic prompt"}]},"meta":{"messageId":"prompt-1"}}}
+{"type":"human.agent.message.appended","time":1780380001.25,"message":{"message":{"role":"assistant","toolCalls":[{"id":"call-a","function":{"name":"Read"}},{"id":"call-b","function":{"name":"Read"}}]},"meta":{"messageId":"legacy-a","model":{"provider":"example","model":"kimi-k2.5"},"usage":{"inputOther":12,"inputCacheRead":92,"inputCacheCreation":5,"output":17}}}}
+{"type":"agent.message.appended","time":1780380002.25,"message":{"message":{"role":"assistant","content":"synthetic"},"meta":{"messageId":"legacy-b","model":{"model":"kimi-k2.6"},"usage":{"inputOther":12,"output":18},"isError":true}}}
+{"type":"agent.message.appended","time":1780380003.25,"message":{"message":{"role":"assistant"},"meta":{"messageId":"zero","model":{"model":"kimi-k2.6"},"usage":{"inputOther":0,"output":0}}}}

@@ -1,0 +1,6 @@
+{"type":"session.start","timestamp":"2026-05-10T10:00:00Z","data":{"sessionId":"fixture-copilot"}}
+{"type":"user.message","timestamp":"2026-05-10T10:00:01Z","data":{"content":"Synthetic prompt"}}
+{"type":"assistant.turn_start","timestamp":"2026-05-10T10:00:02Z","data":{"turnId":"turn1"}}
+{"type":"assistant.message","timestamp":"2026-05-10T10:00:08Z","data":{"content":"Synthetic reply"}}
+{"type":"assistant.turn_end","timestamp":"2026-05-10T10:00:09Z","data":{"turnId":"turn1"}}
+{"type":"session.shutdown","timestamp":"2026-05-10T10:00:50Z","data":{}}

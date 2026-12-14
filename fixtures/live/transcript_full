@@ -1,0 +1,4 @@
+{"step_index":0,"type":"USER_INPUT","created_at":"2026-05-10T10:00:00Z","content":"<USER_REQUEST>Synthetic prompt</USER_REQUEST>"}
+{"step_index":1,"type":"CONTEXT_COMPACTION","created_at":"2026-05-10T10:00:02Z"}
+{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-05-10T10:00:10Z","output_tokens":2,"model":"fixture-model"}
+{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-05-10T10:00:15Z","output_tokens":7,"model":"fixture-model"}

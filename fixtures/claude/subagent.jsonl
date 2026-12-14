@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"session-main","timestamp":"2026-11-26T10:00:12Z","isSidechain":true,"message":{"content":"Internal worker prompt"}}
+{"type":"assistant","sessionId":"session-main","timestamp":"2026-11-26T10:00:13Z","message":{"id":"msg_worker","model":"claude-haiku-demo","usage":{"input_tokens":4,"output_tokens":12},"stop_reason":"end_turn"}}

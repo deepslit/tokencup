@@ -1,0 +1,6 @@
+[env]
+# ts-rs writes the generated TypeScript contract here (run `cargo test -p tokencup-model`)
+TS_RS_EXPORT_DIR = { value = "packages/contract/src/generated", relative = true }
+# Development app data (DB, price cache, webview data, logs) stays inside the
+# repo under .dev/data instead of the user profile. Release builds ignore this.
+TOKENCUP_DATA_DIR = { value = ".dev/data", relative = true }

@@ -1,0 +1,7 @@
+{
+  // Provider protocols determine whether input includes cache.
+  "providers": {
+    "openai": { "protocol": "openai-responses" },
+    "anthropic": { "protocol": "anthropic" },
+  },
+}

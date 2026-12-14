@@ -1,0 +1,58 @@
+{
+  "openai": {
+    "models": {
+      "gpt-7-demo": {
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cache_read": 0.1,
+          "tiers": [
+            {
+              "tier": {
+                "type": "context",
+                "size": 272000
+              },
+              "input": 4,
+              "output": 15,
+              "cache_read": 0.2
+            },
+            {
+              "tier": {
+                "type": "service",
+                "name": "flex"
+              },
+              "input": 1,
+              "output": 5,
+              "cache_read": 0.05
+            }
+          ]
+        },
+        "experimental": {
+          "modes": {
+            "fast": {
+              "cost": {
+                "input": 4,
+                "output": 20,
+                "cache_read": 0.2
+              },
+              "provider": {
+                "body": {
+                  "service_tier": "priority"
+                }
+              }
+            },
+            "ultrafast": {
+              "cost": {
+                "input": 20,
+                "output": 30
+              }
+            },
+            "unrecognized": {
+              "cost": "synthetic invalid data"
+            }
+          }
+        }
+      }
+    }
+  }
+}

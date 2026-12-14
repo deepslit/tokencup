@@ -1,0 +1,15 @@
+{
+  "workspacePath": "C:\\work\\ide-demo\\",
+  "conversations": [
+    {
+      "id": "conv",
+      "selectedModelId": "custom-local:demo-fallback"
+    },
+    {
+      "id": "other",
+      "modelMap": {
+        "craft": "demo-older"
+      }
+    }
+  ]
+}

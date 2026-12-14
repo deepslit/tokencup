@@ -1,0 +1,21 @@
+default_model = "default.model"
+
+[models."default.model"]
+provider = "selected"
+
+[models.oauth]
+provider = "oauth"
+
+[providers.inactive]
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "synthetic-credential-two"
+
+[providers.selected]
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "synthetic-credential-one"
+
+[providers.oauth]
+base_url = "https://api.kimi.com/coding/v1"
+
+[providers.oauth.oauth]
+storage = "file"

@@ -1,0 +1,1052 @@
+@import "tailwindcss";
+@import "@fontsource-variable/outfit";
+@import "@fontsource-variable/manrope";
+@import "./palette.css";
+@import "./navigation.css";
+@import "./overview.css";
+
+/* Tokencup design tokens
+ * ─────────────────────
+ * Light  = frosted porcelain: grey-blue / warm grey ground, milky glass cards,
+ *          soft inner + outer shadows, violet / coral / amber glows behind cards.
+ * Dark   = HUD: deep slate-teal ground, thin hairlines, glowing strokes,
+ *          coral + cyan highlights, small uppercase labels.
+ * Every colour used by components is a semantic variable below; Tailwind
+ * utilities map onto them through `@theme inline`.
+ */
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  /* ground */
+  --bg: #eff1f4;
+  --bg-2: #e7ebef;
+  --bg-warm: #f6f1eb;
+  /* surfaces */
+  --surface: rgb(255 255 255 / 0.91);
+  --surface-strong: rgb(255 255 255 / 0.98);
+  --widget-bg: rgb(248 249 251);
+  /* widget on a native backdrop (B33): light tint, glass rim, a touch more contrast for small text */
+  --glass-tint: rgb(255 255 255);
+  --glass-edge: rgb(0 0 0 / 0.1);
+  --glass-rim: rgb(255 255 255 / 0.6);
+  --glass-ink-2: #3a3f48;
+  --glass-ink-3: #5f6672;
+  --glass-text-shadow: 0 0 1px rgb(255 255 255 / 0.5);
+  --glass-mark-halo: rgb(255 255 255 / 0.7);
+  --surface-sunken: rgb(219 225 232 / 0.54);
+  --surface-ink: #1e2025; /* dark capsule accents (img 3/4) */
+  --surface-ink-2: #2a2c32;
+  --hairline: rgb(30 40 60 / 0.07);
+  --hairline-2: rgb(30 40 60 / 0.1);
+  /* text */
+  --ink: #1b1e24;
+  /* bare logo glyphs (HarnessLogo "tone"); dark capsules point it at their own text colour */
+  --logo-ink: var(--ink);
+  --ink-2: #404957;
+  --ink-3: #535e6d;
+  --ink-4: #5d6574;
+  --on-ink: #f3f1ee;
+  --on-ink-2: #a3a6ad;
+  /* accents */
+  --accent-ink: #a33716;
+  --accent: #f0643c; /* coral-orange */
+  --accent-2: #ff9a5c;
+  --accent-soft: rgb(240 100 60 / 0.12);
+  --violet: #8b7cf6;
+  --cyan: #3fb6d3;
+  /* red / green / amber at matching lightness, so a red bar does not shout over a green one */
+  --good: #06664d;
+  --warn: #8c4d09;
+  --bad: #b12836;
+  /* one lightness / chroma band for brand colours (tuned() in lib/tone.ts) */
+  --tone-l: 0.62;
+  --tone-c: 0.15;
+  /* glows (behind cards) */
+  --glow-violet: rgb(139 124 246 / 0.12);
+  --glow-coral: rgb(240 100 60 / 0.13);
+  --glow-amber: rgb(255 170 90 / 0.15);
+  /* chart */
+  --chart-line: #1b1e24;
+  --chart-fill-top: rgb(240 100 60 / 0.26);
+  --chart-fill-bottom: rgb(240 100 60 / 0);
+  --chart-grid: rgb(30 40 60 / 0.06);
+  --ring-track: rgb(30 40 60 / 0.08);
+  /* elevation */
+  --shadow-card:
+    0 1px 0 0 rgb(255 255 255 / 0.9) inset,
+    0 -1px 0 0 rgb(30 40 60 / 0.03) inset,
+    0 12px 30px -20px rgb(36 48 72 / 0.18),
+    0 2px 5px -3px rgb(36 48 72 / 0.07);
+  --shadow-pill: 0 1px 0 0 rgb(255 255 255 / 0.9) inset, 0 4px 14px -6px rgb(36 48 72 / 0.18);
+  --shadow-sunken: inset 0 1px 3px rgb(30 40 60 / 0.08), inset 0 -1px 0 rgb(255 255 255 / 0.7);
+  --shadow-float: 0 30px 60px -24px rgb(20 28 44 / 0.35), 0 8px 18px -8px rgb(20 28 44 / 0.14);
+  --blur: 16px;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #12171b;
+  --bg-2: #0d1114;
+  --bg-warm: #161b20;
+  --surface: rgb(29 36 43 / 0.96);
+  --surface-strong: rgb(42 50 59 / 0.98);
+  --widget-bg: rgb(30 37 44);
+  --glass-tint: rgb(22 24 30);
+  --glass-edge: rgb(255 255 255 / 0.12);
+  --glass-rim: rgb(255 255 255 / 0.14);
+  --glass-ink-2: #c4cbd2;
+  --glass-ink-3: #9aa4ae;
+  --glass-text-shadow: none;
+  --glass-mark-halo: rgb(0 0 0 / 0.55);
+  --surface-sunken: rgb(10 14 17 / 0.5);
+  --surface-ink: #e9e7e2;
+  --surface-ink-2: #cfcdc8;
+  --hairline: rgb(255 255 255 / 0.07);
+  --hairline-2: rgb(255 255 255 / 0.06);
+  --ink: #e8ecef;
+  --ink-2: #cbd2db;
+  --ink-3: #b5bdc8;
+  --ink-4: #a4aebd;
+  --on-ink: #16191d;
+  --on-ink-2: #5b6068;
+  --accent-ink: #ffa788;
+  --accent: #ff6a3d;
+  --accent-2: #ffa06a;
+  --accent-soft: rgb(255 106 61 / 0.14);
+  --violet: #a196ff;
+  --cyan: #5fd0ea;
+  --good: #73d6ae;
+  --warn: #ffbe75;
+  --bad: #ff9896;
+  --tone-l: 0.72;
+  --tone-c: 0.14;
+  --glow-violet: rgb(120 110 255 / 0.09);
+  --glow-coral: rgb(255 106 61 / 0.09);
+  --glow-amber: rgb(95 208 234 / 0.08);
+  --chart-line: #ff7a4d;
+  --chart-fill-top: rgb(255 106 61 / 0.22);
+  --chart-fill-bottom: rgb(255 106 61 / 0);
+  --chart-grid: rgb(255 255 255 / 0.045);
+  --ring-track: rgb(255 255 255 / 0.07);
+  --shadow-card:
+    0 1px 0 0 rgb(255 255 255 / 0.05) inset,
+    0 24px 48px -24px rgb(0 0 0 / 0.6),
+    0 0 0 1px rgb(255 255 255 / 0.05);
+  --shadow-pill: 0 1px 0 0 rgb(255 255 255 / 0.06) inset, 0 4px 14px -6px rgb(0 0 0 / 0.5);
+  --shadow-sunken: inset 0 1px 3px rgb(0 0 0 / 0.35), inset 0 -1px 0 rgb(255 255 255 / 0.03);
+  --shadow-float: 0 30px 60px -20px rgb(0 0 0 / 0.7), 0 0 0 1px rgb(255 255 255 / 0.06);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Manrope Variable", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Outfit Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-strong: var(--surface-strong);
+  --color-sunken: var(--surface-sunken);
+  --color-capsule: var(--surface-ink);
+  --color-capsule-2: var(--surface-ink-2);
+  --color-hairline: var(--hairline);
+  --color-hairline-2: var(--hairline-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-ink-4: var(--ink-4);
+  --color-on-ink: var(--on-ink);
+  --color-on-ink-2: var(--on-ink-2);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-2: var(--accent-2);
+  --color-accent-soft: var(--accent-soft);
+  --color-violet: var(--violet);
+  --color-cyan: var(--cyan);
+  --color-good: var(--good);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+
+  --radius-card: 22px;
+  --radius-tile: 20px;
+  --radius-pill: 999px;
+
+  --shadow-card: var(--shadow-card);
+  --shadow-pill: var(--shadow-pill);
+  --shadow-sunken: var(--shadow-sunken);
+  --shadow-float: var(--shadow-float);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  html {
+    font-family: var(--font-sans);
+    color: var(--ink);
+    background: var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "cv11", "ss01";
+  }
+  body {
+    margin: 0;
+    overflow: hidden;
+    user-select: none;
+    background:
+      radial-gradient(1200px 700px at 85% -10%, var(--bg-warm), transparent 60%),
+      linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
+  }
+  /* The floating widget window is transparent; the native Mica/Acrylic shows through. */
+  html[data-surface="widget"],
+  html[data-surface="widget"] body,
+  html[data-surface="widget"] #root {
+    background: transparent;
+  }
+  ::selection {
+    background: var(--accent-soft);
+  }
+  button {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid color-mix(in oklab, var(--accent) 70%, transparent);
+    outline-offset: 2px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklab, var(--ink-3) 42%, transparent) transparent;
+  }
+}
+
+@layer components {
+  /* "Glass" card faked with a semi-opaque fill: backdrop-filter on every card
+     made scrolling and page switches slow in WebView2. */
+  /* Cards off screen skip style, layout and paint (and the page that appears lays out only what is in view).
+     Cards already clip (overflow-hidden), so containment changes nothing visible; `auto` remembers the last
+     rendered height so scroll positions stay put. */
+  .ccp-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 320px;
+  }
+  /* An auto card containing auto rows can take three layout passes to reveal.
+     Keep containment, but resolve the first visible panels and rows together. */
+  .ccp-card-eager,
+  .ccp-row-eager {
+    content-visibility: visible;
+    contain: layout style paint;
+  }
+  .glass {
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+  }
+  .glass-strong {
+    background: var(--surface-strong);
+    border: 1px solid var(--hairline);
+    box-shadow: var(--shadow-card);
+  }
+  /* Floating widget card. Solid colour; `--wo` (widget.opacity) fades only the
+     background, never the text. No backdrop-filter, shadow or animation: Win10
+     has no Mica (the window is plain transparent) and the card is dragged a lot. */
+  .widget-surface {
+    background: color-mix(in srgb, var(--widget-bg) calc(var(--wo, 0.92) * 100%), transparent);
+    border: 1px solid var(--hairline-2);
+    box-shadow: var(--shadow-card);
+  }
+  /* one-shot attention pulse (a session starts waiting) — never loops */
+  .ccp-pulse-once {
+    animation: ccp-pulse-once 1.1s ease-out 1;
+  }
+  @keyframes ccp-pulse-once {
+    0% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--warn) 55%, transparent);
+    }
+    100% {
+      box-shadow: 0 0 0 7px transparent;
+    }
+  }
+  .widget-native {
+    box-shadow: none;
+  }
+  /* The real widget window (`native` in WidgetPage) with no OS backdrop ("none", or B40 hasn't set one yet): the
+     window is erased to a solid colour (black before B40 round 2), so any see-through card shows it at the 8 %
+     body and the anti-aliased corner (2026-12 "切屏还会让浮窗出现黑边"). The card is fully opaque here and
+     ignores --wo; the 12 px radius matches the window region. The browser preview keeps the faded card. */
+  :root:not([data-backdrop]) .widget-window,
+  :root[data-backdrop="none"] .widget-window {
+    background: var(--widget-bg);
+  }
+  .ccp-mark-svg > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  /* The OS blurs what is behind the widget window (B33 sets data-backdrop="blur|acrylic|mica"; "none" or no
+     attribute, e.g. the browser preview, keeps the opaque card above; B40 sets it before first paint and keeps
+     it live). The card is then a tint, ~82 % × widget.opacity (55 % read as unfinished next to the opaque card,
+     2026-12), plus a glass rim: a brighter 1 px top edge and a hairline that also covers the Win10 window
+     region's un-antialiased corner. No backdrop-filter: it can't see the desktop, only costs GPU. */
+  [data-backdrop]:not([data-backdrop="none"]) .widget-native {
+    background: color-mix(in srgb, var(--glass-tint) calc(var(--wo, 0.92) * 82%), transparent);
+    border-color: var(--glass-edge);
+    box-shadow:
+      inset 0 1px 0 var(--glass-rim),
+      inset 0 0 0 1px rgb(255 255 255 / 0.05);
+    text-shadow: var(--glass-text-shadow);
+    --ink-2: var(--glass-ink-2);
+    --ink-3: var(--glass-ink-3);
+  }
+  /* bare logos on glass: a 1 px halo in the opposite tone keeps thin glyphs readable at 14–16 px */
+  [data-backdrop]:not([data-backdrop="none"]) .widget-native .ccp-mark {
+    filter: drop-shadow(0 0 1px var(--glass-mark-halo));
+  }
+  /* Mica (Win11 fallback) tints with the wallpaper but isn't see-through: a stronger tint reads cleaner */
+  :root[data-backdrop="mica"] .widget-native {
+    background: color-mix(in srgb, var(--glass-tint) calc(var(--wo, 0.92) * 88%), transparent);
+  }
+  .sunken {
+    background: var(--surface-sunken);
+    box-shadow: var(--shadow-sunken);
+  }
+  .num {
+    font-family: var(--font-display);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum", "ss01";
+    letter-spacing: -0.02em;
+  }
+  /* HUD label: tiny uppercase tracking (used more prominently in dark). */
+  .hud {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .glow-dot {
+    box-shadow: 0 0 0 3px color-mix(in oklab, currentColor 18%, transparent);
+  }
+  [data-theme="dark"] .glow-dot {
+    box-shadow: 0 0 10px 1px color-mix(in oklab, currentColor 60%, transparent);
+  }
+}
+
+/* Reserve the same gutter when a short and a long page share the scroller. */
+.tc-scroll {
+  scrollbar-gutter: stable;
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@utility drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+/* Live pulse: only runs while the window is visible (see useWindowActive). */
+@keyframes ccp-ping {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  80%,
+  100% {
+    transform: scale(2.4);
+    opacity: 0;
+  }
+}
+/* a few pulses when something turns live, then still (performance first: no endless animation) */
+.live-ping {
+  animation: ccp-ping 1.8s var(--ease-out-expo) 3 forwards;
+}
+/* Only the animated classes, not `*`: toggling a rule that matches every element restyled the whole document
+   (all kept pages) each time the window was shown, 6–10 ms. A new CSS animation class goes on this list. */
+html[data-paused]
+  :is(
+    .live-ping,
+    .ccp-spin,
+    .animate-spin,
+    .ccp-pulse-once,
+    .pl-bar-in,
+    .pl-stack-in,
+    .pl-rise,
+    .pl-ring-in,
+    .pl-ring-tip-in,
+    .pl-grow,
+    .pl-enter,
+    .wb-float,
+    .wm-wobble,
+    .wb-shine,
+    .wb-star,
+    .wb-bob,
+    .wb-scan,
+    .wb-drift
+  ) {
+  animation-play-state: paused !important;
+}
+
+@keyframes ccp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.ccp-spin {
+  display: inline-flex;
+  animation: ccp-spin 1s linear infinite;
+}
+
+/* skeleton: a translated highlight (compositor) instead of a repainted background; stops with html[data-paused] */
+@keyframes ccp-sheen {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--hairline-2);
+  border-radius: 12px;
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--surface-strong) 70%, transparent), transparent);
+  animation: ccp-sheen 1.6s ease-in-out infinite;
+}
+html[data-paused] .skeleton::after {
+  animation-play-state: paused;
+}
+
+/* dark capsules (active chips, ink cards, …): bare logo glyphs take the capsule's text colour. Base layer, so a
+   utility such as the ink Card's dark:[--logo-ink:…] still wins. */
+@layer base {
+  .text-on-ink {
+    --logo-ink: var(--on-ink);
+  }
+}
+
+/* quota rings (WIDGET-TIERS.md "Rings"): the fill eases once on a value change */
+@keyframes pl-ring-in {
+  from { stroke-dashoffset: 1; }
+}
+.pl-ring-in {
+  animation: pl-ring-in 680ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.ccp-ring-fill {
+  transition: stroke-dashoffset 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* 双圈 2.0 arc (SlotRings.tsx): the conic gradient's end eases with its tip */
+@property --ring-l {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+.ccp-ring-arc {
+  transition: --ring-l 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* A kept page shown again (components/layout/KeptPages.tsx): CSS restarts an animation whenever its element leaves
+   display:none, so the entrance animations would replay on every visit. They played on the first one. */
+[data-kept="again"] :is(.pl-bar-in, .pl-stack-in, .pl-rise, .pl-ring-in, .pl-ring-tip-in, .pl-grow, .pl-enter) {
+  animation: none;
+}
+[data-kept="again"] .live-ping {
+  animation: none;
+  opacity: 0;
+}
+
+/* Motion setting (lib/motionPref.ts): "system" follows the OS query, html[data-motion="full"] ("always") ignores
+   it, html[data-motion="off"] applies the same rules regardless of the OS. */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) :is(.ccp-ring-fill, .ccp-slide) {
+    transition: none;
+  }
+  html:not([data-motion="full"]) :is(.live-ping, .ccp-spin),
+  html:not([data-motion="full"]) .skeleton::after {
+    animation: none;
+  }
+}
+html[data-motion="off"] :is(.ccp-ring-fill, .ccp-slide) {
+  transition: none;
+}
+html[data-motion="off"] :is(.live-ping, .ccp-spin),
+html[data-motion="off"] .skeleton::after {
+  animation: none;
+}
+
+/* range popover: one-shot fade in, nothing on close (it just goes; no exit holding layout) */
+.ccp-pop {
+  animation: ccp-pop-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform-origin: top right;
+}
+@keyframes ccp-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+html[data-motion="off"] .ccp-pop {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .ccp-pop {
+    animation: none;
+  }
+}
+
+/* the range calendar's band between the start and end (neutral, so it suits every palette) */
+.ccp-band {
+  background: color-mix(in oklab, var(--ink) 9%, transparent);
+}
+
+.ccp-range::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--surface-strong);
+  box-shadow: var(--shadow-pill), 0 0 0 1px var(--hairline-2);
+}
+.ccp-range::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-strong);
+  box-shadow: var(--shadow-pill);
+}
+
+/* Yearly recap ("Wrapped") skin: warm gradient numerals. */
+.festive-text {
+  background: linear-gradient(100deg, #ffd58a 0%, #ff8a6b 48%, #b79bff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* ══ detail pass (2026-12, /lab rounds 1–3): units, data marks, shared controls ═══════════════════════════════
+   Budget: transform / opacity only, each transition runs once per value change; no filters, no loops at idle. */
+
+/* ── type: units and decimals step back so the integer carries the number ── */
+.pl-unit {
+  display: inline-block;
+  font-size: 0.58em;
+  color: var(--ink-3);
+  font-weight: 400;
+  letter-spacing: 0;
+  margin-inline: 0.04em;
+}
+/* RollingNumber is a flex row aligned on the digit columns' bottom edge, which sits 0.13em under the glyph
+   baseline (Outfit: ascent 1.00, descent 0.26, line-height 1). Plain glyphs sit on that edge too — the "." in
+   "$9.20" drops below the digits today. Each piece is lifted by 0.13em of the integer size, in its own em. */
+.pl-roll > .pl-sep {
+  position: relative;
+  top: -0.13em;
+}
+.pl-roll > .pl-unit {
+  position: relative;
+  top: -0.224em;
+}
+.pl-roll > .pl-unit-suffix,
+.pl-roll > .pl-dec:not(.pl-dec-d) {
+  position: relative;
+  top: -0.186em;
+}
+.pl-roll > .pl-dec-d {
+  position: relative;
+  top: -0.056em;
+}
+/* the same outside RollingNumber (plain inline text): raise the sign so its cap meets the digits' cap */
+.pl-unit-cap {
+  vertical-align: 0.5em;
+  line-height: 0;
+  margin-right: 0.06em;
+}
+/* a leading currency sign hangs from the cap line instead of sitting on the baseline */
+.pl-roll > .pl-unit-lead {
+  align-self: flex-start;
+  top: 0;
+  margin-top: 0.12em;
+  margin-right: 0.08em;
+}
+.pl-unit-suffix {
+  font-size: 0.7em;
+}
+/* in 11–13px text a 0.58em sign would be 7px: small numbers keep it at 0.85em */
+.pl-unit-sm {
+  font-size: 0.85em;
+  margin-inline: 0.02em 0;
+}
+.pl-dec {
+  display: inline-block;
+  font-size: 0.7em;
+  color: var(--ink-2);
+}
+.hud {
+  letter-spacing: 0.075em;
+  color: var(--ink-3);
+}
+
+/* ── data marks: fills slide (transform), once per change ── */
+.pl-bar-fill {
+  transition: transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  will-change: auto;
+}
+@keyframes pl-bar-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+.pl-bar-in {
+  animation: pl-bar-in 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes pl-stack-in {
+  from {
+    transform: scaleX(0);
+  }
+}
+.pl-stack-in {
+  transform-origin: left center;
+  animation: pl-stack-in 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes pl-rise {
+  from {
+    transform: scaleY(0);
+  }
+}
+.pl-rise {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: pl-rise 560ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* ring end-glow follows the arc's 400 ms ease; hover halo is opacity only (no drop-shadow filter) */
+.pl-ring-tip {
+  transition: transform 400ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes pl-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.pl-ring-tip-in {
+  animation: pl-fade-in 300ms ease-out 700ms both;
+}
+.pl-ring-halo {
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.ccp-ring-chip:hover .pl-ring-halo {
+  opacity: 0.14;
+}
+
+/* Google family sparkle (lib/tone sparkle): a gradient ring glints once when hovered (it or its chip). One run per
+   hover, a filter on a small box; nothing while idle. */
+@keyframes ccp-glint {
+  35% {
+    filter: brightness(1.3) saturate(1.25);
+  }
+}
+.ccp-sparkle:hover,
+.ccp-ring-chip:hover .ccp-sparkle {
+  animation: ccp-glint 650ms ease-out 1;
+}
+
+/* The widget's ↗ (its only click target): faint until the pointer is over the widget; a hover transition only. */
+.ccp-open {
+  opacity: 0.3;
+  transition: opacity 150ms ease-out;
+}
+.widget-surface[data-over-budget] .tc-widget-cost {
+  color: var(--bad);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.12em;
+}
+.widget-surface:hover .ccp-open,
+.ccp-open:focus-visible {
+  opacity: 1;
+}
+.ccp-open:hover {
+  color: var(--ink);
+}
+
+/* ── rows: a quiet hover, no layout change ── */
+.pl-row {
+  transition: background-color 140ms ease;
+}
+.pl-row:hover {
+  background: color-mix(in oklab, var(--ink) 4%, transparent);
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .pl-bar-fill,
+  html:not([data-motion="full"]) .pl-ring-tip,
+  html:not([data-motion="full"]) .pl-ring-halo,
+  html:not([data-motion="full"]) .pl-row {
+    transition: none;
+  }
+  html:not([data-motion="full"]) .pl-bar-in,
+  html:not([data-motion="full"]) .pl-stack-in,
+  html:not([data-motion="full"]) .pl-rise,
+  html:not([data-motion="full"]) .pl-ring-in,
+  html:not([data-motion="full"]) .pl-ring-tip-in,
+  html:not([data-motion="full"]) .ccp-sparkle {
+    animation: none;
+  }
+}
+html[data-motion="off"] .pl-bar-fill,
+html[data-motion="off"] .pl-ring-tip,
+html[data-motion="off"] .pl-ring-halo,
+html[data-motion="off"] .pl-row {
+  transition: none;
+}
+html[data-motion="off"] .pl-bar-in,
+html[data-motion="off"] .pl-stack-in,
+html[data-motion="off"] .pl-rise,
+html[data-motion="off"] .pl-ring-in,
+html[data-motion="off"] .pl-ring-tip-in,
+html[data-motion="off"] .ccp-sparkle {
+  animation: none;
+}
+
+/* ══ shared controls ═════════════════════════════════════════════════════════════════════ */
+
+/* keyboard focus: buttons already get the global :focus-visible ring (index.css); inputs styled outline-none
+   (date, model prefix, price, recap range) had none — they get a 1px + 4px soft ring */
+:is(input.shadow-pill, input.sunken, textarea):focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--accent) 70%, transparent),
+    0 0 0 4px var(--accent-soft);
+}
+/* TextField: the ring sits on the pill, not on the bare input inside it */
+label.sunken:focus-within {
+  box-shadow:
+    var(--shadow-sunken),
+    0 0 0 1px color-mix(in oklab, var(--accent) 70%, transparent),
+    0 0 0 4px var(--accent-soft);
+}
+label.sunken input:focus-visible {
+  box-shadow: none;
+}
+
+/* buttons: hover = a 4–8 % ink wash on top of whatever surface (background-image, so the colour class stays);
+   pressed = 0.97 scale; all transitions are colour / transform, once per interaction */
+:is(button, a).glass-strong {
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-image 140ms ease,
+    transform 120ms ease;
+}
+:is(button, a).glass-strong:hover {
+  background-image: linear-gradient(color-mix(in oklab, var(--ink) 4%, transparent), color-mix(in oklab, var(--ink) 4%, transparent));
+  border-color: color-mix(in oklab, var(--ink) 14%, transparent);
+}
+:is(button, a).bg-capsule:not([role="tab"]):hover {
+  background-image: linear-gradient(rgb(255 255 255 / 0.08), rgb(255 255 255 / 0.08));
+}
+:is(button, a):is(.glass-strong, .bg-capsule):not(:disabled):active {
+  transform: scale(0.97);
+}
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* select: no native arrow (it differs per OS and ignores the theme) — a 1.5px chevron in ink-3 */
+select:not(.opacity-0) {
+  appearance: none;
+  padding-right: 22px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%), linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+  background-position:
+    calc(100% - 12px) 52%,
+    calc(100% - 8px) 52%;
+  background-size: 4px 4px;
+  background-repeat: no-repeat;
+}
+select option {
+  background: var(--surface-strong);
+  color: var(--ink);
+}
+/* date: the picker icon follows the theme and steps back; number: no spinners (prices are typed) */
+[data-theme="dark"] input[type="date"] {
+  color-scheme: dark;
+}
+input[type="date"]::-webkit-calendar-picker-indicator {
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 140ms ease;
+}
+input[type="date"]:hover::-webkit-calendar-picker-indicator {
+  opacity: 0.9;
+}
+input[type="number"] {
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* segmented: the track gets a hairline so it reads as a control on glass; idle tabs a hover wash */
+[role="tablist"].sunken {
+  box-shadow:
+    var(--shadow-sunken),
+    inset 0 0 0 1px var(--hairline-2);
+}
+[role="tablist"].sunken > [role="tab"][aria-selected="false"]:hover {
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+}
+
+/* toggle (form.tsx): the knob slides with transform, no layout animation */
+.pl-switch {
+  box-shadow:
+    var(--shadow-sunken),
+    inset 0 0 0 1px var(--hairline-2);
+}
+.pl-switch[aria-checked="true"] {
+  box-shadow: none;
+}
+.pl-knob {
+  transition:
+    transform 220ms cubic-bezier(0.3, 1.3, 0.5, 1),
+    background-color 160ms ease;
+}
+
+/* page header: the title tracks tighter, the subtitle stops at a reading measure */
+.pl-page-title {
+  letter-spacing: -0.032em;
+  font-weight: 560;
+}
+.pl-page-sub {
+  max-width: 72ch;
+  color: var(--ink-2);
+}
+.tc-filters > :first-child:last-child { margin-left: 0; }
+.tc-filters > [aria-haspopup="listbox"] { min-width: 0; }
+@media (width < 1230px) {
+  .tc-range [role="tab"] { padding-inline: 10px; }
+  .tc-filters > [aria-haspopup="listbox"] { max-width: 140px; }
+  .tc-filters > .tc-subscription-filter { max-width: 166px; }
+}
+
+/* small status badges (自动获取, live states): one shape — 18px, 10.5px medium, tinted 12 % with a 1px ring */
+.pl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--badge, var(--accent));
+  background: color-mix(in oklab, var(--badge, var(--accent)) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--badge, var(--accent)) 22%, transparent);
+}
+
+/* empty / no-match states: centred, an icon in a soft disc, one line of ink-3 */
+.pl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--ink-3);
+}
+.pl-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--hairline-2);
+  color: var(--ink-3);
+}
+
+/* dialogs: a plain dim scrim (no backdrop blur: it repaints the whole window behind every frame) */
+.pl-scrim {
+  backdrop-filter: none !important;
+  background: rgb(10 14 20 / 0.42);
+}
+
+/* chart tooltip: one shape for all charts */
+.pl-tip {
+  border-radius: 10px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  background: var(--surface-strong);
+  box-shadow:
+    0 0 0 1px var(--hairline),
+    0 8px 24px -8px rgb(0 0 0 / 0.35);
+}
+
+/* the "please set a price" line: a warn dot in front instead of a whole warn-coloured sentence */
+.pl-prompt {
+  color: var(--ink-2);
+}
+.pl-prompt::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--warn);
+  vertical-align: 0.08em;
+}
+
+/* units inside plain text (components/ui/Units.tsx): table-size signs at 0.85em ink-3, display-size at 0.6em */
+.pl-u-lead {
+  font-size: 0.85em;
+  color: var(--ink-3);
+  margin-right: 0.05em;
+}
+.pl-u-tail {
+  font-size: 0.85em;
+  color: var(--ink-3);
+  margin-left: 0.12em;
+  letter-spacing: 0;
+}
+.pl-u-tail-lg {
+  font-size: 0.6em;
+  margin-left: 0.18em;
+}
+@keyframes pl-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+.pl-grow {
+  animation: pl-grow 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes pl-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.pl-enter {
+  animation: pl-enter 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.pl-badge-live {
+  height: 20px;
+  font-size: 11px;
+  gap: 5px;
+}
+.opacity-45 {
+  opacity: 0.45;
+}
+.pl-tl-bar {
+  transform-box: fill-box;
+  transform-origin: left center;
+  transition: fill-opacity 140ms ease;
+}
+
+/* tools page: the stat strip gets hairline separators; values never wrap mid-item */
+.pl-stats > span {
+  white-space: nowrap;
+}
+.pl-stats > span + span {
+  border-left: 1px solid var(--hairline-2);
+  padding-left: 16px;
+}
+
+/* the motion above follows the same preference (lib/motionPref.ts) */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) :is(.pl-grow, .pl-enter) {
+    animation: none;
+  }
+  html:not([data-motion="full"]) :is(.pl-knob, .pl-tl-bar, .glass-strong) {
+    transition: none;
+  }
+}
+html[data-motion="off"] :is(.pl-grow, .pl-enter) {
+  animation: none;
+}
+html[data-motion="off"] :is(.pl-knob, .pl-tl-bar, .glass-strong) {
+  transition: none;
+}
+
+/* ── bucketed-chart tooltip (components/charts/bucketTip.tsx): one element per chart, moved by DOM writes ── */
+.ccp-tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  min-width: 132px;
+  max-width: 240px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-strong);
+  border: 1px solid var(--hairline-2);
+  box-shadow: var(--shadow-float);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ccp-tip-title {
+  margin-bottom: 3px;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.ccp-tip-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+}
+.ccp-tip-row > i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2.5px;
+}
+.ccp-tip-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ccp-tip-row > b {
+  font-family: var(--font-display);
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.ccp-tip-muted {
+  margin-top: 2px;
+  color: var(--ink-3);
+}
+.ccp-tip-muted > b {
+  color: var(--ink-2);
+}
+.ccp-tip-band {
+  position: absolute;
+  left: 0;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--ink) 5%, transparent);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}

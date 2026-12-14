@@ -1,0 +1,12 @@
+{"type":"session_meta","timestamp":"2026-05-10T10:00:00Z","payload":{"id":"fixture-codex","cwd":"C:/fixture"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:01Z","payload":{"type":"task_started","turn_id":"t1"}}
+{"type":"response_item","timestamp":"2026-05-10T10:00:02Z","payload":{"role":"user","type":"message","content":[{"type":"input_text","text":"Synthetic prompt"}]}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:03Z","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":4},"total_token_usage":{"output_tokens":10}}}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:04Z","payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":4},"total_token_usage":{"output_tokens":10}}}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:05Z","payload":{"type":"exec_approval_request"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:10Z","payload":{"type":"exec_command_begin"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:12Z","payload":{"type":"task_complete","turn_id":"t1"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:22Z","payload":{"type":"task_started","turn_id":"t2"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:23Z","payload":{"type":"user_message","message":"Synthetic follow-up"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:25Z","payload":{"type":"turn_aborted","turn_id":"t2"}}
+{"type":"event_msg","timestamp":"2026-05-10T10:00:40Z","payload":{"type":"session_end"}}

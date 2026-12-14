@@ -1,0 +1,96 @@
+/* The two cards keep their own height, including when there are many subscriptions. */
+.tc-overview-pair {
+  grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr);
+}
+@media (width < 930px) {
+  .tc-overview-pair { grid-template-columns: minmax(0, 1fr); }
+}
+.tc-hero {
+  /* Above the fold, avoid a one-frame intrinsic-height placeholder between
+     totals and their pending state when switching ranges. */
+  content-visibility: visible;
+  container-type: inline-size;
+  --chart-line: color-mix(in oklab, var(--p-cost) 90%, var(--ink));
+  --chart-fill-top: color-mix(in oklab, var(--p-cost) 31%, transparent);
+}
+.tc-hero .tc-trend[data-kind="quota"] {
+  --chart-line: color-mix(in oklab, var(--p-quota) 88%, var(--ink));
+  --chart-fill-top: color-mix(in oklab, var(--p-quota) 28%, transparent);
+  --chart-fill-bottom: color-mix(in oklab, var(--p-quota) 0%, transparent);
+}
+.tc-hero-main {
+  padding: 22px 24px 0;
+}
+/* Keep a stable baseline when the amount gains a comma or shrinks to fit. */
+.tc-total { min-height: clamp(90px, 28px + 13.15cqw, 106px); }
+.tc-money {
+  font-size: min(var(--tc-money-fit), 68px, 11.5cqw);
+  font-weight: 460;
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+.tc-money .pl-unit-lead {
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.tc-money .pl-dec {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+.tc-budget {
+  width: clamp(134px, 28cqw, 176px);
+  flex: none;
+  padding: 12px 14px 14px;
+  border-radius: 16px;
+  color: #fbfaf8;
+  background: linear-gradient(115deg, #202328, #33363f);
+  box-shadow: 0 6px 16px -10px #12172270;
+  --tc-gauge: color-mix(in oklab, var(--p-cost) 75%, white);
+}
+[data-palette="graphite"] .tc-budget { --tc-gauge: #e8e3d8; }
+[data-theme="dark"] .tc-budget {
+  background: linear-gradient(115deg, #11151a, #1a212a);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08);
+}
+.tc-budget-meter {
+  height: 10px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.22);
+  mask-image: repeating-linear-gradient(to right, black 0 calc(5% - 2px), transparent calc(5% - 2px) 5%);
+}
+.tc-budget.is-over { --tc-gauge: #ff928b; }
+.tc-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  border-block: 1px solid var(--hairline-2);
+  padding-block: 15px;
+}
+.tc-kpis .num:not(.inline-flex) {
+  font-weight: 500;
+  font-size: min(22px, 4.45cqw);
+}
+.tc-kpis .truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.tc-trend {
+  padding: 14px 16px 14px;
+}
+.tc-peak {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container (width < 540px) {
+  .tc-hero-main { padding: 18px 16px 0; }
+  .tc-trend { padding: 12px 8px; }
+  .tc-kpis { gap: 6px; padding-block: 13px; }
+  .tc-budget { padding: 10px 11px 12px; }
+  .tc-peak { font-size: 11px; }
+}
+@container (width < 400px) {
+  .tc-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .tc-peak { display: none; }
+}

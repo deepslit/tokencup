@@ -1,0 +1,22 @@
+[package]
+name = "synclab"
+description = "Headless two-machine Tokencup sync lab with synthetic usage only"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+tokencup-model.workspace = true
+tokencup-netsync = { workspace = true, features = ["sync-lab"] }
+tokencup-peerdata.workspace = true
+tokencup-store.workspace = true
+clap = { version = "=4.6.9", features = ["derive"] }
+getrandom = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2.6"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+zeroize = "1"

@@ -1,0 +1,10 @@
+[package]
+name = "tokencup-net"
+description = "Shared proxy resolution and bounded platform commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "socks"] }
+tokio = { version = "1", features = ["io-util", "process", "rt", "time"] }

@@ -1,0 +1,2 @@
+{"type":"system","sessionId":"fixture-beta","headers":{"anthropic-beta":"prompt-caching-2024-07-31, context-1m-2025-08-07"}}
+{"type":"assistant","sessionId":"fixture-beta","timestamp":"2026-05-10T10:00:01Z","message":{"model":"claude-sonnet-4","stop_reason":"end_turn","usage":{"input_tokens":12}}}

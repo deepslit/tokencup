@@ -1,0 +1,129 @@
+//! ZCode SQLite request usage.
+//!
+//! | Data | Default | Override |
+//! |---|---|---|
+//! | Usage and session DB | `~/.zcode/cli/db/db.sqlite` | `ZCODE_HOME` or `new(config_root)` |
+//!
+//! Event IDs are `zcode:<model_usage.id>`. The request ID is independent of
+//! provider, timing and row order, which can be identical for parallel calls.
+
+// Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
+// Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
+
+mod parser;
+
+use std::path::{absolute, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tokencup_model::{Harness, ModelError, ModelResult, SyncStats, UsageSink, UsageSource};
+
+use crate::common::{admit, cursor_key, database, dir_from_env_or_home};
+use crate::opencode::sqlite::{io_error, sql_error, Snapshot};
+
+pub struct ZCodeSource {
+    database: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct State {
+    snapshot: Snapshot,
+    usage: parser::Cursor,
+}
+
+impl ZCodeSource {
+    /// Create a source rooted at the ZCode config directory, which contains `cli/db/db.sqlite`.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        Self {
+            database: absolute(&root).unwrap_or(root).join("cli/db/db.sqlite"),
+        }
+    }
+
+    pub fn detect() -> Option<Self> {
+        let source = Self::new(dir_from_env_or_home("ZCODE_HOME", ".zcode")?);
+        source.database.is_file().then_some(source)
+    }
+
+    fn sync_database(&self, sink: &mut dyn UsageSink, stats: &mut SyncStats) -> ModelResult<()> {
+        let key = cursor_key(Harness::Zcode, &self.database);
+        let snapshot = Snapshot::read(&self.database).map_err(io_error)?;
+        let previous: Option<State> = sink
+            .get_cursor(&key)?
+            .and_then(|cursor| serde_json::from_str(cursor.parser_state.as_deref()?).ok());
+        if previous
+            .as_ref()
+            .is_some_and(|state| state.snapshot == snapshot && state.usage.pending.is_empty())
+        {
+            return Ok(());
+        }
+        let previous = previous.filter(|state| !snapshot.replaced(&state.snapshot));
+        if !admit(
+            &self.database,
+            database::revision(&self.database).map_err(io_error)?,
+        ) {
+            return Ok(());
+        }
+        let batch = {
+            let mut connection =
+                database::open(&self.database, None).map_err(database::model_error)?;
+            let tx = connection.transaction().map_err(sql_error)?;
+            let batch = parser::batch(
+                &tx,
+                previous.as_ref().map(|state| &state.usage),
+                &self.database,
+            )
+            .map_err(sql_error)?;
+            tx.commit().map_err(sql_error)?;
+            connection
+                .verify(&self.database)
+                .map_err(database::model_error)?;
+            batch
+        };
+        for session in batch.sessions.into_values() {
+            sink.upsert_session(session)?;
+            stats.sessions_upserted += 1;
+        }
+        if !batch.events.is_empty() {
+            stats.events_inserted += sink.insert_events(batch.events)?;
+        }
+        let state = State {
+            snapshot,
+            usage: batch.cursor,
+        };
+        let json = serde_json::to_string(&state)
+            .map_err(|_| ModelError::Parse("could not encode ZCode cursor state".into()))?;
+        sink.set_cursor(state.snapshot.cursor(key, json))?;
+        stats.files_changed += 1;
+        Ok(())
+    }
+}
+
+impl UsageSource for ZCodeSource {
+    fn harness(&self) -> Harness {
+        Harness::Zcode
+    }
+
+    fn watch_roots(&self) -> Vec<PathBuf> {
+        self.database
+            .parent()
+            .map(|dir| dir.to_path_buf())
+            .into_iter()
+            .collect()
+    }
+
+    fn sync(&self, sink: &mut dyn UsageSink) -> SyncStats {
+        let mut stats = SyncStats::default();
+        if self.database.is_file() {
+            stats.files_scanned = 1;
+            if let Err(error) = self.sync_database(sink, &mut stats) {
+                stats
+                    .errors
+                    .push(format!("{}: {error}", self.database.display()));
+            }
+        }
+        stats
+    }
+}
+
+#[cfg(test)]
+mod tests;

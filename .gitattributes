@@ -1,0 +1,6 @@
+* text=auto eol=lf
+# Keep ts-rs output reproducible, including field separators before doc comments.
+packages/contract/src/generated/*.ts whitespace=-blank-at-eol
+*.png binary
+*.ico binary
+*.icns binary

@@ -1,0 +1,2 @@
+{"type":"user","sessionId":"fixture-child","timestamp":"2026-05-10T10:00:11Z","message":{"content":"Synthetic worker prompt"}}
+{"type":"assistant","sessionId":"fixture-child","timestamp":"2026-05-10T10:00:13Z","message":{"id":"worker","stop_reason":"end_turn","content":[{"type":"text","text":"Synthetic worker reply"}]}}

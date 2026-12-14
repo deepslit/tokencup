@@ -1,0 +1,21 @@
+[
+  ["Claude", {"status":429,"message":"Synthetic rate limit"}, "rate_limit"],
+  ["Claude", {"type":"overloaded_error"}, "overloaded"],
+  ["Claude", "Prompt is too long", "context_overflow"],
+  ["Claude", {"status":403}, "auth"],
+  ["Claude", {"type":"authentication_error"}, "auth"],
+  ["Codex", {"codex_error_info":{"responseStreamDisconnected":{}}}, "network"],
+  ["Codex", {"codex_error_info":"contextWindowExceeded"}, "context_overflow"],
+  ["Codex", "Synthetic API failure", "other"],
+  ["Antigravity", "synthetic failure", "other"],
+  ["Gemini", {"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}, "rate_limit"],
+  ["OpenCode", {"name":"APIError","data":{"statusCode":401}}, "auth"],
+  ["Kimi", "error", "other"],
+  ["Copilot", {"code":"ETIMEDOUT"}, "timeout"],
+  ["Qoder", "API Error: 529 Overloaded", "overloaded"],
+  ["MCode", "connection reset", "network"],
+  ["Pi", "socket hang up", "network"],
+  ["Oh My Pi", "request timed out", "timeout"],
+  ["DeepSeek Harness", "maximum context length exceeded", "context_overflow"],
+  ["ZCode", "HTTP status 504", "timeout"]
+]

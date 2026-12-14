@@ -1,0 +1,6 @@
+{"type":"title","title":"Oh My Pi demo"}
+{"type":"session","id":"omp-demo","version":3,"timestamp":"2023-11-14T22:13:20Z"}
+{"type":"message","id":"prompt","timestamp":"2023-11-14T22:13:20Z","message":{"role":"user","content":[{"type":"text","text":"Compare the demo runs"}]}}
+{"type":"message","id":"request","timestamp":"2023-11-14T22:13:21.500Z","message":{"role":"assistant","model":"sample","duration":1034.5,"ttft":409.5,"usage":{"input":5,"output":2,"cacheRead":6,"cacheWrite":1,"reasoningTokens":1}}}
+{"type":"model_usage","id":"judge","timestamp":"2023-11-14T22:13:22Z","model":"judge","duration":500,"usage":{"input":2,"output":1},"stopReason":"aborted"}
+{"type":"message","id":"tool","timestamp":"2023-11-14T22:13:23Z","message":{"role":"toolResult","toolName":"subagent","details":{"mode":"single","results":[{"usage":{"input":999}}]}}}

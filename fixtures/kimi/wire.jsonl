@@ -1,0 +1,16 @@
+{"type":"metadata","protocol_version":"1","created_at":"2026-06-02T16:40:00Z"}
+{"type":"turn.prompt","agentId":"main","time":1780418400100,"input":"Inspect the synthetic project"}
+{"type":"context.append_loop_event","agentId":"main","time":1780418400200,"event":{"type":"step.begin","uuid":"step-one","turnId":"one","step":1}}
+{"type":"llm.request","agentId":"main","time":1780418400300,"kind":"loop","model":"retry-me","turnStep":"one.1"}
+{"type":"llm.request","agentId":"main","time":1780418401000,"kind":"loop","model":"kimi-k2.6","turnStep":"one.1"}
+{"type":"llm.request","agentId":"main","time":1780418401100,"kind":"compaction","model":"ignore-compaction","turnStep":"one.1"}
+{"type":"llm.request","agentId":"agent-1","time":1780418401200,"kind":"loop","model":"ignore-other-agent","turnStep":"one.1"}
+{"type":"context.append_loop_event","agentId":"main","time":1780418401300,"event":{"type":"tool.call","stepUuid":"step-one","toolCallId":"tool-a","name":"Read"}}
+{"type":"context.append_loop_event","agentId":"main","time":1780418401400,"event":{"type":"tool.call","stepUuid":"step-one","toolCallId":"tool-a","name":"Read"}}
+{"type":"context.append_loop_event","agentId":"main","time":1780418401500,"event":{"type":"tool.call","stepUuid":"step-one","toolCallId":"tool-b","name":"Read"}}
+{"type":"usage.record","agentId":"main","time":1780418401900,"model":"kimi-k2.6","usage":{"inputOther":10,"output":23,"inputCacheRead":100,"inputCacheCreation":3}}
+{"type":"agent.message.appended","time":1780418419000,"message":{"message":{"role":"assistant"},"meta":{"messageId":"main-a","model":{"model":"agent-loop"},"usage":{"inputOther":10,"output":22,"inputCacheRead":100,"inputCacheCreation":3}}}}
+{"type":"context.append_loop_event","agentId":"main","time":1780418420000,"event":{"type":"step.end","uuid":"step-one","turnId":"one","step":1,"messageId":"main-a","llmFirstTokenLatencyMs":150,"llmStreamDurationMs":750,"usage":{"inputOther":10,"output":23,"inputCacheRead":100,"inputCacheCreation":3}}}
+{"type":"context.append_loop_event","agentId":"main","time":1780418430000,"event":{"type":"step.begin","uuid":"step-two","turnId":"one","step":2}}
+{"type":"usage.record","agentId":"main","time":1780418430400,"model":"kimi-k2.5","usage":{"inputOther":11,"output":26,"inputCacheRead":45}}
+{"type":"context.append_loop_event","agentId":"main","time":1780418431000,"event":{"type":"step.end","uuid":"step-two","turnId":"one","step":2,"finishReason":"error","usage":{"inputOther":11,"output":26,"inputCacheRead":45}}}

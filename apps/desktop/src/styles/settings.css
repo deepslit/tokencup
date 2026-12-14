@@ -1,0 +1,47 @@
+.tc-settings-grid {
+  display: grid;
+  grid-template-columns: clamp(188px, 17vw, 226px) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.tc-settings-index {
+  position: sticky;
+  top: 0;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0;
+}
+.tc-settings-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 39px;
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+.tc-settings-link:is(:hover, :focus-visible) { background: var(--hairline-2); }
+.tc-settings-link:focus-visible { outline-offset: -2px; }
+.tc-settings-link[aria-current] {
+  color: var(--ink);
+  background: var(--surface-strong);
+  box-shadow: var(--shadow-pill);
+  font-weight: 650;
+}
+.tc-settings-link[aria-current] > svg { color: var(--accent-ink); }
+.tc-settings-content > .ccp-card { border-radius: 20px; }
+.tc-settings-content > .ccp-card h2 { font-size: 17px; font-weight: 600; }
+.tc-settings-content > .ccp-card:target { scroll-margin-top: 8px; }
+.tc-settings-content #history-sources, .tc-settings-content #manual-add { scroll-margin-top: 12px; }
+@media (max-height: 570px) {
+  .tc-settings-link { min-height: 34px; padding-block: 6px; }
+}
+@media (width < 800px) {
+  .tc-settings-grid { grid-template-columns: 1fr; }
+  .tc-settings-index { position: static; }
+  .tc-settings-index nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+}

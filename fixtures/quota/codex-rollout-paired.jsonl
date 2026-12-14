@@ -1,0 +1,5 @@
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2,"window_minutes":300,"resets_at":1893456100}}}}
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":31.5,"window_minutes":300,"resets_at":1893456900},"secondary":{"used_percent":72,"window_minutes":10080,"resets_at":1893455999},"credits":{"has_credits":true,"unlimited":false,"balance":"17.25"},"plan_type":"pro"}}}
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":null}}
+{"type":"response_item","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":99,"window_minutes":300}}}}
+{"type":"event_msg","payload":{"type":"token_count","rate_limits":
