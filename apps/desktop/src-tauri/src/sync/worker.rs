@@ -8,7 +8,7 @@ use tokencup_collector::codex::CodexSource;
 use tokencup_collector::common::{ReadControl, ReadOutcome};
 use tokencup_collector::replay_versions;
 use tokencup_collector::{antigravity, claude::ClaudeSource};
-use tokencup_model::{Harness, SessionActivity, SyncStats, UsageSource};
+use tokencup_model::{Harness, LiveSession, SyncStats, UsageSource};
 use tokencup_store::quota_share::thread_cpu_time;
 use tokencup_store::{ReplayJob, ReplayReport, Store, SyncStorage};
 
@@ -24,18 +24,20 @@ const REPLAY_YIELD: Duration = Duration::from_millis(500);
 const CODEX_WATCH_CORE_DIVISOR: u32 = 128;
 const CODEX_WATCH_MAX_DELAY: Duration = Duration::from_secs(3);
 const BUSY_WATCH_INTERVAL: Duration = Duration::from_secs(5);
+const ACTIVE_SESSION_MS: i64 = 60_000;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-fn several_running(state: &AppState, harness: Harness) -> bool {
-    state.live_sessions.read().is_ok_and(|sessions| {
-        sessions
-            .iter()
-            .filter(|session| {
-                session.harness == harness && session.activity == SessionActivity::Running
-            })
-            .nth(1)
-            .is_some()
-    })
+/// Whether two or more sessions were written to within the last minute. The state of a session
+/// doesn't matter: short turns that end and start again cost as much as one long turn.
+fn several_active(sessions: &[LiveSession], harness: Harness, now: i64) -> bool {
+    sessions
+        .iter()
+        .filter(|session| {
+            session.harness == harness
+                && session.last_event_ms.saturating_add(ACTIVE_SESSION_MS) > now
+        })
+        .nth(1)
+        .is_some()
 }
 
 const SOURCE_HEALTH: &str = "sync://health";
@@ -852,6 +854,11 @@ impl Workers {
         {
             worker.reader = finished.reader.take();
         }
+        let busy = matches!(harness, Harness::Claude | Harness::Codex)
+            && state
+                .live_sessions
+                .read()
+                .is_ok_and(|sessions| several_active(&sessions, harness, crate::state::now_ms()));
         if harness == Harness::Codex {
             // Run offline quota discovery on the coalesced Codex schedule,
             // rather than walking the same trees on every watcher batch.
@@ -868,7 +875,6 @@ impl Workers {
             };
             let paced_at = (finished.started + cost.saturating_mul(CODEX_WATCH_CORE_DIVISOR))
                 .min(now + CODEX_WATCH_MAX_DELAY);
-            let busy = several_running(&state, harness);
             worker.watch_at = Some(if busy {
                 paced_at.max(finished.started + BUSY_WATCH_INTERVAL)
             } else {
@@ -878,8 +884,7 @@ impl Workers {
             super::steady_bench::busy::codex_pass(busy, watched, finished.reads.retry_at.is_some());
         }
         if harness == Harness::Claude {
-            worker.watch_at =
-                several_running(&state, harness).then(|| finished.started + BUSY_WATCH_INTERVAL);
+            worker.watch_at = busy.then(|| finished.started + BUSY_WATCH_INTERVAL);
         }
         if let Some(replays) = &finished.replay_jobs {
             worker.replays.clone_from(replays);
@@ -1079,6 +1084,30 @@ mod tests {
         assert!(!active.expire(start + PASS_LIMIT, &slow));
         assert!(slow.run(tokencup_collector::common::interrupt_requested).0);
         assert!(!fast.run(tokencup_collector::common::interrupt_requested).0);
+    }
+
+    #[test]
+    fn two_recently_written_sessions_of_one_tool_count_as_busy() {
+        let session = |harness: &str, last: i64| -> LiveSession {
+            serde_json::from_value(serde_json::json!({
+                "harness": harness, "sessionId": format!("{harness}-{last}"), "projectId": null,
+                "projectName": null, "cwd": null, "title": null, "model": null,
+                "activity": "waiting_input", "activitySinceMs": last, "startedMs": 0,
+                "lastEventMs": last, "turnStartedMs": null, "turnOutputTokens": 0, "endedMs": null,
+            }))
+            .unwrap()
+        };
+        let now = 10 * ACTIVE_SESSION_MS;
+        let mut sessions = vec![
+            session("claude", now - 1_000),
+            session("codex", now - 1_000),
+        ];
+        assert!(!several_active(&sessions, Harness::Claude, now));
+        sessions.push(session("claude", now - ACTIVE_SESSION_MS));
+        assert!(!several_active(&sessions, Harness::Claude, now));
+        sessions.push(session("claude", now - 30_000));
+        assert!(several_active(&sessions, Harness::Claude, now));
+        assert!(!several_active(&sessions, Harness::Codex, now));
     }
 
     #[test]

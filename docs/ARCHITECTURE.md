@@ -42,7 +42,7 @@
 - Project identity uses stable IDs shared across harnesses. The store preserves collector cwds, caches directory resolution, and groups usage by Git worktree, remote and path keys. See [Project Identity](design/PROJECT-IDENTITY.md).
 
 ## Runtime (src-tauri)
-- On start: full incremental sync on a background thread, then a `notify` file watcher on every `UsageSource::watch_roots()`; changes are batched (1.25 s while a window is visible, 10 s while hidden; every 5 s for Claude Code and Codex when two or more of their sessions run at once) and trigger a sync of that source → `usage://updated`.
+- On start: full incremental sync on a background thread, then a `notify` file watcher on every `UsageSource::watch_roots()`; changes are batched (1.25 s while a window is visible, 10 s while hidden; every 5 s for Claude Code and Codex when two or more of their sessions were written to within the last minute) and trigger a sync of that source → `usage://updated`.
 - In builds with the update key, one sleeping worker checks GitHub about once a day, or Gitee when GitHub doesn't answer, even in the tray. The dashboard reads its cached status and receives changes through `update://changed`. Settings → About & updates turns daily checks off. Only a click downloads the installer. Tokencup verifies the file and its version before stopping workers, checkpointing SQLite and releasing the app lock. See [Updates](design/UPDATES.md).
 - Before changing a nonempty database layout, the writer saves one SQLite snapshot beside the database as `<name>.before-v<old layout>.bak`. A completed copy replaces the previous backup. The CLI and read-only connections never make a backup.
 - Safety net: a full incremental sync every 5 minutes.
