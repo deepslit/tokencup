@@ -209,7 +209,12 @@ export async function run({ label, command: [program, ...args], out, system, see
     if (!size(appLog)) throw Error('the app wrote no log file');
   });
   await note('Crash reports', () => system.crashReports(began, out).join('\n') || undefined);
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  // Desktop helpers started by the web view can still write here for a moment.
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    console.log(`${label}: the temporary folder was left behind (${error.code})`);
+  }
 
   const failed = results.some(result => result.status === 'FAIL');
   const report = smokeReport(label, results, [

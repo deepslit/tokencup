@@ -138,15 +138,18 @@ impl ConfigWatch {
         // Coalesce activity while metadata is checked. The task sleeps until a
         // relevant filesystem event arrives, including creation of a config root.
         let (changed, mut events) = tokio::sync::mpsc::channel(1);
-        let paths = targets.clone();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let known = paths.clone();
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
             let Ok(event) = event else { return };
+            let Ok(known) = known.lock() else { return };
             if event.need_rescan()
                 || (!matches!(event.kind, EventKind::Access(_))
-                    && event
-                        .paths
-                        .iter()
-                        .any(|path| paths.iter().any(|target| target.starts_with(path))))
+                    && event.paths.iter().any(|path| {
+                        known
+                            .iter()
+                            .any(|target: &PathBuf| target.starts_with(path))
+                    }))
             {
                 let _ = changed.try_send(());
             }
@@ -155,6 +158,9 @@ impl ConfigWatch {
         Some(Self(tauri::async_runtime::spawn(async move {
             let mut registered = BTreeSet::new();
             loop {
+                if let Ok(mut paths) = paths.lock() {
+                    *paths = event_paths(&targets);
+                }
                 update_watch_roots(&mut watcher, &targets, &mut registered);
                 refresh();
                 if events.recv().await.is_none() {
@@ -169,6 +175,22 @@ impl Drop for ConfigWatch {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// The spellings in which events can name the targets: macOS reports the real path,
+/// also when the target was reached through a link.
+fn event_paths(targets: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = targets.to_vec();
+    if cfg!(target_os = "macos") {
+        paths.extend(targets.iter().filter_map(|target| {
+            let (folder, real) = target
+                .ancestors()
+                .skip(1)
+                .find_map(|folder| Some((folder, folder.canonicalize().ok()?)))?;
+            Some(real.join(target.strip_prefix(folder).ok()?))
+        }));
+    }
+    paths
 }
 
 fn update_watch_roots(

@@ -10,7 +10,16 @@ pub mod proxy;
 
 const RESPONSE_BYTES: u64 = 1024 * 1024;
 
-pub fn run_command(mut command: Command, timeout: Duration) -> Result<Output, &'static str> {
+pub fn run_command(command: Command, timeout: Duration) -> Result<Output, &'static str> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return run(command, timeout);
+    }
+    // A thread that is driving async work cannot start a second runtime: it panics.
+    std::thread::scope(|scope| scope.spawn(|| run(command, timeout)).join())
+        .unwrap_or(Err("Quota subprocess failed"))
+}
+
+fn run(mut command: Command, timeout: Duration) -> Result<Output, &'static str> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -64,4 +73,27 @@ pub fn run_command(mut command: Command, timeout: Duration) -> Result<Output, &'
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_also_run_while_the_thread_drives_async_work() {
+        let version = || {
+            let mut command = Command::new("cargo");
+            command.arg("--version");
+            run_command(command, Duration::from_secs(30))
+        };
+        assert!(version().unwrap().status.success());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert!(runtime
+            .block_on(async { version() })
+            .unwrap()
+            .status
+            .success());
+    }
 }
