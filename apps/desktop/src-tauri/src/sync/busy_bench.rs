@@ -412,7 +412,7 @@ fn busy_sessions() {
         Arc::new(CodexSource::new(root)),
     ];
     let mut workers = Workers::new(Watchdog::start());
-    workers.unpaced_codex_watch = baseline;
+    workers.unpaced_watch = baseline;
     workers.update(&state, &sources, None);
     let mut changes = UsageChanges::default();
     workers.request(app.handle(), None, None, true);

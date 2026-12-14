@@ -19,11 +19,24 @@ use replay_gate::ReplayGate;
 
 const REPLAY_RECHECK: Duration = Duration::from_secs(3);
 const REPLAY_YIELD: Duration = Duration::from_millis(500);
-// Coalesce Codex appends while keeping explicit and recovery scans immediate.
+// Coalesce appends while keeping explicit and recovery scans immediate. With several
+// sessions running, one write and one refresh of the page cover all of them.
 const CODEX_WATCH_CORE_DIVISOR: u32 = 128;
 const CODEX_WATCH_MAX_DELAY: Duration = Duration::from_secs(3);
-const CODEX_BUSY_WATCH_INTERVAL: Duration = Duration::from_secs(5);
+const BUSY_WATCH_INTERVAL: Duration = Duration::from_secs(5);
 use tauri::{AppHandle, Emitter, Manager, Runtime};
+
+fn several_running(state: &AppState, harness: Harness) -> bool {
+    state.live_sessions.read().is_ok_and(|sessions| {
+        sessions
+            .iter()
+            .filter(|session| {
+                session.harness == harness && session.activity == SessionActivity::Running
+            })
+            .nth(1)
+            .is_some()
+    })
+}
 
 const SOURCE_HEALTH: &str = "sync://health";
 
@@ -256,7 +269,7 @@ impl Finished {
 
 struct Running {
     replay_thread: Option<thread::Thread>,
-    codex_watched: bool,
+    watched: bool,
     deadline: Instant,
     warned: bool,
     phase: SourcePhase,
@@ -293,8 +306,8 @@ struct Worker {
     next: Option<Instant>,
     next_transcripts: Option<BTreeSet<PathBuf>>,
     next_antigravity: BTreeSet<PathBuf>,
-    next_codex_watched: bool,
-    codex_watch_at: Option<Instant>,
+    next_watched: bool,
+    watch_at: Option<Instant>,
     read_budget_logged: bool,
     replays: Vec<ReplayJob>,
     replays_checked: bool,
@@ -311,20 +324,20 @@ impl Worker {
     fn queue(&mut self, at: Instant) {
         self.next = Some(self.next.map_or(at, |old| old.min(at)));
         self.next_transcripts = None;
-        self.next_codex_watched = false;
+        self.next_watched = false;
     }
 
-    fn queue_codex_watch(&mut self, at: Instant, paths: Option<&BTreeSet<PathBuf>>) {
+    fn queue_watch(&mut self, at: Instant, paths: Option<&BTreeSet<PathBuf>>) {
         if self.next.is_none_or(|queued| at < queued) {
-            self.next_codex_watched = true;
+            self.next_watched = true;
         }
         self.queue_transcripts(at, paths);
     }
 
     fn due(&self) -> Option<Instant> {
         self.next.map(|next| {
-            if self.next_codex_watched {
-                next.max(self.codex_watch_at.unwrap_or(next))
+            if self.next_watched {
+                next.max(self.watch_at.unwrap_or(next))
             } else {
                 next
             }
@@ -359,7 +372,7 @@ impl Worker {
             return;
         }
         self.next = None;
-        let codex_watched = std::mem::take(&mut self.next_codex_watched);
+        let watched = std::mem::take(&mut self.next_watched);
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -417,7 +430,7 @@ impl Worker {
         if spawned.is_ok() {
             self.running = Some(Running {
                 replay_thread: None,
-                codex_watched,
+                watched,
                 deadline: now + PASS_LIMIT,
                 warned: false,
                 phase,
@@ -463,7 +476,7 @@ impl Worker {
         if let Ok(spawned) = spawned {
             self.running = Some(Running {
                 replay_thread: Some(spawned.thread().clone()),
-                codex_watched: false,
+                watched: false,
                 deadline: now + PASS_LIMIT,
                 warned: false,
                 phase,
@@ -485,7 +498,7 @@ pub(super) struct Workers {
     quota_share: quota_share::Work,
     startup: Option<startup::Startup>,
     #[cfg(all(test, windows))]
-    pub(super) unpaced_codex_watch: bool,
+    pub(super) unpaced_watch: bool,
 }
 
 impl Workers {
@@ -498,7 +511,7 @@ impl Workers {
             quota_share: quota_share::Work::default(),
             startup: None,
             #[cfg(all(test, windows))]
-            unpaced_codex_watch: false,
+            unpaced_watch: false,
         }
     }
 
@@ -577,9 +590,9 @@ impl Workers {
             self.startup = Some(startup::Startup::new(state.startup_started, now));
         }
         #[cfg(all(test, windows))]
-        let coalesce_codex = !self.unpaced_codex_watch;
+        let coalesce = !self.unpaced_watch;
         #[cfg(not(all(test, windows)))]
-        let coalesce_codex = true;
+        let coalesce = true;
         for (&harness, worker) in &mut self.sources {
             if worker.source.is_some() && affected.is_none_or(|set| set.contains(&harness)) {
                 if let Some(paths) = antigravity.filter(|_| harness == Harness::Antigravity) {
@@ -587,9 +600,13 @@ impl Workers {
                 } else if let Some(paths) =
                     claude.filter(|_| harness == Harness::Claude && affected.is_some())
                 {
-                    worker.queue_transcripts(now, Some(paths));
-                } else if coalesce_codex && harness == Harness::Codex && affected.is_some() {
-                    worker.queue_codex_watch(now, codex);
+                    if coalesce {
+                        worker.queue_watch(now, Some(paths));
+                    } else {
+                        worker.queue_transcripts(now, Some(paths));
+                    }
+                } else if coalesce && harness == Harness::Codex && affected.is_some() {
+                    worker.queue_watch(now, codex);
                 } else {
                     worker.queue(now);
                 }
@@ -792,7 +809,7 @@ impl Workers {
         };
         let active = worker.running.take();
         let timed_out = active.as_ref().is_some_and(|active| active.warned);
-        let codex_watched = active.as_ref().is_some_and(|active| active.codex_watched);
+        let watched = active.as_ref().is_some_and(|active| active.watched);
         let state = app.state::<AppState>();
         let now = Instant::now();
         if let Some((job, report)) = finished.replay {
@@ -838,7 +855,7 @@ impl Workers {
         if harness == Harness::Codex {
             // Run offline quota discovery on the coalesced Codex schedule,
             // rather than walking the same trees on every watcher batch.
-            if codex_watched {
+            if watched {
                 let _ = state.quota.send(quota::Request::Offline);
             }
             // Windows can round a short-lived worker's CPU time to zero.
@@ -851,27 +868,18 @@ impl Workers {
             };
             let paced_at = (finished.started + cost.saturating_mul(CODEX_WATCH_CORE_DIVISOR))
                 .min(now + CODEX_WATCH_MAX_DELAY);
-            let busy = state.live_sessions.read().is_ok_and(|sessions| {
-                sessions
-                    .iter()
-                    .filter(|session| {
-                        session.harness == Harness::Codex
-                            && session.activity == SessionActivity::Running
-                    })
-                    .nth(1)
-                    .is_some()
-            });
-            worker.codex_watch_at = Some(if busy {
-                paced_at.max(finished.started + CODEX_BUSY_WATCH_INTERVAL)
+            let busy = several_running(&state, harness);
+            worker.watch_at = Some(if busy {
+                paced_at.max(finished.started + BUSY_WATCH_INTERVAL)
             } else {
                 paced_at
             });
             #[cfg(all(test, windows))]
-            super::steady_bench::busy::codex_pass(
-                busy,
-                codex_watched,
-                finished.reads.retry_at.is_some(),
-            );
+            super::steady_bench::busy::codex_pass(busy, watched, finished.reads.retry_at.is_some());
+        }
+        if harness == Harness::Claude {
+            worker.watch_at =
+                several_running(&state, harness).then(|| finished.started + BUSY_WATCH_INTERVAL);
         }
         if let Some(replays) = &finished.replay_jobs {
             worker.replays.clone_from(replays);
@@ -899,8 +907,8 @@ impl Workers {
                 .filter(|_| harness == Harness::Antigravity)
             {
                 worker.queue_antigravity(retry, paths);
-            } else if codex_watched {
-                worker.queue_codex_watch(retry, finished.retry_paths.as_ref());
+            } else if watched {
+                worker.queue_watch(retry, finished.retry_paths.as_ref());
             } else if let Some(paths) = &finished.retry_paths {
                 worker.queue_transcripts(retry, Some(paths));
             } else {
@@ -1060,7 +1068,7 @@ mod tests {
         let fast = ReadControl::default();
         let mut active = Running {
             replay_thread: None,
-            codex_watched: false,
+            watched: false,
             deadline: start + PASS_LIMIT,
             warned: false,
             phase: Watchdog::default().dispatch_source(Harness::Claude, start),
@@ -1074,18 +1082,18 @@ mod tests {
     }
 
     #[test]
-    fn codex_watcher_work_coalesces_and_an_explicit_sync_can_run_immediately() {
+    fn watcher_work_coalesces_and_an_explicit_sync_can_run_immediately() {
         let now = Instant::now();
         let allowed = now + Duration::from_secs(2);
         let mut worker = Worker {
-            codex_watch_at: Some(allowed),
+            watch_at: Some(allowed),
             ..Worker::default()
         };
-        worker.queue_codex_watch(now, None);
-        worker.queue_codex_watch(now + Duration::from_secs(1), None);
+        worker.queue_watch(now, None);
+        worker.queue_watch(now + Duration::from_secs(1), None);
         assert_eq!(worker.due(), Some(allowed));
         worker.queue(now + Duration::from_secs(1));
-        worker.queue_codex_watch(now + Duration::from_secs(1), None);
+        worker.queue_watch(now + Duration::from_secs(1), None);
         assert!(worker.due().is_some_and(|due| due < allowed));
     }
 
