@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Source of performance-en.webp and performance-zh.webp. Open with #en or #zh, capture at 1600 x 900.
+<!-- Source of performance-en.webp and performance-zh.webp. Open with #en or #zh, capture at 1600 x 1130.
      Numbers and how they were measured: the Performance section of README.md. -->
 <meta charset="utf-8">
 <title>Tokencup performance</title>
@@ -7,42 +7,49 @@
   @font-face { font-family: Outfit; font-weight: 100 900; src: url(../../apps/desktop/node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2); }
   @font-face { font-family: Manrope; font-weight: 200 800; src: url(../../apps/desktop/node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2); }
   * { box-sizing: border-box; margin: 0; }
-  body { width: 1600px; height: 900px; overflow: hidden; padding: 56px; color: #f4f1ec;
-    font: 500 24px/1.35 Manrope, "Microsoft YaHei UI", sans-serif;
+  body { width: 1600px; height: 1130px; overflow: hidden; padding: 48px; color: #f4f1ec;
+    font: 500 22px/1.35 Manrope, "Microsoft YaHei UI", sans-serif;
     background: radial-gradient(900px 520px at 0 0, #7a3219, transparent 70%), radial-gradient(900px 560px at 100% 100%, #232c63, transparent 70%), #101214; }
-  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
-  .tile, .chart { background: #1a1e22; border: 1px solid #2b3136; border-radius: 28px; }
-  .tile { padding: 28px 30px 26px; height: 266px; }
-  .tile h3 { font-size: 24px; font-weight: 600; color: #c9cdd1; }
-  .num { font: 500 82px/1.15 Outfit, sans-serif; letter-spacing: -2px; margin: 6px 0 8px; white-space: nowrap; }
-  .num small { font-size: 36px; letter-spacing: 0; color: #c9cdd1; margin-left: 6px; }
-  .tile p { font-size: 21px; color: #9aa1a8; }
-  .chart { margin-top: 20px; padding: 30px 36px 26px; height: 502px; }
-  .chart h2 { font-size: 32px; font-weight: 700; }
-  .chart .sub { color: #9aa1a8; font-size: 21px; margin: 2px 0 20px; }
-  .row { display: grid; grid-template-columns: 250px 1fr; align-items: center; height: 70px; font-size: 25px; color: #c9cdd1; }
-  .track { display: flex; align-items: center; gap: 16px; border-left: 2px solid #3a4147; height: 70px; }
-  .bar { height: 26px; border-radius: 0 4px 4px 0; background: #69727b; }
-  .val { font-family: Outfit; font-size: 27px; color: #f4f1ec; }
-  .me { color: #f4f1ec; font-weight: 700; } .me .bar { background: #f0643c; } .me .val { font-weight: 600; font-size: 32px; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .chart, .tile { background: #1a1e22; border: 1px solid #2b3136; border-radius: 28px; }
+  .chart { padding: 26px 32px 20px; height: 414px; }
+  .chart h2 { font-size: 30px; font-weight: 700; }
+  .chart p { color: #9aa1a8; font-size: 20px; margin: 2px 0 14px; }
+  .row { display: grid; grid-template-columns: 180px 1fr; align-items: center; height: 54px; font-size: 23px; color: #c9cdd1; }
+  .track { display: flex; align-items: center; gap: 12px; border-left: 2px solid #3a4147; height: 54px; white-space: nowrap; }
+  .bar { height: 22px; border-radius: 0 4px 4px 0; background: #69727b; }
+  .val { font-family: Outfit; font-size: 25px; color: #f4f1ec; }
+  .note { font-size: 19px; color: #9aa1a8; }
+  .me { color: #f4f1ec; font-weight: 700; } .me .bar { background: #f0643c; } .me .val { font-weight: 600; font-size: 30px; } .me .note { color: #f4f1ec; font-weight: 600; }
+  .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 20px; }
+  .tile { display: flex; align-items: center; gap: 28px; padding: 0 32px; height: 164px; }
+  .num { font: 500 82px/1 Outfit, sans-serif; letter-spacing: -2px; white-space: nowrap; }
+  .num small { font-size: 34px; letter-spacing: 0; color: #c9cdd1; margin-left: 6px; }
+  .tile h3 { font-size: 25px; font-weight: 700; } .tile p { font-size: 20px; color: #9aa1a8; }
 </style>
+<div class="charts" id="charts"></div>
 <div class="tiles" id="tiles"></div>
-<section class="chart"><h2 id="title"></h2><p class="sub" id="sub"></p><div id="rows"></div></section>
 <script>
   const zh = location.hash === "#zh";
   document.documentElement.lang = zh ? "zh-CN" : "en";
+  // [title, subtitle, unit, decimals, rows]; a row can carry how soon the app reads new usage.
+  const charts = [
+    [zh ? "安装包大小" : "Installer size", zh ? "Windows x64，单位 MB" : "Windows x64, in MB", "", 1,
+      [["Tokencup", 8.7], ["cc-switch", 21.9], ["TokenTracker", 84], ["Token Monitor", 122], ["CodeBurn", 129.8]]],
+    [zh ? "空闲时的内存" : "Memory when idle", zh ? "主窗口开着，单位 MB" : "Main window open, in MB", "", 0,
+      [["Tokencup", 51], ["cc-switch", 60], ["Token Monitor", 85], ["CodeBurn", 150], ["TokenTracker", 234]]],
+    [zh ? "空闲时的 CPU" : "CPU when idle", zh ? "占单个核心，没有新用量" : "Share of one core, no new usage", "%", 1,
+      [["Tokencup", 0.1], ["Token Monitor", 0.4], ["cc-switch", 1.3], ["CodeBurn", 1.6], ["TokenTracker", 11.5]]],
+    [zh ? "12 个会话同时写入时的 CPU" : "CPU while 12 sessions write", zh ? "占单个核心，后面是多久读一次新用量" : "Share of one core, and how soon new usage is read", "%", 1,
+      [["cc-switch", 1.3, "10 分钟", "10 min"], ["CodeBurn", 3.0, "1 分钟", "1 min"], ["Tokencup", 3.1, "5 秒内", "within 5 s"], ["Token Monitor", 9.1, "几秒", "seconds"], ["TokenTracker", 11.0, "5 分钟", "5 min"]]],
+  ];
+  document.querySelector("#charts").innerHTML = charts.map(([title, sub, unit, digits, rows], n) => {
+    const top = Math.max(...rows.map(r => r[1])), width = n === 3 ? 320 : 400;
+    return `<section class="chart"><h2>${title}</h2><p>${sub}</p>` + rows.map(([name, v, ...note]) =>
+      `<div class="row ${name === "Tokencup" ? "me" : ""}"><span>${name}</span><div class="track"><div class="bar" style="width:${v / top * width}px"></div><span class="val">${v.toFixed(digits)}${unit}</span>${note.length ? `<span class="note">${note[zh ? 0 : 1]}</span>` : ""}</div></div>`).join("") + "</section>";
+  }).join("");
   const tiles = zh
-    ? [["CPU 占用", "1.7", "%", "单个核心，连续运行 11 小时的平均值，已含界面"],
-       ["12 个会话同时写入", "2.4", "%", "单个核心，后台边写入边统计"],
-       ["查询 30 天总览", "8", "毫秒", "数据库里有 11 万条请求"],
-       ["终端状态栏", "29", "毫秒", "启动到输出，共 36.5 万条请求"]]
-    : [["CPU use", "1.7", "%", "of one core, averaged over 11 hours, interface included"],
-       ["12 sessions at once", "2.4", "%", "of one core for the engine while all of them write"],
-       ["30-day overview", "8", "ms", "to query it from 110,000 stored requests"],
-       ["Terminal status line", "29", "ms", "start to output, with 365,000 requests"]];
-  document.querySelector("#tiles").innerHTML = tiles.map(([h, n, u, p]) => `<div class="tile"><h3>${h}</h3><div class="num">${n}<small>${u}</small></div><p>${p}</p></div>`).join("");
-  document.querySelector("#title").textContent = zh ? "安装包只有 8.7 MB" : "An 8.7 MB installer";
-  document.querySelector("#sub").textContent = zh ? "各项目最新版的 Windows x64 安装包大小，单位 MB，越小越好" : "Size of each project's latest Windows x64 installer in MB, smaller is better";
-  const rows = [["Tokencup", 8.7], ["cc-switch", 21.8], ["TokenTracker", 84.0], ["Token Monitor", 121.9], ["CodeBurn", 129.7]];
-  document.querySelector("#rows").innerHTML = rows.map(([name, v], i) => `<div class="row ${i ? "" : "me"}"><span>${name}</span><div class="track"><div class="bar" style="width:${v / 129.7 * 1080}px"></div><span class="val">${v.toFixed(1)}</span></div></div>`).join("");
+    ? [["8", "毫秒", "查询 30 天总览", "数据库里有 11 万条请求"], ["29", "毫秒", "终端状态栏", "启动到输出，共 36.5 万条请求"]]
+    : [["8", "ms", "30-day overview", "to query it from 110,000 stored requests"], ["29", "ms", "Terminal status line", "start to output, with 365,000 requests"]];
+  document.querySelector("#tiles").innerHTML = tiles.map(([n, u, h, p]) => `<div class="tile"><div class="num">${n}<small>${u}</small></div><div><h3>${h}</h3><p>${p}</p></div></div>`).join("");
 </script>

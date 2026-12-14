@@ -9,7 +9,7 @@
 See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself.<br>
 A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.
 
-**8.7 MB installer · 1.7% of one CPU core · 30 days of usage in 8 ms**
+**8.7 MB installer · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -48,26 +48,44 @@ On a subscription, the number that matters is the limit. Your tools tell you tha
 
 A usage tracker runs all day next to your agents, so it should take almost nothing from them. The engine is written in Rust and reads only what your tools just added to their logs. The interface uses the web view built into Windows, so the installer doesn't bring its own browser.
 
-![Tokencup uses 1.7% of one CPU core on average, 2.4% with 12 sessions writing at once. It queries a 30-day overview in 8 ms and prints the status line in 29 ms. Its installer is 8.7 MB; cc-switch is 21.8 MB, TokenTracker 84.0 MB, Token Monitor 121.9 MB and CodeBurn 129.7 MB.](docs/images/performance-en.webp)
+![Tokencup next to four other trackers. Installer: Tokencup 8.7 MB, cc-switch 21.9, TokenTracker 84.0, Token Monitor 122.0, CodeBurn 129.8. Memory when idle: Tokencup 51 MB, cc-switch 60, Token Monitor 85, CodeBurn 150, TokenTracker 234. CPU when idle, share of one core: Tokencup 0.1%, Token Monitor 0.4%, cc-switch 1.3%, CodeBurn 1.6%, TokenTracker 11.5%. CPU while 12 sessions write: cc-switch 1.3%, reading every 10 minutes; CodeBurn 3.0%, every minute; Tokencup 3.1%, within 5 seconds; Token Monitor 9.1%, within seconds; TokenTracker 11.0%, every 5 minutes. Tokencup queries a 30-day overview in 8 ms and prints the status line in 29 ms.](docs/images/performance-en.webp)
 
-On a 16-thread PC, 1.7% of one core is about 0.1% of the whole processor. Memory is about 200 MB including the web view, which exits when you close both windows. Tokencup then carries on from the tray.
+We ran all five apps on the same machine with the same logs. Tokencup has the smallest installer and uses the least CPU and memory when idle. While 12 sessions write at once, cc-switch uses less CPU and memory, but it reads new usage every 10 minutes; Tokencup shows it within 5 seconds. CodeBurn uses about the same CPU as Tokencup and reads every minute.
+
+When you close both windows, the web view exits and Tokencup carries on from the tray.
 
 <details>
-<summary><b>How we measured</b></summary>
+<summary><b>All results and how we measured</b></summary>
 
-Measured on 14 December 2026, on Windows 10 with a Ryzen 7 9800X3D. A slower computer will take longer.
+| | Tokencup | cc-switch | CodeBurn | Token Monitor | TokenTracker |
+|---|--:|--:|--:|--:|--:|
+| Installer, MB | **8.7** | 21.9 | 129.8 | 122.0 | 84.0 |
+| Installed, MB | **26** | 57 | 427 | 365 | 313 |
+| First import, CPU seconds | **10.4** | 11.1 | 35.2 | 11.4 | 70.9 |
+| CPU when idle | **0.1%** | 1.3% | 1.6% | 0.4% | 11.5% |
+| CPU while 12 sessions write | 3.1% | **1.3%** | 3.0% | 9.1% | 11.0% |
+| New usage is read | within 5 s | every 10 min | every minute | within seconds | every 5 min |
+| Memory when idle, MB | **51** | 60 | 150 | 85 | 234 |
+| Memory while writing, MB | 82 | **56** | 137 | 197 | 209 |
+| Highest memory, MB | **121** | 150 | 473 | 350 | 465 |
+
+- **Machines:** three GitHub cloud machines with Windows Server 2025, an EPYC 9V74 and 4 threads, on 14 December 2026. The order of the apps was different on each one. The table shows the median.
+- **Logs:** sample data with 230 sessions and 23,000 requests from Claude Code and Codex. The apps had 5 minutes to import them and 5 minutes of rest. Then 6 Claude Code and 6 Codex sessions each added a request every 5 seconds for 11 minutes.
+- **Apps:** Tokencup 0.1.0, [cc-switch](https://github.com/farion1231/cc-switch/releases) 4.0.54, [CodeBurn](https://github.com/getagentseal/codeburn/releases) 0.9.28, [Token Monitor](https://github.com/Javis603/token-monitor/releases) 0.109.0, [TokenTracker](https://github.com/xiufengsun/TokenTracker/releases) 1.5.55, as installed, with default settings and the window they open on first start.
+- **Numbers:** CPU is a share of one core and, like memory (private working set), includes every process the app starts. 1 MB = 1,048,576 bytes. How soon new usage is read comes from each app's source code.
+- **Scope:** the projects do different things: cc-switch, for example, also switches providers. Newer versions may give other results.
+
+The [script](scripts/bench/compare.ps1) and its [workflow](.github/workflows/compare.yml) are in this repository.
+
+More figures for Tokencup alone, on Windows 10 with a Ryzen 7 9800X3D. A slower computer will take longer.
 
 | Figure | How |
 |---|---|
-| 1.7% of one core, 200 MB | One PC during a normal day: CPU time of every Tokencup process, web view included, over 11.4 hours. Memory is the private working set at the end |
-| 2.4% of one core | Sample data, one minute, 6 Claude Code and 6 Codex sessions writing. Engine only. `busy_sessions` |
-| 8 ms | Sample data, database query only, without drawing the page. `year_of_usage_performance` |
-| 29 ms | Sample data, median of 11 runs, process start included. `year_of_usage_status_performance` |
-| Installer sizes | Windows x64 installers on each project's GitHub release page, 1 MB = 1,048,576 bytes: Tokencup 0.1.0, [cc-switch](https://github.com/farion1231/cc-switch/releases) 4.0.54, [TokenTracker](https://github.com/mm7894215/TokenTracker/releases) 1.5.55, [Token Monitor](https://github.com/Javis603/token-monitor/releases) 0.109.0, [CodeBurn](https://github.com/getagentseal/codeburn/releases) 0.9.28 |
+| 8 ms | 30-day overview, sample data, database query only, without drawing the page. `year_of_usage_performance` |
+| 29 ms | Terminal status line, sample data, median of 11 runs, process start included. `year_of_usage_status_performance` |
+| 1.7% of one core, 200 MB | One PC with real logs during a normal day, 11.4 hours, web view included, with a build from before the last CPU improvements |
 
-The projects differ in scope: cc-switch, for example, also switches providers. We compared only the installer size, not the memory or speed of the other apps.
-
-The names in code style are benchmarks in this repository: `cargo test --release --workspace <name> -- --ignored --nocapture`.
+The names in code style are benchmarks: `cargo test --release --workspace <name> -- --ignored --nocapture`.
 
 </details>
 

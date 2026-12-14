@@ -1,0 +1,43 @@
+name: Compare trackers
+# Memory, CPU and size of desktop usage trackers on the same machine with the same sample logs.
+# The results are in the Performance section of README.md.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Tokencup release to test
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        rotate: [0, 1, 3]
+    runs-on: windows-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: gh release download $env:TAG --pattern '*setup.exe' --dir release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+      - run: ./scripts/bench/compare.ps1 -Rotate ${{ matrix.rotate }} -Import 300 -Idle 300 -Live 660
+        shell: pwsh
+        env:
+          SHOW_CPU_LOG: 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-${{ matrix.rotate }}
+          path: bench-out/
+          retention-days: 7

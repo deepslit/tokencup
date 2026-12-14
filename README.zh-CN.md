@@ -9,7 +9,7 @@
 AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼看清。<br>
 支持 Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。
 
-**安装包 8.7 MB · CPU 占单个核心 1.7% · 8 毫秒查出 30 天用量**
+**安装包 8.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -48,26 +48,44 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 用量工具要整天陪着 AI 一起运行，就不该抢它们的资源。Tokencup 的后台用 Rust 编写，只读取日志里新增的部分。界面使用 Windows 自带的网页组件，安装包里不用再塞一个浏览器。
 
-![Tokencup 平均占用单个 CPU 核心的 1.7%，12 个会话同时写入时占 2.4%。查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。安装包 8.7 MB；cc-switch 为 21.8 MB，TokenTracker 为 84.0 MB，Token Monitor 为 121.9 MB，CodeBurn 为 129.7 MB。](docs/images/performance-zh.webp)
+![Tokencup 与另外四个用量工具的对比。安装包：Tokencup 8.7 MB，cc-switch 21.9，TokenTracker 84.0，Token Monitor 122.0，CodeBurn 129.8。空闲时的内存：Tokencup 51 MB，cc-switch 60，Token Monitor 85，CodeBurn 150，TokenTracker 234。空闲时占单个核心：Tokencup 0.1%，Token Monitor 0.4%，cc-switch 1.3%，CodeBurn 1.6%，TokenTracker 11.5%。12 个会话同时写入时：cc-switch 1.3%，每 10 分钟读一次；CodeBurn 3.0%，每分钟读一次；Tokencup 3.1%，5 秒内读到；Token Monitor 9.1%，几秒内读到；TokenTracker 11.0%，每 5 分钟读一次。Tokencup 查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。](docs/images/performance-zh.webp)
 
-在 16 线程的电脑上，单个核心的 1.7% 约等于整个处理器的 0.1%。内存连同网页组件约 200 MB。看板和浮窗都关掉后，网页组件会退出，Tokencup 继续在托盘里运行。
+五个软件在同样的机器上读同一份日志。Tokencup 的安装包最小，空闲时占用的 CPU 和内存也最少。12 个会话同时写入时，cc-switch 的 CPU 和内存更低，不过它每 10 分钟才读一次新用量，Tokencup 5 秒内就能显示。CodeBurn 的 CPU 和 Tokencup 差不多，每分钟读一次。
+
+看板和浮窗都关掉后，网页组件会退出，Tokencup 继续在托盘里运行。
 
 <details>
-<summary><b>这些数字怎么测的</b></summary>
+<summary><b>完整结果和测法</b></summary>
 
-2026 年 12 月 14 日测于 Windows 10，处理器为 Ryzen 7 9800X3D。配置低一些的电脑会慢一点。
+| | Tokencup | cc-switch | CodeBurn | Token Monitor | TokenTracker |
+|---|--:|--:|--:|--:|--:|
+| 安装包，MB | **8.7** | 21.9 | 129.8 | 122.0 | 84.0 |
+| 安装后，MB | **26** | 57 | 427 | 365 | 313 |
+| 首次导入，CPU 秒 | **10.4** | 11.1 | 35.2 | 11.4 | 70.9 |
+| 空闲时的 CPU | **0.1%** | 1.3% | 1.6% | 0.4% | 11.5% |
+| 12 个会话写入时的 CPU | 3.1% | **1.3%** | 3.0% | 9.1% | 11.0% |
+| 多久读到新用量 | 5 秒内 | 每 10 分钟 | 每分钟 | 几秒内 | 每 5 分钟 |
+| 空闲时的内存，MB | **51** | 60 | 150 | 85 | 234 |
+| 写入时的内存，MB | 82 | **56** | 137 | 197 | 209 |
+| 内存最高值，MB | **121** | 150 | 473 | 350 | 465 |
+
+- **机器：** 三台 GitHub 云端机器，Windows Server 2025，EPYC 9V74，4 线程，测于 2026 年 12 月 14 日。每台上的测试顺序不同，表里是中位数。
+- **日志：** 示例数据，Claude Code 和 Codex 共 230 个会话、2.3 万条请求。先留 5 分钟导入，再空闲 5 分钟，然后 6 个 Claude Code 会话和 6 个 Codex 会话各自每 5 秒写入一条请求，持续 11 分钟。
+- **软件：** Tokencup 0.1.0、[cc-switch](https://github.com/farion1231/cc-switch/releases) 4.0.54、[CodeBurn](https://github.com/getagentseal/codeburn/releases) 0.9.28、[Token Monitor](https://github.com/Javis603/token-monitor/releases) 0.109.0、[TokenTracker](https://github.com/xiufengsun/TokenTracker/releases) 1.5.55，装好直接运行，保持默认设置和首次启动时打开的窗口。
+- **数字：** CPU 是占单个核心的比例，内存是专用工作集，两者都包含软件启动的所有进程。1 MB = 1,048,576 字节。多久读到新用量来自各项目的源代码。
+- **范围：** 这些项目的功能不同，比如 cc-switch 还能切换供应商。它们的新版本结果可能不一样。
+
+[测试脚本](scripts/bench/compare.ps1)和[运行流程](.github/workflows/compare.yml)都在本仓库里。
+
+下面几项只测了 Tokencup，环境是 Windows 10 和 Ryzen 7 9800X3D。配置低一些的电脑会慢一点。
 
 | 数字 | 测法 |
 |---|---|
-| 单个核心的 1.7%，内存 200 MB | 一台电脑正常使用一天：Tokencup 所有进程（含网页组件）11.4 小时的 CPU 时间；内存是最后一刻的专用工作集 |
-| 单个核心的 2.4% | 示例数据，6 个 Claude Code 会话和 6 个 Codex 会话同时写入，持续一分钟，只算后台。`busy_sessions` |
-| 8 毫秒 | 示例数据，只算数据库查询，不含画面绘制。`year_of_usage_performance` |
-| 29 毫秒 | 示例数据，11 次的中位数，含程序启动。`year_of_usage_status_performance` |
-| 安装包大小 | 各项目 GitHub 发布页上的 Windows x64 安装包，1 MB = 1,048,576 字节：Tokencup 0.1.0、[cc-switch](https://github.com/farion1231/cc-switch/releases) 4.0.54、[TokenTracker](https://github.com/mm7894215/TokenTracker/releases) 1.5.55、[Token Monitor](https://github.com/Javis603/token-monitor/releases) 0.109.0、[CodeBurn](https://github.com/getagentseal/codeburn/releases) 0.9.28 |
+| 8 毫秒 | 30 天总览，示例数据，只算数据库查询，不含画面绘制。`year_of_usage_performance` |
+| 29 毫秒 | 终端状态栏，示例数据，11 次的中位数，含程序启动。`year_of_usage_status_performance` |
+| 单个核心的 1.7%，内存 200 MB | 一台电脑用真实日志正常运行 11.4 小时，含网页组件；当时的版本还没有最近的 CPU 优化 |
 
-这些项目的功能范围不同，比如 cc-switch 还能切换供应商。这里只对比了安装包大小，没有测过其他软件的内存和速度。
-
-代码样式的名字是本仓库里的基准测试，运行方法：`cargo test --release --workspace <名字> -- --ignored --nocapture`。
+代码样式的名字是基准测试，运行方法：`cargo test --release --workspace <名字> -- --ignored --nocapture`。
 
 </details>
 
