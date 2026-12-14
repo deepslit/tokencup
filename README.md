@@ -9,9 +9,13 @@
 See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself.<br>
 A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.
 
+**8.7 MB installer · 1.7% of one CPU core · 30 days of usage in 8 ms**
+
+[![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
+
 English · [简体中文](README.zh-CN.md)
 
-[Install](#install) · [Supported tools](#supported-tools) · [Privacy](#privacy) · [FAQ](#faq)
+[Install](#install) · [Features](#everything-in-one-place) · [Performance](#performance) · [Supported tools](#supported-tools) · [Privacy](#privacy) · [FAQ](#faq)
 
 </div>
 
@@ -21,7 +25,53 @@ English · [简体中文](README.zh-CN.md)
 
 On a subscription, the number that matters is the limit. Your tools tell you that 70% of the week is gone, but not where it went. Tokencup reads the logs already on your machine and tells you.
 
-## What you get
+## Everything in one place
+
+| Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | What you get |
+|:--|:--|
+| 📊 **Usage and cost** | Cost, tokens, requests, cache hits and error rate. Today, 24 hours, 7 or 30 days or any dates, compared with the period before |
+| 📁 **Projects** | Cost, tokens, trend and models for each project, across all your tools. Git worktrees count toward their repository, and you can merge, rename or hide projects |
+| 💬 **Sessions** | Search by title, project or model. See a timeline, the tokens used, and how long the agent worked or waited for you |
+| ⚡ **Live activity** | Output speed, running sessions, context used, time left on the cache, and how much CPU and memory each tool takes |
+| 🏆 **Models** | Compare cost, output speed, time to first token, cache hits and error rate, and see whether a model is slower than last week |
+| ⏳ **Limits and balances** | 5-hour, weekly and per-model limits for several accounts, with reset countdowns, plus API-key plans and balances |
+| 🔔 **Budgets and alerts** | Daily and monthly budgets, and a notification when a limit runs low |
+| 💵 **Prices** | A public price table, checked daily. Set your own prices for relays and private models |
+| 📌 **Widget and tray** | Always on top, three sizes, adjustable opacity, click-through, a hotkey, and it hides over full-screen apps |
+| ⌨️ **Terminal** | Today's cost and limits in Claude Code's status line, tmux or your prompt |
+| 🖥️ **Several computers** | Pair with a 6-digit code. They sync summaries directly over your own network, encrypted, without a server |
+| 📥 **Your earlier history** | Imports records from cc-switch, Token Monitor, TokenTracker, codeburn, magpie and Claude-Code-Usage-Monitor, and counts nothing twice |
+| 🎁 **Recaps** | A summary and share card for any day, week, month, quarter or year |
+| 🎨 **Looks** | Light and dark themes, three palettes, English and Chinese, and `Ctrl+K` to jump anywhere |
+
+## Performance
+
+A usage tracker runs all day next to your agents, so it should take almost nothing from them. The engine is written in Rust and reads only what your tools just added to their logs. The interface uses the web view built into Windows, so the installer doesn't bring its own browser.
+
+![Tokencup uses 1.7% of one CPU core on average, 2.4% with 12 sessions writing at once. It queries a 30-day overview in 8 ms and prints the status line in 29 ms. Its installer is 8.7 MB; cc-switch is 21.8 MB, TokenTracker 84.0 MB, Token Monitor 121.9 MB and CodeBurn 129.7 MB.](docs/images/performance-en.webp)
+
+On a 16-thread PC, 1.7% of one core is about 0.1% of the whole processor. Memory is about 200 MB including the web view, which exits when you close both windows. Tokencup then carries on from the tray.
+
+<details>
+<summary><b>How we measured</b></summary>
+
+Measured on 14 December 2026, on Windows 10 with a Ryzen 7 9800X3D. A slower computer will take longer.
+
+| Figure | How |
+|---|---|
+| 1.7% of one core, 200 MB | One PC during a normal day: CPU time of every Tokencup process, web view included, over 11.4 hours. Memory is the private working set at the end |
+| 2.4% of one core | Sample data, one minute, 6 Claude Code and 6 Codex sessions writing. Engine only. `busy_sessions` |
+| 8 ms | Sample data, database query only, without drawing the page. `year_of_usage_performance` |
+| 29 ms | Sample data, median of 11 runs, process start included. `year_of_usage_status_performance` |
+| Installer sizes | Windows x64 installers on each project's GitHub release page, 1 MB = 1,048,576 bytes: Tokencup 0.1.0, [cc-switch](https://github.com/farion1231/cc-switch/releases) 4.0.54, [TokenTracker](https://github.com/mm7894215/TokenTracker/releases) 1.5.55, [Token Monitor](https://github.com/Javis603/token-monitor/releases) 0.109.0, [CodeBurn](https://github.com/getagentseal/codeburn/releases) 0.9.28 |
+
+The projects differ in scope: cc-switch, for example, also switches providers. We compared only the installer size, not the memory or speed of the other apps.
+
+The names in code style are benchmarks in this repository: `cargo test --release --workspace <name> -- --ignored --nocapture`.
+
+</details>
+
+## Where Tokencup goes further
 
 ### See what used up your limit
 
@@ -54,14 +104,6 @@ Each billing cycle compares what you paid with what the same usage would cost at
 Make a shareable card for any week, month or custom range. From December 1 to January 31, Vibecoding Wrapped turns your year into a story, with one of 16 coder types and a poster. You can hide amounts and project names before sharing.
 
 ![Four pages of Vibecoding Wrapped](docs/images/wrapped-en.webp)
-
-### And also
-
-- **Keep your history.** Tokencup imports what cc-switch, Token Monitor, TokenTracker, codeburn, magpie and Claude-Code-Usage-Monitor recorded, and counts nothing twice.
-- **All your machines, no server.** Pair your computers with a 6-digit code. They sync usage summaries directly over your own network, encrypted.
-- **Spot a slow day.** Each model's speed is compared with its own past week.
-- **See cost per commit and PR.** Optional, per project, off by default.
-- **Light enough to leave on.** On one Windows PC it measured about 1% of one CPU core and 150 MB of memory, and 2–3% of a core with a dozen sessions writing at once. With the windows hidden and nothing new to read, CPU use is close to zero.
 
 ## Install
 

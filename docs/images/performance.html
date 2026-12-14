@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- Source of performance-en.webp and performance-zh.webp. Open with #en or #zh, capture at 1600 x 900.
+     Numbers and how they were measured: the Performance section of README.md. -->
+<meta charset="utf-8">
+<title>Tokencup performance</title>
+<style>
+  @font-face { font-family: Outfit; font-weight: 100 900; src: url(../../apps/desktop/node_modules/@fontsource-variable/outfit/files/outfit-latin-wght-normal.woff2); }
+  @font-face { font-family: Manrope; font-weight: 200 800; src: url(../../apps/desktop/node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2); }
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1600px; height: 900px; overflow: hidden; padding: 56px; color: #f4f1ec;
+    font: 500 24px/1.35 Manrope, "Microsoft YaHei UI", sans-serif;
+    background: radial-gradient(900px 520px at 0 0, #7a3219, transparent 70%), radial-gradient(900px 560px at 100% 100%, #232c63, transparent 70%), #101214; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .tile, .chart { background: #1a1e22; border: 1px solid #2b3136; border-radius: 28px; }
+  .tile { padding: 28px 30px 26px; height: 266px; }
+  .tile h3 { font-size: 24px; font-weight: 600; color: #c9cdd1; }
+  .num { font: 500 82px/1.15 Outfit, sans-serif; letter-spacing: -2px; margin: 6px 0 8px; white-space: nowrap; }
+  .num small { font-size: 36px; letter-spacing: 0; color: #c9cdd1; margin-left: 6px; }
+  .tile p { font-size: 21px; color: #9aa1a8; }
+  .chart { margin-top: 20px; padding: 30px 36px 26px; height: 502px; }
+  .chart h2 { font-size: 32px; font-weight: 700; }
+  .chart .sub { color: #9aa1a8; font-size: 21px; margin: 2px 0 20px; }
+  .row { display: grid; grid-template-columns: 250px 1fr; align-items: center; height: 70px; font-size: 25px; color: #c9cdd1; }
+  .track { display: flex; align-items: center; gap: 16px; border-left: 2px solid #3a4147; height: 70px; }
+  .bar { height: 26px; border-radius: 0 4px 4px 0; background: #69727b; }
+  .val { font-family: Outfit; font-size: 27px; color: #f4f1ec; }
+  .me { color: #f4f1ec; font-weight: 700; } .me .bar { background: #f0643c; } .me .val { font-weight: 600; font-size: 32px; }
+</style>
+<div class="tiles" id="tiles"></div>
+<section class="chart"><h2 id="title"></h2><p class="sub" id="sub"></p><div id="rows"></div></section>
+<script>
+  const zh = location.hash === "#zh";
+  document.documentElement.lang = zh ? "zh-CN" : "en";
+  const tiles = zh
+    ? [["CPU 占用", "1.7", "%", "单个核心，连续运行 11 小时的平均值，已含界面"],
+       ["12 个会话同时写入", "2.4", "%", "单个核心，后台边写入边统计"],
+       ["查询 30 天总览", "8", "毫秒", "数据库里有 11 万条请求"],
+       ["终端状态栏", "29", "毫秒", "启动到输出，共 36.5 万条请求"]]
+    : [["CPU use", "1.7", "%", "of one core, averaged over 11 hours, interface included"],
+       ["12 sessions at once", "2.4", "%", "of one core for the engine while all of them write"],
+       ["30-day overview", "8", "ms", "to query it from 110,000 stored requests"],
+       ["Terminal status line", "29", "ms", "start to output, with 365,000 requests"]];
+  document.querySelector("#tiles").innerHTML = tiles.map(([h, n, u, p]) => `<div class="tile"><h3>${h}</h3><div class="num">${n}<small>${u}</small></div><p>${p}</p></div>`).join("");
+  document.querySelector("#title").textContent = zh ? "安装包只有 8.7 MB" : "An 8.7 MB installer";
+  document.querySelector("#sub").textContent = zh ? "各项目最新版的 Windows x64 安装包大小，单位 MB，越小越好" : "Size of each project's latest Windows x64 installer in MB, smaller is better";
+  const rows = [["Tokencup", 8.7], ["cc-switch", 21.8], ["TokenTracker", 84.0], ["Token Monitor", 121.9], ["CodeBurn", 129.7]];
+  document.querySelector("#rows").innerHTML = rows.map(([name, v], i) => `<div class="row ${i ? "" : "me"}"><span>${name}</span><div class="track"><div class="bar" style="width:${v / 129.7 * 1080}px"></div><span class="val">${v.toFixed(1)}</span></div></div>`).join("");
+</script>
