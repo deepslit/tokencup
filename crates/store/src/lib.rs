@@ -57,6 +57,10 @@ pub use sync::{
 };
 pub use tokencup_model::SessionQuery;
 
+// One event write runs about 50 statements. With fewer slots every one of them
+// is compiled again on each write.
+const STATEMENT_CACHE: usize = 96;
+
 const MIGRATIONS: &[&str] = &[
     include_str!("migration_1.sql"),
     include_str!("migration_2.sql"),
@@ -316,7 +320,7 @@ impl Store {
         conn.busy_timeout(Duration::ZERO)?;
         conn.pragma_update(None, "query_only", true)?;
         Self::configure_memory(&conn, true)?;
-        conn.set_prepared_statement_cache_capacity(64);
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Self::register_functions(&conn)?;
         if schema_version(&conn)? < SCHEMA_VERSION {
             return Err(StoreError::Uninitialized);
@@ -333,6 +337,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::configure_memory(&conn, read_only)?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Self::register_functions(&conn)?;
 
         let mut version = schema_version(&conn)?;
