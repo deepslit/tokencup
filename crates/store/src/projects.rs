@@ -873,10 +873,12 @@ fn rebuild(conn: &Connection) -> StoreResult<()> {
                         .filter(|root| is_path_prefix(&path_key(root), &cached.resolved.canonical))
                         .max_by_key(|root| root.len())
                 })
-                .unwrap_or(&spelled);
-            facts.root = root.clone();
-            facts.name_hint = file_name(root).into();
-            facts.keys = vec![format!("path:{}", path_key(root))];
+                // The resolver's spelling, which a checkout found there later shares.
+                .unwrap_or(&facts.root)
+                .clone();
+            facts.name_hint = file_name(&root).into();
+            facts.keys = vec![format!("path:{}", path_key(&root))];
+            facts.root = root;
             let prior_key = format!("path:{}", cached.resolved.canonical);
             if prior_key != facts.keys[0] && keys.contains_key(&prior_key) {
                 facts.keys.push(prior_key);

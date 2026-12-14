@@ -1,7 +1,7 @@
 //! Read-only discovery of project identity facts from working directories.
 
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io};
 
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
@@ -125,7 +125,11 @@ impl ProjectResolver {
             .as_ref()
             .and_then(|path| fs::canonicalize(path).ok())
             .filter(|path| path.is_dir());
-        let display = live.as_deref().and_then(display_path).unwrap_or(spelling);
+        let display = match live.as_deref() {
+            Some(path) => display_path(path),
+            None => native.as_deref().and_then(missing_spelling),
+        }
+        .unwrap_or(spelling);
         let canonical = path_key(&display);
         if self.is_excluded(&canonical) {
             return Some(ResolvedCwd {
@@ -336,17 +340,33 @@ fn path_spellings(raw: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut spellings = vec![path_key(&path)];
-    if let Some(real) = native_path(&path)
-        .and_then(|p| fs::canonicalize(p).ok())
-        .as_deref()
-        .and_then(display_path)
-    {
+    if let Some(real) = native_path(&path).and_then(|path| match fs::canonicalize(&path) {
+        Ok(real) => display_path(&real),
+        Err(_) => missing_spelling(&path),
+    }) {
         let real = path_key(&real);
         if real != spellings[0] {
             spellings.push(real);
         }
     }
     spellings
+}
+
+/// The real spelling of a path that does not exist: its nearest existing folder is resolved,
+/// so links and Windows short names (`RUNNER~1`) match the spelling used while it existed.
+/// Network shares are left alone, because each lookup on an unreachable one can take seconds.
+fn missing_spelling(path: &Path) -> Option<String> {
+    if path.to_str()?.replace('\\', "/").starts_with("//") {
+        return None;
+    }
+    for dir in path.ancestors().skip(1) {
+        match fs::canonicalize(dir) {
+            Ok(real) => return display_path(&real.join(path.strip_prefix(dir).ok()?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn display_path(path: &Path) -> Option<String> {
@@ -478,8 +498,12 @@ pub fn normalize_remote(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The temp folder itself can be a link or a Windows short name.
     fn path(path: &Path) -> String {
-        display_path(path).unwrap()
+        match fs::canonicalize(path) {
+            Ok(real) => display_path(&real).unwrap(),
+            Err(_) => missing_spelling(path).unwrap(),
+        }
     }
 
     fn create(path: &Path) {
@@ -572,6 +596,42 @@ mod tests {
         let facts = resolver.resolve(&path(&leaf), &[]).unwrap();
         assert_eq!(facts.method, ProjectMethod::Cwd);
         assert_eq!(facts.root, path(&leaf));
+    }
+
+    #[test]
+    fn a_folder_keeps_one_spelling_behind_a_link() {
+        let tree = tempfile::tempdir().unwrap();
+        let real = tree.path().join("real");
+        let link = tree.path().join("link");
+        create(&real.join("app"));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        // As home, the test folder stops the search for a checkout around it.
+        let home = path(tree.path());
+        let resolver = ProjectResolver::with_dirs(Some(&home), None, &[]);
+        let linked = display_path(&link.join("app/src")).unwrap();
+        let missing = resolver.resolve_cwd(&linked, &[]).unwrap();
+        assert_eq!(missing.facts.unwrap().method, ProjectMethod::Missing);
+        create(&real.join("app/src"));
+        let live = resolver.resolve_cwd(&linked, &[]).unwrap();
+        assert_eq!(live.facts.unwrap().method, ProjectMethod::Cwd);
+        assert_eq!(missing.canonical, live.canonical);
+
+        // Also when the excluded folder appears only after startup.
+        let cache = display_path(&link.join("cache")).unwrap();
+        let resolver = ProjectResolver::with_dirs(None, Some(&cache), &[]);
+        create(&real.join("cache/notes"));
+        assert!(resolver
+            .resolve(&path(&real.join("cache/notes")), &[])
+            .is_none());
     }
 
     #[test]

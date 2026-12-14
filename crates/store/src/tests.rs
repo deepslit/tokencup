@@ -1132,7 +1132,7 @@ fn missing_worktree_uses_a_corroborated_repo_named_container() -> TestResult {
     let records = store.project_records()?;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].id, first_id);
-    assert_eq!(records[0].root_path, cwd(&main));
+    assert_eq!(records[0].root_path, cwd(&std::fs::canonicalize(&main)?));
     assert_eq!(records[0].paths.len(), 3);
 
     let other = dir.path().join("other-checkout/.git/worktrees/foreign");
@@ -1146,7 +1146,10 @@ fn missing_worktree_uses_a_corroborated_repo_named_container() -> TestResult {
     store.insert_events(vec![unrelated])?;
     let records = store.project_records()?;
     assert_eq!(records.len(), 3);
-    assert_eq!(records[0].root_path, cwd(&container.join("task-old")));
+    assert_eq!(
+        records[0].root_path,
+        cwd(&std::fs::canonicalize(&container)?.join("task-old"))
+    );
     Ok(())
 }
 

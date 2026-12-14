@@ -100,10 +100,14 @@ fn oversized_tool_payload_does_not_block_following_turns() {
     file.write_all(LOG.as_bytes()).unwrap();
     drop(file);
     let mut inserted = 0;
-    for _ in 0..3 {
+    // Each pass stops after two seconds, so a slow machine needs more of them.
+    for _ in 0..50 {
         let completed = source.sync(&mut sink);
         assert!(completed.errors.is_empty(), "{:?}", completed.errors);
         inserted += completed.events_inserted;
+        if completed.files_changed == 0 {
+            break;
+        }
     }
     assert_eq!(inserted, 5);
     assert_eq!(source.sync(&mut sink).files_changed, 0);
