@@ -1,6 +1,7 @@
 //! Application preferences persisted in the store's settings key.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Datelike, FixedOffset, Local};
 use serde::de::DeserializeOwned;
@@ -22,11 +23,24 @@ use crate::Result;
 const KEY: &str = "settings";
 const PLAN_DATES_KEY: &str = "subscription:plan-dates";
 
+static ENGLISH: OnceLock<bool> = OnceLock::new();
+
+/// The language until the user picks one. The app sets it from the system language
+/// at startup, before it reads any settings.
+pub fn set_default_language(chinese: bool) {
+    let _ = ENGLISH.set(!chinese);
+}
+
 pub fn defaults() -> AppSettings {
     AppSettings {
         prices_online: None,
         update_check: None,
-        language: "zh-CN".into(),
+        language: if ENGLISH.get() == Some(&true) {
+            "en"
+        } else {
+            "zh-CN"
+        }
+        .into(),
         theme: ThemePref::System,
         currency: "USD".into(),
         budget_daily_usd: None,

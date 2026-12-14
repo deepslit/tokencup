@@ -14,7 +14,8 @@ const saved = (() => {
     return null;
   }
 })();
-const first = norm(saved);
+// Before the first choice the app follows the system language, as the backend does (language.rs).
+const first = norm(saved ?? (navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en"));
 document.documentElement.lang = first;
 
 /** Resolves once the window's language is loaded; main.tsx awaits it together with the data source. */

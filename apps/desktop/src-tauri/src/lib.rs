@@ -4,6 +4,7 @@ mod cpu;
 mod devices;
 mod git;
 mod history;
+mod language;
 mod legacy;
 mod live_sessions;
 mod metrics;
@@ -172,6 +173,7 @@ pub fn run() {
         eprintln!("Could not locate the application data directory.");
         std::process::exit(1);
     };
+    tokencup_insights::settings::set_default_language(language::system_is_chinese());
     let log_dir = paths.dir.join("logs");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
