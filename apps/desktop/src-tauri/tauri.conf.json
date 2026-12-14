@@ -30,6 +30,7 @@
   },
   "plugins": {
     "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDcwQTFENjlDNUNDMUEwMEUKUldRT29NRmNuTmFoY0ZRcUpMQjhjNXB4Q091TFpaQVZQWmpFU1djQ3QxQlBTMEFrTDdvTTdNMkUK",
       "requireSignedVersion": true,
       "endpoints": [
         "https://github.com/deepslit/tokencup/releases/latest/download/latest.json",
