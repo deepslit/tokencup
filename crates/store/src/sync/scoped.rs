@@ -726,7 +726,7 @@ mod tests {
             }
         }
         let control = ReadControl::default();
-        let first = BTreeSet::from([PathBuf::from("sessions/rollout-one.jsonl")]);
+        let first = BTreeSet::from([PathBuf::from("sessions").join("rollout-one.jsonl")]);
         let partial = Partial(
             CodexSource::changed_rollouts(root.path(), first),
             control.clone(),
@@ -753,8 +753,8 @@ mod tests {
             .run(|| run_replay(&mut store, &source, job))
             .0?;
         assert!(!report.pending);
-        // Three rollouts and the title index.
-        assert_eq!(report.files, 4);
+        // One, two and plain. The second pass resumes the first file.
+        assert_eq!(report.files, 3);
         assert!(!store.usage_replay_pending(Harness::Codex)?);
 
         let marked = rows(&store)?;

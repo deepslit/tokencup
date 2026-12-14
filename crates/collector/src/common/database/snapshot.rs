@@ -4,7 +4,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+#[cfg(not(test))]
+use std::sync::LazyLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use super::{guard, retry_at, sidecar, ReadError, ReadLimit, Revision};
@@ -59,7 +61,21 @@ impl CopyBudget {
     }
 }
 
-static COPY_BUDGET: LazyLock<Mutex<CopyBudget>> = LazyLock::new(Mutex::default);
+#[cfg(not(test))]
+fn copy_budget() -> &'static Mutex<CopyBudget> {
+    static BUDGET: LazyLock<Mutex<CopyBudget>> = LazyLock::new(Mutex::default);
+    &BUDGET
+}
+
+/// One budget per test: Unix gives the id of a deleted file to the next new file,
+/// so parallel tests would hold back each other's copies.
+#[cfg(test)]
+fn copy_budget() -> &'static Mutex<CopyBudget> {
+    thread_local! {
+        static BUDGET: &'static Mutex<CopyBudget> = Box::leak(Box::default());
+    }
+    BUDGET.with(|budget| *budget)
+}
 
 struct CopyCharge {
     id: FileId,
@@ -69,7 +85,7 @@ struct CopyCharge {
 
 impl CopyCharge {
     fn reserve(id: FileId, bytes: u64) -> Result<Self, ReadError> {
-        let mut budget = COPY_BUDGET.lock().map_err(|_| ReadError::Deferred)?;
+        let mut budget = copy_budget().lock().map_err(|_| ReadError::Deferred)?;
         budget.reserve(id, bytes, Instant::now()).map_err(|due| {
             retry_at(due);
             ReadError::Deferred
@@ -84,7 +100,7 @@ impl CopyCharge {
 
 impl Drop for CopyCharge {
     fn drop(&mut self) {
-        if let Ok(mut budget) = COPY_BUDGET.lock() {
+        if let Ok(mut budget) = copy_budget().lock() {
             budget.finish(self.id, self.reserved, self.copied, Instant::now());
         }
     }
