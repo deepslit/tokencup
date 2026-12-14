@@ -1,6 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::DateTime;
@@ -18,6 +20,9 @@ const TAIL_BYTES: u64 = 256 * 1024;
 /// Reads the most recent Codex session quota available from local rollout tails.
 pub struct CodexRollout {
     sessions: Option<PathBuf>,
+    // Where each rollout without a quota event was read to. API-key sessions
+    // never have one, so without this every fetch reads every tail again.
+    checked: Mutex<HashMap<PathBuf, u64>>,
 }
 
 /// Account-scoped plan evidence from a timestamped rollout event.
@@ -51,6 +56,7 @@ impl CodexRollout {
     pub fn new(codex_home: impl AsRef<Path>) -> Self {
         Self {
             sessions: Some(codex_home.as_ref().join("sessions")),
+            checked: Mutex::default(),
         }
     }
 
@@ -222,6 +228,7 @@ impl Default for CodexRollout {
     fn default() -> Self {
         Self {
             sessions: harness_home("CODEX_HOME", ".codex").map(|home| home.join("sessions")),
+            checked: Mutex::default(),
         }
     }
 }
@@ -240,10 +247,11 @@ impl QuotaProvider for CodexRollout {
     }
 
     fn fetch(&self) -> ModelResult<Vec<QuotaSnapshot>> {
+        let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(self
             .sessions
             .as_deref()
-            .map(|sessions| find_latest(sessions, now_ms()))
+            .map(|sessions| find_latest(sessions, now_ms(), &mut checked))
             .transpose()?
             .flatten()
             .into_iter()
@@ -251,7 +259,11 @@ impl QuotaProvider for CodexRollout {
     }
 }
 
-fn find_latest(sessions: &Path, now: i64) -> ModelResult<Option<QuotaSnapshot>> {
+fn find_latest(
+    sessions: &Path,
+    now: i64,
+    checked: &mut HashMap<PathBuf, u64>,
+) -> ModelResult<Option<QuotaSnapshot>> {
     if !sessions.exists() {
         return Ok(None);
     }
@@ -263,25 +275,40 @@ fn find_latest(sessions: &Path, now: i64) -> ModelResult<Option<QuotaSnapshot>> 
             continue;
         };
         if entry.file_type().is_file() && is_rollout(entry.path()) {
-            let modified = entry.metadata().ok().and_then(|meta| meta.modified().ok());
+            let metadata = entry.metadata().ok();
+            let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
             files.push((
                 modified.unwrap_or(SystemTime::UNIX_EPOCH),
                 entry.into_path(),
+                metadata.map(|meta| meta.len()),
             ));
         }
     }
+    if checked.len() > files.len() {
+        let current = files
+            .iter()
+            .map(|(_, path, _)| path)
+            .collect::<HashSet<_>>();
+        checked.retain(|path, _| current.contains(path));
+    }
     files.sort_unstable_by(|a, b| b.cmp(a));
-    for (_, path) in files {
-        match read_tail(&path) {
-            Ok(tail) => {
+    for (_, path, len) in files {
+        let from = checked.get(&path).copied();
+        if from.is_some() && from == len {
+            continue;
+        }
+        match read_tail(&path, from.unwrap_or(0)) {
+            Ok((tail, end)) => {
                 if let Some(mut quota) = parse_tail(&tail, now) {
                     if quota.account_key == "default" {
                         if let Ok(Some(key)) = read_session_account(&path) {
                             quota.account_key = key;
                         }
                     }
+                    checked.remove(&path);
                     return Ok(Some(quota));
                 }
+                checked.insert(path, end);
             }
             Err(_) => read_failed = true,
         }
@@ -292,14 +319,23 @@ fn find_latest(sessions: &Path, now: i64) -> ModelResult<Option<QuotaSnapshot>> 
     Ok(None)
 }
 
-fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
+/// The last lines of a file after the line boundary `from`, and the end of its
+/// last complete line.
+fn read_tail(path: &Path, from: u64) -> io::Result<(Vec<u8>, u64)> {
     let mut file = File::open(path)?;
-    let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+    let len = file.metadata()?.len();
+    // A shorter file was replaced.
+    let from = if from > len { 0 } else { from };
+    let start = len.saturating_sub(TAIL_BYTES).max(from);
     // Read one preceding byte to tell whether the tail starts on a line boundary.
     file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
     let mut tail = Vec::new();
     file.take(TAIL_BYTES + u64::from(start > 0))
         .read_to_end(&mut tail)?;
+    let end = tail
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(start, |i| start + i as u64 + u64::from(start == 0));
     if start > 0 {
         let boundary = tail
             .iter()
@@ -307,7 +343,7 @@ fn read_tail(path: &Path) -> io::Result<Vec<u8>> {
             .map_or(tail.len(), |i| i + 1);
         tail.drain(..boundary);
     }
-    Ok(tail)
+    Ok((tail, end))
 }
 
 fn read_session_account(path: &Path) -> io::Result<Option<String>> {
@@ -427,7 +463,9 @@ mod tests {
         log.push(b'\n');
         log.extend(WEEKLY);
         fs::write(sessions.join("rollout-a.jsonl"), log).unwrap();
-        let quota = find_latest(&sessions, NOW).unwrap().unwrap();
+        let quota = find_latest(&sessions, NOW, &mut HashMap::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(quota.account_key, account);
     }
 
@@ -454,7 +492,7 @@ mod tests {
                 .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(offset))
                 .unwrap();
         }
-        let result = find_latest(&home.path().join("sessions"), NOW)
+        let result = find_latest(&home.path().join("sessions"), NOW, &mut HashMap::new())
             .unwrap()
             .unwrap();
         assert_eq!(result.windows[0].used_percent, 15.0);
@@ -521,14 +559,17 @@ mod tests {
         data.extend(std::iter::repeat_n(b'x', TAIL_BYTES as usize));
         data.push(b'\n');
         fs::write(file.path(), &data).unwrap();
-        assert!(parse_tail(&read_tail(file.path()).unwrap(), NOW).is_none());
+        assert!(parse_tail(&read_tail(file.path(), 0).unwrap().0, NOW).is_none());
 
         data.extend(WEEKLY);
         let end = data.len();
         data[end - TAIL_BYTES as usize - 1] = b'\n';
         fs::write(file.path(), &data).unwrap();
-        assert_eq!(read_tail(file.path()).unwrap().len() as u64, TAIL_BYTES);
-        assert!(parse_tail(&read_tail(file.path()).unwrap(), NOW).is_some());
+        assert_eq!(
+            read_tail(file.path(), 0).unwrap().0.len() as u64,
+            TAIL_BYTES
+        );
+        assert!(parse_tail(&read_tail(file.path(), 0).unwrap().0, NOW).is_some());
     }
 
     #[test]
@@ -539,5 +580,45 @@ mod tests {
         assert_eq!(quota.windows[0].kind, QuotaWindowKind::Other);
         assert_eq!(quota.windows[0].label, "2 days");
         assert_eq!(quota.windows[0].used_percent, 100.0);
+    }
+
+    #[test]
+    fn reads_only_what_was_added_to_files_without_a_quota() {
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("rollout-fixture.jsonl");
+        let empty = b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":null}}\n";
+        fs::write(&path, empty).unwrap();
+        let append = |bytes: &[u8]| {
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            file.write_all(bytes).unwrap();
+        };
+        let mut checked = HashMap::new();
+        assert_eq!(find_latest(home.path(), NOW, &mut checked).unwrap(), None);
+        assert_eq!(checked[&path], empty.len() as u64);
+
+        // The unfinished line is read again once it is complete.
+        let (head, rest) = WEEKLY.split_at(20);
+        append(head);
+        assert_eq!(find_latest(home.path(), NOW, &mut checked).unwrap(), None);
+        assert_eq!(checked[&path], empty.len() as u64);
+        let (tail, end) = read_tail(&path, empty.len() as u64).unwrap();
+        assert_eq!((tail.as_slice(), end), (head, empty.len() as u64));
+        append(rest);
+        let quota = find_latest(home.path(), NOW, &mut checked).unwrap();
+        assert_eq!(quota.unwrap().windows[0].used_percent, 15.0);
+        assert!(checked.is_empty());
+
+        // A replaced, shorter file is read from its start.
+        checked.insert(path.clone(), 1 << 30);
+        fs::write(&path, WEEKLY).unwrap();
+        assert!(find_latest(home.path(), NOW, &mut checked)
+            .unwrap()
+            .is_some());
+
+        fs::remove_file(&path).unwrap();
+        checked.insert(path, 1);
+        assert_eq!(find_latest(home.path(), NOW, &mut checked).unwrap(), None);
+        assert!(checked.is_empty());
     }
 }
