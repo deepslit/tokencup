@@ -12,7 +12,13 @@ pub trait SecretStore: Send + Sync {
 
 pub struct OsKeychain;
 
-#[cfg(any(windows, target_os = "macos"))]
+/// Linux keeps keys in the Secret Service (GNOME Keyring, KWallet). Without one running,
+/// or while it stays locked, keys can't be saved: Tokencup never falls back to a file.
+/// The UI recognizes this message by its "Secret Service" wording.
+pub const NO_SECRET_SERVICE: &str =
+    "No unlocked Secret Service credential store (such as GNOME Keyring or KWallet) is available";
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod native {
     use super::*;
     use keyring::{Entry, Error};
@@ -35,6 +41,16 @@ mod native {
         }
     }
 
+    /// The message for a failed operation. Only the error kind is used, never its details.
+    fn message(error: &Error, operation: &'static str) -> &'static str {
+        match error {
+            Error::NoStorageAccess(_) | Error::PlatformFailure(_) if cfg!(target_os = "linux") => {
+                NO_SECRET_SERVICE
+            }
+            _ => operation,
+        }
+    }
+
     fn delete_both(mut delete: impl FnMut(&str) -> keyring::Result<()>) -> SecretResult<()> {
         let mut remove = |service| match delete(service) {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
@@ -42,19 +58,19 @@ mod native {
         };
         remove(CURRENT)
             .and(remove(LEGACY))
-            .map_err(|_| "Could not delete from the OS credential store")
+            .map_err(|error| message(&error, "Could not delete from the OS credential store"))
     }
 
     impl SecretStore for OsKeychain {
         fn get(&self, id: &str) -> SecretResult<Option<Secret>> {
             Entry::new(CURRENT, id)
                 .and_then(|entry| read(&entry, || Entry::new(LEGACY, id)))
-                .map_err(|_| "Could not read from the OS credential store")
+                .map_err(|error| message(&error, "Could not read from the OS credential store"))
         }
         fn set(&self, id: &str, key: &str) -> SecretResult<()> {
             Entry::new(CURRENT, id)
                 .and_then(|entry| entry.set_password(key))
-                .map_err(|_| "Could not write to the OS credential store")
+                .map_err(|error| message(&error, "Could not write to the OS credential store"))
         }
         fn delete(&self, id: &str) -> SecretResult<()> {
             delete_both(|service| Entry::new(service, id)?.delete_credential())
@@ -102,9 +118,26 @@ mod native {
         assert!(delete_both(remove).is_err());
         assert!(matches!(legacy.get_password(), Err(Error::NoEntry)));
     }
+
+    #[test]
+    fn missing_secret_service_is_named_only_on_linux() {
+        let locked = Error::NoStorageAccess("locked".into());
+        let offline = Error::PlatformFailure("no D-Bus".into());
+        let fallback = "Could not write to the OS credential store";
+        for error in [&locked, &offline] {
+            let expected = if cfg!(target_os = "linux") {
+                NO_SECRET_SERVICE
+            } else {
+                fallback
+            };
+            assert_eq!(message(error, fallback), expected);
+        }
+        assert_eq!(message(&Error::BadEncoding(Vec::new()), fallback), fallback);
+        assert!(NO_SECRET_SERVICE.contains("Secret Service"));
+    }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 impl SecretStore for OsKeychain {
     fn get(&self, _: &str) -> SecretResult<Option<Secret>> {
         Err("OS credential storage is unavailable on this platform")

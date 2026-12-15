@@ -35,5 +35,9 @@ keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
 
+# Secret Service over D-Bus (GNOME Keyring, KWallet), the same backend netsync uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"], optional = true }
+
 [dev-dependencies]
 tempfile = "3"
