@@ -15,9 +15,7 @@ use std::fs;
 use std::path::{absolute, Path, PathBuf};
 
 use serde::Deserialize;
-use tokencup_model::{
-    Harness, ModelError, ModelResult, ServiceTier, SyncStats, UsageSink, UsageSource,
-};
+use tokencup_model::{Harness, ModelError, ModelResult, SyncStats, UsageSink, UsageSource};
 use walkdir::{DirEntry, WalkDir};
 
 use crate::common::{cursor_key, fnv1a64, home_dir, line_cursor, read_new_lines};
@@ -237,7 +235,9 @@ impl SessionSource {
     ) -> ModelResult<()> {
         let mut previous = sink.get_cursor(&cursor_key(self.harness, path))?;
         let usage_only = crate::common::usage_only();
+        // Oh My Pi's usage replay 2 parses every session (repeated responses).
         if usage_only
+            && self.harness != Harness::Omp
             && !crate::common::tier_scan::needs_parse(self.harness, path, &mut previous, sink)?
         {
             return Ok(());
@@ -282,11 +282,8 @@ impl SessionSource {
             reset: read.reset && previous.is_some(),
             ..Default::default()
         };
-        let mut events = state.parse(self.harness, path, subagent, paths, &read, &mut capture);
-        if usage_only {
-            // Usage replay 1 only adds missing tiers. Other rows are current.
-            events.retain(|event| ServiceTier::split(&event.model).1.is_some());
-        }
+        // A usage replay rewrites every request of the sessions it parses.
+        let events = state.parse(self.harness, path, subagent, paths, &read, &mut capture);
         if !subagent && !usage_only {
             state
                 .turns

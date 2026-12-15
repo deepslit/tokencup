@@ -149,8 +149,9 @@ fn reads_served_tiers_first_and_settings_only_as_requests() {
     assert_eq!(models(&sink), TIER_MODELS);
 }
 
+/// Usage replay 2 (repeated responses) parses every session, with or without a tier.
 #[test]
-fn usage_replay_reads_only_sessions_that_name_a_tier() {
+fn usage_replay_reads_every_session() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("tiers.jsonl"), TIERS).unwrap();
     fs::write(root.path().join("plain.jsonl"), OMP).unwrap();
@@ -159,12 +160,14 @@ fn usage_replay_reads_only_sessions_that_name_a_tier() {
     let stats =
         crate::common::with_replay_scope(crate::ReplayScope::Usage, || source.sync(&mut sink));
     assert!(stats.errors.is_empty(), "{:?}", stats.errors);
-    assert_eq!((stats.files_scanned, stats.files_changed), (2, 1));
+    assert_eq!((stats.files_scanned, stats.files_changed), (2, 2));
     let marked: Vec<_> = TIER_MODELS
         .into_iter()
         .filter(|(_, model)| model.ends_with(']'))
         .collect();
-    assert_eq!(models(&sink), marked);
+    let read = models(&sink);
+    assert!(marked.iter().all(|model| read.contains(model)));
+    assert!(read.len() > marked.len());
 }
 
 /// Oh My Pi 19.6 can append one response twice under new entry ids. A later response

@@ -265,3 +265,27 @@ fn turn_end_model_steps_replace_the_alias_across_reads() {
     b.sort();
     assert_eq!(a, b);
 }
+
+/// Kimi's usage replay 1 parses only wires with model steps.
+#[test]
+fn usage_replay_reads_only_wires_with_model_steps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write_file(
+        home,
+        "sessions/ws/steps/agents/main/wire.jsonl",
+        include_str!("../../../../fixtures/kimi/model-steps.jsonl"),
+    );
+    write_file(home, "sessions/ws/plain/wire.jsonl", WIRE);
+    let source = KimiSource::new(home);
+    let mut sink = MemorySink::default();
+    let stats =
+        crate::common::with_replay_scope(crate::ReplayScope::Usage, || source.sync(&mut sink));
+    assert!(stats.errors.is_empty(), "{stats:?}");
+    assert_eq!((stats.files_scanned, stats.files_changed), (2, 1));
+    assert_eq!(sink.events.len(), 2);
+    for event in sink.events.values() {
+        assert_eq!(event.session_id, "steps");
+        assert_eq!(event.model, "demo-provider-model");
+    }
+}
