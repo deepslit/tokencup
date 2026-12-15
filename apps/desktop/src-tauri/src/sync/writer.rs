@@ -161,8 +161,7 @@ impl SyncStorage for SyncWriter<'_> {
             }
         }
         // Foreground operations wait on this writer, so the database work
-        // inside the lock needs normal CPU and I/O priority on Windows.
-        #[cfg(windows)]
+        // inside the lock needs normal CPU and I/O priority (Windows, macOS).
         let _priority = priority::SharedWrite::enter();
         let waiting = self.startup_scan.then(Instant::now);
         let lock = self.state.lock_writer();
@@ -227,5 +226,127 @@ pub(super) mod priority {
                 lower_worker_priority();
             }
         }
+    }
+}
+
+/// macOS: the thread background state (`PRIO_DARWIN_BG`) lowers CPU and I/O priority
+/// like Windows background mode, and the thread can leave it again for shared writes.
+#[cfg(target_os = "macos")]
+pub(super) mod priority {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOWERED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn set_background(on: bool) -> bool {
+        let value = if on { libc::PRIO_DARWIN_BG } else { 0 };
+        // SAFETY: who = 0 selects only the calling thread.
+        let done = unsafe { libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, value) } == 0;
+        if done {
+            LOWERED.with(|lowered| lowered.set(on));
+        }
+        done
+    }
+
+    pub(in crate::sync) fn lower_worker_priority() {
+        set_background(true);
+    }
+
+    pub(in crate::sync) struct SharedWrite(bool);
+
+    impl SharedWrite {
+        /// Back to the thread's normal priority, never above it, and only if it was lowered.
+        pub(in crate::sync) fn enter() -> Self {
+            Self(LOWERED.with(Cell::get) && set_background(false))
+        }
+    }
+
+    impl Drop for SharedWrite {
+        fn drop(&mut self) {
+            if self.0 {
+                lower_worker_priority();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::sync) fn lowered() -> bool {
+        LOWERED.with(Cell::get)
+    }
+}
+
+/// Linux: a higher nice value for the calling thread (nice values are per thread, and the
+/// I/O priority follows them). An unprivileged thread can't lower its nice value again, so
+/// shared writes keep it: never raise priority.
+#[cfg(target_os = "linux")]
+pub(super) mod priority {
+    pub(crate) const WORKER_NICE: i32 = 10;
+
+    pub(in crate::sync) fn lower_worker_priority() {
+        crate::devices::nice_at_least(WORKER_NICE);
+    }
+
+    pub(in crate::sync) struct SharedWrite;
+
+    impl SharedWrite {
+        pub(in crate::sync) fn enter() -> Self {
+            Self
+        }
+    }
+}
+
+/// Elsewhere setpriority would change the whole process: keep normal priority.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(super) mod priority {
+    pub(in crate::sync) fn lower_worker_priority() {}
+
+    pub(in crate::sync) struct SharedWrite;
+
+    impl SharedWrite {
+        pub(in crate::sync) fn enter() -> Self {
+            Self
+        }
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod priority_tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_workers_return_to_normal_only_while_they_write() {
+        std::thread::spawn(|| {
+            assert!(!super::priority::lowered());
+            // A worker that was never lowered stays as it is.
+            drop(super::priority::SharedWrite::enter());
+            assert!(!super::priority::lowered());
+            super::priority::lower_worker_priority();
+            assert!(super::priority::lowered());
+            let write = super::priority::SharedWrite::enter();
+            assert!(!super::priority::lowered());
+            drop(write);
+            assert!(super::priority::lowered());
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_workers_get_a_fixed_nice_value_once() {
+        let before = crate::devices::current_nice();
+        let worker = std::thread::spawn(|| {
+            super::priority::lower_worker_priority();
+            let once = crate::devices::current_nice();
+            super::priority::lower_worker_priority();
+            let _write = super::priority::SharedWrite::enter();
+            (once, crate::devices::current_nice())
+        })
+        .join()
+        .unwrap();
+        let expected = before.map(|nice| nice.max(super::priority::WORKER_NICE));
+        assert_eq!(worker, (expected, expected));
+        // Only the worker thread changed.
+        assert_eq!(crate::devices::current_nice(), before);
     }
 }

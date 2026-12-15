@@ -166,7 +166,6 @@ impl Startup {
         if thread::Builder::new()
             .name("usage-startup-maintenance".into())
             .spawn(move || {
-                #[cfg(windows)]
                 crate::sync::writer::priority::lower_worker_priority();
                 let state = app.state::<AppState>();
                 summary.log(&state, elapsed, migrations);

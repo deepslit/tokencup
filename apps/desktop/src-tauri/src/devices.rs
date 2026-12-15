@@ -548,6 +548,28 @@ impl Drop for StoreThread {
     }
 }
 
+/// The nice value of the calling thread (Linux nice values are per thread).
+#[cfg(target_os = "linux")]
+pub(crate) fn current_nice() -> Option<i32> {
+    // SAFETY: errno is thread-local; getpriority only reads the calling thread's value.
+    unsafe {
+        *libc::__errno_location() = 0;
+        let nice = libc::getpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t);
+        (nice != -1 || *libc::__errno_location() == 0).then_some(nice)
+    }
+}
+
+/// Raises the calling thread's nice value to at least `nice`. Never lowers it, so it never
+/// raises priority, and repeated calls (also in threads that inherited it) don't add up.
+#[cfg(target_os = "linux")]
+pub(crate) fn nice_at_least(nice: i32) {
+    if current_nice().is_some_and(|current| current < nice) {
+        // SAFETY: the thread id selects only the calling thread.
+        let _ =
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, nice) };
+    }
+}
+
 pub(crate) fn lower_priority() {
     #[cfg(windows)]
     {
@@ -558,10 +580,7 @@ pub(crate) fn lower_priority() {
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     }
     #[cfg(target_os = "linux")]
-    {
-        // Linux applies nice to the calling thread.
-        let _ = unsafe { libc::nice(5) };
-    }
+    nice_at_least(5);
     #[cfg(target_os = "macos")]
     {
         // Set the QoS of the calling thread.

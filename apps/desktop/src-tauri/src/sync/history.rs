@@ -46,7 +46,6 @@ pub(super) fn start_with<R: Runtime>(
     thread::Builder::new()
         .name("history-sources".into())
         .spawn(move || {
-            #[cfg(windows)]
             super::writer::priority::lower_worker_priority();
             let state = app.state::<AppState>();
             let mut first = true;

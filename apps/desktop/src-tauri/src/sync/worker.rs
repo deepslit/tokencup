@@ -395,8 +395,7 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name(format!("usage-{}", harness.as_str()))
             .spawn(move || {
-                #[cfg(windows)]
-                // Windows background mode also throttles directory and WAL I/O.
+                // Background priority also throttles directory and WAL I/O.
                 // Only the initial Claude catch-up uses normal priority.
                 if !(startup && prepare_replay && harness == Harness::Claude) {
                     super::writer::priority::lower_worker_priority();
@@ -465,7 +464,6 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name(format!("replay-{}", harness.as_str()))
             .spawn(move || {
-                #[cfg(windows)]
                 super::writer::priority::lower_worker_priority();
                 let state = app.state::<AppState>();
                 let finished =
