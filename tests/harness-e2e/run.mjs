@@ -105,9 +105,26 @@ function run(file, args, env, label) {
     };
     child.on("error", (err) => {
       stderr += String(err);
-      done(127);
+      finish(127);
     });
-    child.on("close", done);
+    // A CLI can leave a background helper holding its output open. Once the main
+    // process exits, stop its process group and finish shortly after.
+    let finished = false;
+    const finish = (code) => {
+      if (finished) return;
+      finished = true;
+      done(code);
+    };
+    child.on("exit", (code, signal) => {
+      const status = code ?? (signal ? 128 : 1);
+      setTimeout(() => {
+        try {
+          process.kill(-child.pid, "SIGTERM");
+        } catch {}
+      }, 500);
+      setTimeout(() => finish(status), 3000);
+      child.on("close", () => finish(status));
+    });
   });
 }
 
@@ -117,7 +134,7 @@ const readLedger = () =>
     .split("\n")
     .filter(Boolean)
     .map((l) => JSON.parse(l))
-    .filter((e) => e.kind === "response");
+    .filter((e) => e.kind === "response" || e.kind === "aborted");
 
 const failures = [];
 const fail = (msg) => {
@@ -151,6 +168,11 @@ function check(stage, dump, ledger, prompts) {
   const byOutput = new Map(ledger.map((r) => [r.expect.output, r]));
   const used = new Map();
   for (const e of events) {
+    const zero = KINDS.every((k) => e.tokens[k] === 0);
+    if (zero && e.isError) {
+      note(`${prefix} event ${e.id} is an error with no usage (an aborted request)`);
+      continue;
+    }
     const r = byOutput.get(e.tokens.output);
     if (!r) {
       fail(`${prefix} event ${e.id} has output=${e.tokens.output}, which the server never sent`);
@@ -167,13 +189,19 @@ function check(stage, dump, ledger, prompts) {
     if (e.tokens.reasoning !== r.expect.reasoning) {
       warn(`${prefix} response #${r.n} reasoning: expected ${r.expect.reasoning}, read ${e.tokens.reasoning}`);
     }
-    if (e.model !== r.model) fail(`${prefix} response #${r.n} model: expected ${r.model}, read ${e.model}`);
+    // A billing tier marker may follow the model id (docs/API-CONTRACT.md). The server
+    // only ever reports the standard tier.
+    const [, base, tier] = e.model.match(/^(.*?)(?: \[([A-Za-z?]+)\])?$/);
+    if (base !== r.model) fail(`${prefix} response #${r.n} model: expected ${r.model}, read ${e.model}`);
+    if (tier && tier !== "Standard") fail(`${prefix} response #${r.n} tier: expected Standard or none, read ${tier}`);
+    if (r.kind === "aborted") note(`${prefix} response #${r.n} was read although the client hung up`);
     if (e.cwd !== project) fail(`${prefix} event ${e.id} cwd: expected ${project}, read ${e.cwd}`);
     if (e.isError) fail(`${prefix} event ${e.id} marked as an error`);
   }
   for (const r of ledger) {
     if (used.has(r.n)) continue;
-    if (r.main) fail(`${prefix} response #${r.n} (${r.api} ${r.path}, with tools) was not read`);
+    if (r.kind === "aborted") note(`${prefix} aborted response #${r.n} (${r.api}) not in the session log`);
+    else if (r.main) fail(`${prefix} response #${r.n} (${r.api} ${r.path}, with tools) was not read`);
     else note(`${prefix} helper response #${r.n} (${r.api} ${r.path}, no tools) not in the session log`);
   }
   if (events.length < prompts) fail(`${prefix} read ${events.length} requests for ${prompts} prompts`);
@@ -242,6 +270,9 @@ try {
   version = (v.stdout.trim() || v.stderr.trim()).split("\n")[0].slice(0, 80) || "?";
   await run(h.bin, ["--help"], env, "help");
 
+  for (const [i, [file, args]] of (h.probes ?? []).entries()) {
+    await run(file, typeof args === "function" ? args(ctx) : args, env, `probe${i + 1}`);
+  }
   for (const [i, [file, args]] of (h.before ?? []).entries()) {
     const r = await run(file, typeof args === "function" ? args(ctx) : args, env, `before${i + 1}`);
     if (r.code !== 0) fail(`setup step ${i + 1} exited ${r.code}`);
@@ -254,12 +285,22 @@ try {
     const stage = `prompt${i + 1}`;
     const r = await run(file, args, env, stage);
     if (r.code !== 0) fail(`${stage} exited ${r.code}`);
-    const d = await run(dumpBin, [id, "--state", statePath], dumpEnv, `dump${i + 1}`);
+    // Databases are read once they have been quiet for a moment, as in the app.
+    let d;
+    let dump;
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      d = await run(dumpBin, [h.harness ?? id, "--state", statePath], dumpEnv, `dump${i + 1}`);
+      if (d.code !== 0) break;
+      dump = JSON.parse(d.stdout);
+      const errors = [dump.incremental, dump.fresh].flatMap((r) => r.syncs.flatMap((s) => s.errors));
+      if (!errors.length || !errors.every((e) => /deferred/.test(e))) break;
+      note(`[dump${i + 1}] read deferred, retrying (attempt ${attempt})`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
     if (d.code !== 0) {
       fail(`collector exited ${d.code} after ${stage}: ${d.stderr.trim().slice(0, 300)}`);
       break;
     }
-    const dump = JSON.parse(d.stdout);
     const ledger = readLedger();
     last = { ...check(stage, dump, ledger, i + 1), ledger };
   }

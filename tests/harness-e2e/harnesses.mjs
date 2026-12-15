@@ -139,6 +139,43 @@ export const harnesses = {
     ],
   },
 
+  // OpenCode 2 (a separate release line, package @opencode/cli). Same collector.
+  opencode2: {
+    name: "OpenCode 2",
+    harness: "opencode",
+    install: "npm install -g @opencode/cli@latest",
+    bin: "opencode",
+    setup(ctx) {
+      ctx.write(
+        ".config/opencode/opencode.json",
+        JSON.stringify(
+          {
+            providers: {
+              fake: {
+                package: "aisdk:@ai-sdk/openai-compatible",
+                name: "Fake",
+                settings: { baseURL: `${ctx.url}/v1`, apiKey: ctx.key },
+                models: { [ctx.model]: { name: "E2E Fake", limit: { context: 200000, output: 8192 } } },
+              },
+            },
+            model: `fake/${ctx.model}`,
+            agents: { title: { model: `fake/${ctx.model}` } },
+            update: "disable",
+            share: "disabled",
+          },
+          null,
+          2,
+        ),
+      );
+      return { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1" };
+    },
+    probes: [["opencode", ["run", "--help"]]],
+    prompts: [
+      ["opencode", ["run", "-m", `fake/${MODEL}`, P1]],
+      ["opencode", ["run", "-c", "-m", `fake/${MODEL}`, P2]],
+    ],
+  },
+
   kimi: {
     name: "Kimi Code",
     install: "npm install -g @moonshot-ai/kimi-code@latest",
@@ -323,6 +360,8 @@ export const harnesses = {
     install: "npm install -g @minimax-ai/code@latest --include=optional",
     bin: "mcode",
     setup(ctx) {
+      // Keep data contribution off; the provider command adds to this file.
+      ctx.write(".minimax/config.yaml", "dataContribution:\n  enabled: false\n");
       return {
         MINIMAX_DATA_DIR: `${ctx.home}/.minimax`,
         MCODE_OFFLINE: "1",
@@ -352,8 +391,9 @@ export const harnesses = {
       ],
     ],
     prompts: [
-      ["mcode", ["exec", "--model", `fake/${MODEL}`, P1]],
-      ["mcode", ["exec", "--model", `fake/${MODEL}`, "--continue", P2]],
+      // "provider add --use" made the fake model the default.
+      ["mcode", ["exec", P1]],
+      ["mcode", ["exec", "--continue", P2]],
     ],
   },
 
@@ -383,6 +423,12 @@ export const harnesses = {
         DSH_TELEMETRY_DISABLED: "1",
       };
     },
+    probes: [
+      ["dsh", ["--profile", "headless", "--dump-default-config"]],
+      ["dsh", ["--dump-config-schema"]],
+      ["dsh", ["headless", "--help"]],
+      ["bash", ["-c", "d=$(npm root -g)/@deepseek-ai/dsh; ls $d; find $d -name README.md -path '*llm*' | head -5 | xargs -r cat | head -200"]],
+    ],
     prompts: [
       ["dsh", ["--profile", "headless", P1]],
       ["dsh", ["--profile", "headless", P2]],

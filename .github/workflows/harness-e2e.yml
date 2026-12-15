@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        harness: [claude, codex, gemini, opencode, kimi, copilot, grokbuild, codebuddy, pi, omp, mcode, dsh]
+        harness: [claude, codex, gemini, opencode, opencode2, kimi, copilot, grokbuild, codebuddy, pi, omp, mcode, dsh]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

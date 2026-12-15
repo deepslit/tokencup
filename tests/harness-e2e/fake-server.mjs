@@ -119,10 +119,23 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
   const record = (entry) => {
     if (ledger) fs.appendFileSync(ledger, JSON.stringify(entry) + "\n");
   };
+  // The response is in the ledger once it was fully written. A client that hung up
+  // first (an aborted helper call) gets an "aborted" entry instead, since it never
+  // saw the usage.
+  let current = null;
   const respond = (api, path, model, body, main) => {
     n += 1;
     const expect = usageFor(n, api);
-    record({ kind: "response", n, api, path, model, main, stream: !!body?.stream, expect });
+    const entry = { kind: "response", n, api, path, model, main, stream: !!body?.stream, expect };
+    const res = current;
+    if (!res) {
+      record(entry);
+    } else {
+      res.on("finish", () => record(entry));
+      res.on("close", () => {
+        if (!res.writableFinished) record({ ...entry, kind: "aborted" });
+      });
+    }
     return { n, expect };
   };
 
@@ -374,6 +387,7 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
           body = {};
         }
       }
+      current = res;
       const tools = Array.isArray(body.tools) ? body.tools.length : 0;
       record({ kind: "request", method: req.method, path, model: body.model, stream: !!body.stream, tools });
       log(`${req.method} ${path}${body.model ? ` model=${body.model}` : ""} tools=${tools}`);
