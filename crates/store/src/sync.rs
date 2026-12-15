@@ -1100,7 +1100,8 @@ mod tests {
             Default::default(),
             |_, _, samples| speeds.extend(samples.iter().filter_map(|sample| sample.speed)),
         )?;
-        assert_eq!(speeds.len(), 2);
+        // The 100-token call has no first-token time and is too short to time.
+        assert_eq!(speeds.len(), 1);
         assert!(speeds.iter().any(|&speed| (speed - 47.0).abs() < 0.01));
         let replay = store.sync_usage_source(&source, 2)?;
         assert_eq!(replay.files_changed, 0);
@@ -1158,10 +1159,81 @@ mod tests {
         };
         assert_eq!(read_samples(&store)?, (0, 0));
         assert!(!store.rebuild_speed_histograms_day()?);
-        assert_eq!(read_samples(&store)?, (1, 1));
+        // The 1146-token call fails the guard; the 100-token call has no
+        // first-token time, so it is untimed rather than rejected.
+        assert_eq!(read_samples(&store)?, (0, 1));
         assert!(store.rebuild_speed_histograms_day()?);
         assert!(store.speed_histograms_ready()?);
         assert!(store.rebuild_speed_histograms_day()?);
+        Ok(())
+    }
+
+    #[test]
+    fn first_token_rule_repair_replaces_untimed_speeds_and_keeps_timed_ones() -> StoreResult<()> {
+        let dir = tempfile::tempdir()?;
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions)?;
+        std::fs::write(
+            sessions.join("rollout-delayed.jsonl"),
+            include_bytes!("../../../fixtures/codex/delayed-token-count.jsonl"),
+        )?;
+        let mut store = Store::open_in_memory()?;
+        let source = CodexSource::new(dir.path());
+        assert_eq!(store.sync_usage_source(&source, 2)?.events_inserted, 2);
+        crate::heavy_reads::refresh(&store.conn)?;
+        let hour: i64 =
+            store
+                .conn
+                .query_row("SELECT MIN(hour_ms) FROM read_timings", [], |row| {
+                    row.get(0)
+                })?;
+        let read_speeds = |store: &Store| -> StoreResult<Vec<(Option<i64>, f64)>> {
+            let mut speeds = Vec::new();
+            store.timing_histograms(
+                tokencup_model::TimeRange {
+                    from_ms: hour,
+                    to_ms: hour + 3_600_000,
+                },
+                Default::default(),
+                |_, _, samples| {
+                    for sample in samples {
+                        assert!(!sample.rejected_speed);
+                        if let Some(speed) = sample.speed {
+                            speeds.push((sample.ttft_ms, (speed * 10.0).round() / 10.0));
+                        }
+                    }
+                },
+            )?;
+            speeds.sort_by(|a, b| a.1.total_cmp(&b.1));
+            Ok(speeds)
+        };
+        // Fresh chunks follow the rule: only the 1146-token call is timed.
+        assert_eq!(read_speeds(&store)?, [(None, 47.0)]);
+
+        // Chunks packed by the v2 guard: an untimed short reply with its
+        // wait counted as generation, and a request with a first-token time.
+        let record = |flags: u8, ttft: i64, speed: f64| {
+            let mut bytes = vec![flags];
+            bytes.extend(ttft.to_le_bytes());
+            bytes.extend(speed.to_bits().to_le_bytes());
+            bytes.extend(1_u64.to_le_bytes());
+            bytes
+        };
+        let mut v2 = record(16 | 4 | 1, 0, 25.0);
+        v2.extend(record(16 | 4 | 2 | 1, 500, 120.0));
+        store
+            .conn
+            .execute("UPDATE read_timing_chunks_routes SET samples = ?", [v2])?;
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = 'read.speed_histogram_v3'", [])?;
+        assert!(!store.speed_histograms_ready()?);
+        // During the repair the untimed speed is ignored; the timed one stays.
+        assert_eq!(read_speeds(&store)?, [(Some(500), 120.0)]);
+        assert!(!store.rebuild_speed_histograms_day()?);
+        assert_eq!(read_speeds(&store)?, [(None, 47.0)]);
+        assert!(store.rebuild_speed_histograms_day()?);
+        assert!(store.speed_histograms_ready()?);
         Ok(())
     }
 }

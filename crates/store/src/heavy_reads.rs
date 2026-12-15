@@ -11,7 +11,20 @@ const HOUR: i64 = 3_600_000;
 const SAMPLE_BYTES: usize = 25;
 const REJECTED_SPEED: u8 = 8;
 const GUARDED_SPEED: u8 = 16;
-const SPEED_HISTOGRAM_PROGRESS: &str = "read.speed_histogram_v2";
+/// Packed with the first-token rule ([`UNTIMED_MIN_OUTPUT`]). Older records
+/// without a TTFT carry speeds that counted the wait as generation; they are
+/// ignored until the repair below rebuilds their day.
+const FIRST_TOKEN_RULE: u8 = 32;
+const SPEED_HISTOGRAM_PROGRESS: &str = "read.speed_histogram_v3";
+
+/// Without a time to first token, the timing window also holds the wait
+/// before output starts (queueing, prompt processing, thinking that is not
+/// streamed). For a short reply that wait dominates: Codex replies under 200
+/// tokens measured a median of 24 tok/s against 46 for replies of 1000 or
+/// more. Only long outputs keep the wait a small share of the window, so a
+/// request without TTFT counts toward speed only from this many output tokens.
+/// Shorter ones have no reliable timing; they are not timing errors.
+pub const UNTIMED_MIN_OUTPUT: u64 = 1_000;
 
 pub(crate) fn refresh(conn: &Connection) -> StoreResult<()> {
     refresh_with(
@@ -77,6 +90,9 @@ pub struct TimingSample {
 }
 
 impl TimingSample {
+    /// A TTFT counts as known whether a harness logged it or estimated it
+    /// from log order (Claude Code, Antigravity): either way the wait is
+    /// subtracted, so those requests keep the plain guard.
     pub fn new(
         output: u64,
         ttft_ms: Option<i64>,
@@ -89,8 +105,12 @@ impl TimingSample {
             .map(|ms| output as f64 * 1_000.0 / ms as f64);
         let rejected_speed = generation.is_some_and(|ms| output >= 200 && ms < 1_000)
             || speed.is_some_and(|speed| speed > 1_500.0);
-        let speed = speed
-            .filter(|_| !rejected_speed && output >= 50 && generation.is_some_and(|ms| ms >= 200));
+        // The guard runs first and is unchanged, so this rule never moves a
+        // request into or out of the rejection count.
+        let reliable = ttft_ms.is_some() || output >= UNTIMED_MIN_OUTPUT;
+        let speed = speed.filter(|_| {
+            reliable && !rejected_speed && output >= 50 && generation.is_some_and(|ms| ms >= 200)
+        });
         Self {
             ttft_ms,
             speed,
@@ -112,6 +132,7 @@ impl Aggregate<Histogram, Vec<u8>> for PackTimings {
     fn step(&self, ctx: &mut Context<'_>, histogram: &mut Histogram) -> rusqlite::Result<()> {
         let sample = TimingSample::new(ctx.get(2)?, ctx.get(0)?, ctx.get(1)?, ctx.get(3)?);
         let flags = GUARDED_SPEED
+            | FIRST_TOKEN_RULE
             | u8::from(sample.estimated)
             | (u8::from(sample.ttft_ms.is_some()) << 1)
             | (u8::from(sample.speed.is_some()) << 2)
@@ -187,6 +208,8 @@ impl Store {
 
     /// Upgrade one retained date in a short transaction. New event writes and
     /// parser replays already pack guarded samples using the same function.
+    /// v3 repacks every date once for the first-token rule; the progress key
+    /// makes it resumable, and v2 stores need no separate pass first.
     pub fn rebuild_speed_histograms_day(&mut self) -> StoreResult<bool> {
         use rusqlite::TransactionBehavior;
 
@@ -325,11 +348,15 @@ impl Store {
                     let [ttft, speed, count] = words else {
                         unreachable!("a timing record has three fixed-width fields");
                     };
+                    let has_ttft = flags & 2 != 0;
                     samples.push(TimingSample {
-                        ttft_ms: (flags & 2 != 0).then_some(i64::from_le_bytes(*ttft)),
+                        ttft_ms: has_ttft.then_some(i64::from_le_bytes(*ttft)),
                         // Legacy chunks lack the token and duration pair needed
                         // for the guard. Their TTFT remains readable during repair.
-                        speed: (flags & (GUARDED_SPEED | 4) == (GUARDED_SPEED | 4))
+                        // The first-token rule only changed requests without a
+                        // TTFT, so a timed record packed before it stays valid.
+                        speed: (flags & (GUARDED_SPEED | 4) == (GUARDED_SPEED | 4)
+                            && (has_ttft || flags & FIRST_TOKEN_RULE != 0))
                             .then_some(f64::from_le_bytes(*speed)),
                         rejected_speed: flags & REJECTED_SPEED != 0,
                         estimated: flags & 1 != 0,
@@ -401,4 +428,49 @@ fn read_hour(row: &Row<'_>) -> rusqlite::Result<HourUsage> {
         cost_usd: row.get(6)?,
         tokens: read_tokens(row, 7)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn speed(output: u64, ttft_ms: Option<i64>, latency_ms: i64) -> TimingSample {
+        TimingSample::new(output, ttft_ms, Some(latency_ms), true)
+    }
+
+    #[test]
+    fn requests_without_first_token_count_only_when_long() {
+        // A short Codex-like reply: the wait before output dominates the window.
+        let short = speed(150, None, 6_000);
+        assert_eq!(short.speed, None);
+        assert!(!short.rejected_speed);
+        let below = speed(UNTIMED_MIN_OUTPUT - 1, None, 20_000);
+        assert_eq!(below.speed, None);
+        assert!(!below.rejected_speed);
+        let long = speed(UNTIMED_MIN_OUTPUT, None, 20_000);
+        assert_eq!(long.speed, Some(50.0));
+    }
+
+    #[test]
+    fn requests_with_first_token_keep_the_plain_guard() {
+        assert_eq!(speed(150, Some(1_000), 2_500).speed, Some(100.0));
+        // Estimated TTFTs (log order) count as known as well.
+        assert_eq!(
+            TimingSample::new(60, Some(100), Some(400), true).speed,
+            Some(200.0)
+        );
+        assert_eq!(speed(40, Some(100), 2_000).speed, None);
+        assert!(speed(300, Some(100), 900).rejected_speed);
+    }
+
+    #[test]
+    fn first_token_rule_leaves_rejections_unchanged() {
+        // Timing errors stay timing errors, whatever the output length.
+        let error = speed(300, None, 500);
+        assert!(error.rejected_speed);
+        assert_eq!(error.speed, None);
+        let fast = speed(5_000, None, 2_000);
+        assert!(fast.rejected_speed);
+        assert_eq!(fast.speed, None);
+    }
 }

@@ -908,6 +908,59 @@ fn bench_insert_and_scan() -> TestResult {
     Ok(())
 }
 
+#[test]
+#[ignore = "release-mode speed histogram repair benchmark"]
+fn bench_speed_histogram_repair() -> TestResult {
+    // A heavy day from a real profile: ~2,000 timed requests across two
+    // harnesses, most without a first-token time.
+    const DAYS: i64 = 60;
+    const PER_DAY: i64 = 2_000;
+    let dir = tempfile::tempdir()?;
+    let mut store = Store::open(dir.path().join("bench.db"))?;
+    store.set_pricer(Arc::new(TestPricer));
+    for day in 0..DAYS {
+        let batch = (0..PER_DAY)
+            .map(|i| {
+                let mut e = event(
+                    &format!("event-{day}-{i}"),
+                    START + day * DAY + i * (DAY / PER_DAY),
+                );
+                e.harness = if i % 2 == 0 {
+                    Harness::Codex
+                } else {
+                    Harness::Claude
+                };
+                e.session_id = format!("session-{day}-{}", i / 40);
+                e.cwd = Some(format!("g:/work/{:02}", i % 12));
+                e.model = format!("model-{}", i % 4);
+                e.tokens.output = 50 + (i as u64 * 37) % 3_000;
+                e.ttft_ms = (i % 4 == 1).then_some(1_500);
+                e.latency_ms = Some(3_000 + (i % 50) * 400);
+                e
+            })
+            .collect();
+        store.insert_events(batch)?;
+    }
+    assert!(!store.speed_histograms_ready()?);
+    let mut steps = Vec::new();
+    loop {
+        let start = Instant::now();
+        let done = store.rebuild_speed_histograms_day()?;
+        steps.push(start.elapsed());
+        if done {
+            break;
+        }
+    }
+    let total: std::time::Duration = steps.iter().sum();
+    let max = steps.iter().max().copied().unwrap_or_default();
+    println!(
+        "repacked {DAYS} days of {PER_DAY} requests in {} steps: total {total:?}, mean {:?}, max {max:?}",
+        steps.len(),
+        total / steps.len().max(1) as u32,
+    );
+    Ok(())
+}
+
 fn cwd(path: &std::path::Path) -> String {
     tokencup_collector::project::normalize_cwd(&path.to_string_lossy()).unwrap()
 }

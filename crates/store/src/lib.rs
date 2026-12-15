@@ -46,7 +46,7 @@ mod routes;
 pub use events::{
     EventRow, EventTiming, ModelRangeUsage, SubscriptionCursor, SubscriptionUsageRow,
 };
-pub use heavy_reads::{HourUsage, TimingSample};
+pub use heavy_reads::{HourUsage, TimingSample, UNTIMED_MIN_OUTPUT};
 pub use live::{LiveEvent, LiveMetadata, LiveUsageTotals};
 pub use projects::{ProjectGitObservation, ProjectIdentitySink, ProjectRecord};
 pub use rollups::{DailyRollup, DailySession, RollupActivity};
