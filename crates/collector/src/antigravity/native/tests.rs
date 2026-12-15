@@ -15,6 +15,7 @@ fn read_steps(path: &Path, session: &str) -> BTreeMap<u64, NativeStep> {
         session,
         &mut cursor,
         BTreeSet::from([12]),
+        None,
     )
     .unwrap();
     cursor.steps
@@ -218,8 +219,10 @@ fn read_into(path: &Path, session: &str, cursor: &mut Cursor, exported: &[i64]) 
         session,
         cursor,
         exported.iter().copied().collect(),
+        None,
     )
     .unwrap()
+    .unwrap_or_default()
 }
 
 #[test]
@@ -244,7 +247,7 @@ fn only_a_different_uuid_marks_a_step_as_copied_from_another_conversation() {
 }
 
 #[test]
-fn copied_fork_steps_have_no_usage_and_old_cursors_are_marked_once() {
+fn copied_fork_steps_have_no_usage_and_the_light_check_finds_them() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("fork.db");
     let mut steps = vec![(1, SESSION), (2, SESSION)];
@@ -258,17 +261,31 @@ fn copied_fork_steps_have_no_usage_and_old_cursors_are_marked_once() {
     assert!(!cursor.steps[&3].foreign);
     assert_eq!(cursor.steps[&3].tokens.unwrap().input, 17);
 
-    // A cursor saved by an earlier version kept the copied steps as local.
-    for step in [1, 2] {
-        cursor.steps.get_mut(&step).unwrap().foreign = false;
-    }
-    cursor.forks_checked = false;
-    assert!(!cursor.forks_checked());
-    let changed = read_into(&path, FORK, &mut cursor, &[1, 2, 3]);
-    assert_eq!(changed, BTreeSet::from([1, 2]));
-    assert!(cursor.steps[&1].foreign && cursor.steps[&2].foreign);
-    assert!(cursor.forks_checked());
-    assert!(read_into(&path, FORK, &mut cursor, &[1, 2, 3]).is_empty());
+    // The light check reads only metadata and leaves the full cursor alone.
+    let check = |from, to| {
+        let mut forks = ForkCheck::new(from, to);
+        let mut untouched = Cursor::default();
+        let read = planner_steps(
+            &path,
+            &AntigravityInterrupt::default(),
+            &mut AntigravityReads::default(),
+            FORK,
+            &mut untouched,
+            BTreeSet::new(),
+            Some(&mut forks),
+        )
+        .unwrap();
+        assert!(read.is_some() || !forks.done());
+        forks
+    };
+    let all = check(-1, 12);
+    assert_eq!(all.foreign, BTreeSet::from([1, 2]));
+    assert!(all.done());
+    let rest = check(1, 7);
+    assert_eq!(rest.foreign, BTreeSet::from([2]));
+    assert_eq!(rest.through, 7);
+    // Past the last step: nothing to read, done.
+    assert_eq!(check(12, 40).through, 40);
 }
 
 #[test]
