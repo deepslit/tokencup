@@ -11,7 +11,7 @@ A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kim
 
 **8.7 MB installer · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
 
-[![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
+[![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS preview](https://img.shields.io/badge/macOS-preview-e8a33d?logo=apple) ![Linux preview](https://img.shields.io/badge/Linux-preview-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
 English · [简体中文](README.zh-CN.md)
 

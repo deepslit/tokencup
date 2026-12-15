@@ -11,7 +11,7 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 **安装包 8.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
 
-[![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
+[![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS 预览版](https://img.shields.io/badge/macOS-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=apple) ![Linux 预览版](https://img.shields.io/badge/Linux-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
 [English](README.md) · 简体中文
 
