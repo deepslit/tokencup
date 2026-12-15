@@ -38,7 +38,7 @@ fn write_file(base: &Path, file: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
 
 fn end_cooldown(source: &AntigravitySource, path: &Path) {
     let mut state = source.runtime.lock().unwrap();
-    let last = state.attempts.get_mut(path).unwrap();
+    let last = state.live.attempts.get_mut(path).unwrap();
     last.due = Instant::now();
 }
 
@@ -361,16 +361,19 @@ fn watched_changes_skip_the_tree_and_retries_back_off() {
     let (startup, outcome) = sync(vec![]);
     assert_eq!(startup.files_scanned, 3);
     assert!(outcome.retry_at.is_some());
-    let initial = source.runtime.lock().unwrap().attempts[&db].due;
+    let initial = source.runtime.lock().unwrap().live.attempts[&db].due;
     let (watched, _) = sync(vec![a, db.clone()]);
     assert_eq!(watched.files_scanned, 1);
-    assert_eq!(source.runtime.lock().unwrap().attempts[&db].due, initial);
+    assert_eq!(
+        source.runtime.lock().unwrap().live.attempts[&db].due,
+        initial
+    );
     end_cooldown(&source, &db);
     // Force this fixture's indexed retry to become due as well.
     source.runtime.lock().unwrap().index.retry_now("c");
     let (retried, _) = sync(vec![]);
     assert_eq!(retried.files_scanned, 1);
-    let due = source.runtime.lock().unwrap().attempts[&db].due;
+    let due = source.runtime.lock().unwrap().live.attempts[&db].due;
     assert!(due.saturating_duration_since(Instant::now()) > READ_INTERVAL);
 
     fs::remove_file(journal).unwrap();

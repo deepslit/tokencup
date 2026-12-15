@@ -296,9 +296,9 @@ impl AntigravitySource {
         let deadline = discovery::Index::pass_deadline();
         if !replay {
             let now = Instant::now();
-            runtime
-                .database_reads
-                .set_next_reconciliation(index.next_reconciliation(now));
+            let due = index.next_reconciliation(now);
+            runtime.live.database_reads.set_next_reconciliation(due);
+            runtime.replay.database_reads.set_next_reconciliation(due);
             index.observe(roots, paths, runtime, &self.interrupt, stats);
             index.discover(roots, now);
         }
@@ -327,7 +327,14 @@ impl AntigravitySource {
                 Ok(()) => due,
                 Err(error) => {
                     stats.errors.push(error);
-                    Some(due.unwrap_or_else(|| Instant::now() + READ_INTERVAL))
+                    if replay && index.replay_failed(&id) {
+                        if let Some(path) = conversation.logs.first() {
+                            runtime.replay.transcripts.remove(path);
+                        }
+                        None
+                    } else {
+                        Some(due.unwrap_or_else(|| Instant::now() + READ_INTERVAL))
+                    }
                 }
             };
             if let Some(due) = due {
@@ -346,12 +353,32 @@ type Summaries = Arc<BTreeMap<String, Summary>>;
 #[derive(Default)]
 struct Runtime {
     index: discovery::Index,
-    database_reads: database::AntigravityReads,
-    attempts: HashMap<PathBuf, Attempt>,
+    /// Read state of new usage. A parser replay keeps its own, so its cooldowns, slow
+    /// reads and partly read transcripts never hold back a live conversation.
+    live: Lane,
+    replay: Lane,
     next_prune: Option<Instant>,
     summaries: HashMap<PathBuf, (DatabaseStamp, Summaries)>,
-    transcripts: HashMap<PathBuf, (Instant, transcript::Transcript)>,
     replay_transcript: Option<(PathBuf, transcript::Transcript)>,
+}
+
+#[derive(Default)]
+struct Lane {
+    database_reads: database::AntigravityReads,
+    attempts: HashMap<PathBuf, Attempt>,
+    transcripts: HashMap<PathBuf, (Instant, transcript::Transcript)>,
+}
+
+impl Lane {
+    /// Decoded transcripts kept for appends. A replay visits each conversation once, so it
+    /// keeps only the few it is still reading.
+    fn transcript_limit() -> usize {
+        if crate::common::is_parser_replay() {
+            4
+        } else {
+            16
+        }
+    }
 }
 
 struct Attempt {
@@ -360,19 +387,37 @@ struct Attempt {
 }
 
 impl Runtime {
+    fn lane(&self) -> &Lane {
+        if crate::common::is_parser_replay() {
+            &self.replay
+        } else {
+            &self.live
+        }
+    }
+
+    fn lane_mut(&mut self) -> &mut Lane {
+        if crate::common::is_parser_replay() {
+            &mut self.replay
+        } else {
+            &mut self.live
+        }
+    }
+
     fn prune_attempts(&mut self) {
         let now = Instant::now();
         let interval = Duration::from_secs(30 * 60);
         if self.next_prune.is_none_or(|due| now >= due) {
-            self.attempts.retain(|_, attempt| {
-                attempt.due > now || (attempt.failures != 0 && attempt.due + interval > now)
-            });
+            for lane in [&mut self.live, &mut self.replay] {
+                lane.attempts.retain(|_, attempt| {
+                    attempt.due > now || (attempt.failures != 0 && attempt.due + interval > now)
+                });
+            }
             self.next_prune = Some(now + interval);
         }
     }
 
     fn cooling_down(&self, path: &Path) -> bool {
-        self.attempts.get(path).is_some_and(|attempt| {
+        self.lane().attempts.get(path).is_some_and(|attempt| {
             if attempt.due > Instant::now() {
                 crate::common::retry_at(attempt.due);
                 true
@@ -383,12 +428,13 @@ impl Runtime {
     }
 
     fn record_read(&mut self, path: &Path, failed: bool, cooldown: bool, retry: Option<Instant>) {
+        let attempts = &mut self.lane_mut().attempts;
         if !failed && !cooldown {
-            self.attempts.remove(path);
+            attempts.remove(path);
             return;
         }
         let failures = if failed {
-            self.attempts
+            attempts
                 .get(path)
                 .map_or(1, |last| (last.failures + 1).min(7))
         } else {
@@ -396,8 +442,7 @@ impl Runtime {
         };
         let delay = READ_INTERVAL * (1 << failures.saturating_sub(1));
         let due = (Instant::now() + delay).max(retry.unwrap_or_else(Instant::now));
-        self.attempts
-            .insert(path.to_owned(), Attempt { due, failures });
+        attempts.insert(path.to_owned(), Attempt { due, failures });
         if failed {
             crate::common::retry_at(due);
         }
@@ -537,7 +582,11 @@ impl<'a> Root<'a> {
                 return None;
             }
             let (result, retry, _) = crate::common::antigravity_retry(|| {
-                native::summaries(&self.summary, interrupt, &mut runtime.database_reads)
+                native::summaries(
+                    &self.summary,
+                    interrupt,
+                    &mut runtime.lane_mut().database_reads,
+                )
             });
             runtime.record_read(&self.summary, result.is_err(), true, retry);
             match result {
@@ -722,10 +771,15 @@ fn sync_conversation(
             )
         });
     let summary_stamp_changed = state.summary_db != root.summary_stamp;
-    let summary = if summary_stamp_changed || cached_summary_changed {
-        root.summary(session_id, runtime, interrupt, stats)
-    } else {
+    let replaying = crate::common::is_parser_replay();
+    let summary = if !(summary_stamp_changed || cached_summary_changed) {
         None
+    } else if replaying {
+        // Titles don't affect a replay. An unavailable summary never requeues it, so a
+        // summary database that changes all the time can't keep a replay going.
+        crate::common::antigravity_retry(|| root.summary(session_id, runtime, interrupt, stats)).0
+    } else {
+        root.summary(session_id, runtime, interrupt, stats)
     };
     let replay = first
         || source_changed
@@ -745,15 +799,21 @@ fn sync_conversation(
         }
         return Ok(());
     }
-    // A DB still inside its cooldown keeps the last committed cursor. A later
-    // pass sees the dirty stamp even if the writer has since gone quiet.
+    // A DB still inside its cooldown keeps the last committed native cursor. A later
+    // pass sees the dirty stamp even if the writer has since gone quiet. The exported
+    // transcript carries the tokens, so new usage doesn't wait for the native read.
+    let native_waits = replaying || conversation.logs.is_empty();
+    let mut native_deferred = false;
     if needs_native_read
         && conversation
             .db
             .as_ref()
             .is_some_and(|path| runtime.cooling_down(path))
     {
-        return Ok(());
+        if native_waits {
+            return Ok(());
+        }
+        native_deferred = true;
     }
     // Revisions to a transcript can change the selected model of later steps.
     let steps = if let Some(path) = conversation.logs.first() {
@@ -762,27 +822,36 @@ fn sync_conversation(
         }
         // Keep recent decoded steps in memory so an append never rereads a long transcript.
         // Bound the cache independently of how many historic conversations are discovered.
-        if runtime.transcripts.len() >= 16 && !runtime.transcripts.contains_key(path) {
-            if let Some(oldest) = runtime
-                .transcripts
+        let limit = Lane::transcript_limit();
+        let transcripts = &mut runtime.lane_mut().transcripts;
+        if transcripts.len() >= limit && !transcripts.contains_key(path) {
+            if let Some(oldest) = transcripts
                 .iter()
                 .filter(|(path, (_, transcript))| !transcript.needs_more || !path.is_file())
                 .min_by_key(|(_, (last, _))| *last)
                 .map(|(path, _)| path.clone())
             {
-                runtime.transcripts.remove(&oldest);
+                transcripts.remove(&oldest);
             } else {
                 crate::common::defer_read_pass(Duration::from_secs(1));
                 return Ok(());
             }
         }
-        let (last, transcript) = runtime
-            .transcripts
+        let (last, transcript) = transcripts
             .entry(path.clone())
             .or_insert_with(|| (Instant::now(), transcript::Transcript::default()));
         *last = Instant::now();
-        let (result, due, over_budget) =
-            crate::common::antigravity_retry(|| transcript.update(&conversation.logs));
+        // A replay reads a long transcript to its end in one visit, within the file budget,
+        // rather than one batch per pass while other conversations wait for the cache.
+        let deadline = Instant::now() + crate::common::FILE_BUDGET;
+        let (result, due, over_budget) = loop {
+            let read = crate::common::antigravity_retry(|| transcript.update(&conversation.logs));
+            let now = Instant::now();
+            let more_now = matches!(read, (Ok(false), Some(due), false) if due <= now);
+            if !(replaying && more_now && now < deadline && !crate::common::cancelled()) {
+                break read;
+            }
+        };
         let steps = matches!(result, Ok(true)).then(|| transcript.steps());
         runtime.record_read(
             path,
@@ -814,43 +883,67 @@ fn sync_conversation(
     if source_changed {
         state.native = None;
     }
-    if let Some(path) = &conversation.db {
+    if let Some(path) = conversation.db.as_ref().filter(|_| !native_deferred) {
         let exported = steps
             .iter()
             .filter(|(_, step)| step.kind == "PLANNER_RESPONSE")
             .filter_map(|(&index, _)| i64::try_from(index).ok())
             .collect();
         let native = state.native.get_or_insert_with(native::Cursor::default);
-        if needs_native_read || native.has_new_exports(&exported) {
-            if runtime.cooling_down(path) {
+        let read = needs_native_read || native.has_new_exports(&exported);
+        if read && runtime.cooling_down(path) {
+            if native_waits {
                 return Ok(());
             }
+            native_deferred = true;
+        } else if read {
             let (result, retry, _) = crate::common::antigravity_retry(|| {
                 native::planner_steps(
                     path,
                     interrupt,
-                    &mut runtime.database_reads,
+                    &mut runtime.lane_mut().database_reads,
                     session_id,
                     native,
                     exported,
                 )
             });
             runtime.record_read(path, result.is_err(), true, retry);
-            changed = match result {
-                Ok(changed) => changed,
+            match result {
+                Ok(read) => {
+                    changed = read;
+                    if native.more {
+                        crate::common::defer_read_pass(READ_INTERVAL);
+                    }
+                }
                 Err(database::ReadError::Deferred | database::ReadError::Interrupted) => {
-                    return Ok(())
+                    if native_waits || crate::common::cancelled() {
+                        return Ok(());
+                    }
+                    native_deferred = true;
                 }
                 Err(error) => {
                     return Err(format!(
                         "Could not read Antigravity conversation database: {error}"
                     ))
                 }
-            };
-            if native.more {
-                crate::common::defer_read_pass(READ_INTERVAL);
             }
         }
+    }
+    if native_deferred {
+        if !replay {
+            return Ok(());
+        }
+        // Publish the exported steps with the committed native data. The stale native
+        // stamp makes the next pass read the database from the committed cursor.
+        state.native = if source_changed {
+            None
+        } else {
+            cursor
+                .parser_state
+                .as_deref()
+                .and_then(|state| serde_json::from_str::<State>(state).ok())
+                .and_then(|state| state.native)
+        };
     }
     if replay || !changed.is_empty() {
         let native = state.native.as_ref();
@@ -913,9 +1006,18 @@ fn sync_conversation(
     }
     state.turns = true;
     state.logs = logs;
-    state.native_db = native_db;
-    state.native_source.clone_from(&conversation.db);
-    save_conversation(sink, cursor, &state, session_id, capture)
+    if !native_deferred {
+        state.native_db = native_db;
+        state.native_source.clone_from(&conversation.db);
+    }
+    save_conversation(sink, cursor, &state, session_id, capture)?;
+    if replaying {
+        // A replay visits each conversation once. Free its decoded transcript.
+        if let Some(path) = conversation.logs.first() {
+            runtime.replay.transcripts.remove(path);
+        }
+    }
+    Ok(())
 }
 
 fn save_conversation(
