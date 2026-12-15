@@ -26,7 +26,8 @@ loses data, never interrupts work without asking, and can't be forged.
 4. Settings → About & updates: current version, last check, "Check now", a switch for the daily check (on by default),
    and a link to the release page. A manual check also finds a skipped version.
 5. Where Tokencup can't install by itself, "Update now" becomes "Open download page". That is any copy that wasn't
-   installed by our installer: a bare exe, a development build, a Linux package other than AppImage.
+   installed by our installer: a bare exe, a development build, a Linux package other than AppImage, a Mac app that
+   isn't a `.app` bundle or that macOS runs from a read-only copy (App Translocation). See [Platforms](#platforms).
 
 Later closes the dialog and nothing more: no second notification for the same version.
 
@@ -35,7 +36,8 @@ Later closes the dialog and nothing more: no second notification for the same ve
   either.
   1. GitHub: `https://github.com/deepslit/tokencup/releases/latest/download/latest.json`
   2. Gitee, for users who can't reach GitHub: `https://gitee.com/deepslit/tokencup/raw/master/latest.json`. The
-     repository there holds only the manifest, a short README and the installers.
+     repository there holds only the manifest, a short README and the installers. A file Gitee can't hold (over
+     100 MB, or past the 1 GB of all releases) stays on GitHub, and Gitee's manifest names its GitHub address.
 - **Check:** the first source that answers with a valid manifest decides, also when it has nothing new. Each gets 10 s to
   connect and 15 s in total. Every check begins with GitHub. Gitee may lag behind: when it offers less than a newer
   version already found on GitHub, the known offer stays.
@@ -105,23 +107,48 @@ commands belong to the main window only, not the widget.
 |---|---|---|
 | 1 | maintainer | `pnpm release:version 0.2.0`, write both changelogs, commit, merge |
 | 2 | maintainer | push the tag `v0.2.0` |
-| 3 | GitHub Actions (`release.yml`) | check versions and changelogs, run the tests, build and sign the Windows installer, create a **draft** release with the installer, its signature, `latest.json` and `SHA256SUMS` |
-| 4 | maintainer | install the draft's installer, look at it, press **Publish** |
+| 3 | GitHub Actions (`release.yml`) | check versions and changelogs, run the tests, build and sign Windows, macOS and Linux, start each package once, create a **draft** release with every file, the signatures, `latest.json` and `SHA256SUMS` |
+| 4 | maintainer | install the draft's installer, look at it, press **Publish** (a normal release, never a prerelease) |
 | 5 | GitHub Actions (`mirror.yml`) | copy the published release to Gitee |
 
-Users hear about the release only after step 4. `pnpm release:build` does step 3's build on a local machine if Actions
-is not available.
+Users hear about the release only after step 4. `pnpm release:build` does step 3's Windows build on a local machine if
+Actions is not available; macOS and Linux are built only by Actions.
 
 **Mirror.** `pnpm release:mirror [vX.Y.Z]` does step 5 by hand. It checks `SHA256SUMS` and the signature of the published
-files, creates the Gitee release, uploads the installer, downloads it again without a token and compares it. Only then
-does it write `latest.json` and the README, so clients never see a version whose installer is missing. Running it again
-continues where it stopped. It never lowers the version and never changes an installer that is already offered. The
-token comes from the secret `GITEE_TOKEN`; without it the workflow only leaves a notice.
+files of every platform, creates the Gitee release, uploads each installer and update file (updates first), downloads
+each again without a token and compares it. Only then does it write `latest.json` and the README, so clients never see
+a version whose installer is missing. Running it again continues where it stopped. It never lowers the version and
+never changes an installer that is already offered. The token comes from the secret `GITEE_TOKEN`; without it the
+workflow only leaves a notice.
 
 **Keys.** `pnpm release:key` is run once by the maintainer. It asks for a password, writes the private key to a folder
 outside the repository, and puts the public key into `tauri.conf.json`. The private key and its password go into the
 repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep a second copy offline:
 **without this key no installed copy can ever be updated again**, and whoever has it can ship an update to everyone.
 
-Only the Windows x64 installer is released for now. macOS and Linux follow once somebody has tested the app there.
-The update key is not a Windows code-signing certificate, so SmartScreen still warns on the first install.
+The update key is not a Windows code-signing certificate or an Apple Developer ID: SmartScreen still warns on the
+first install, and macOS asks for **Open Anyway** ([INSTALL-macOS.md](../INSTALL-macOS.md)).
+
+## Platforms
+Status: Windows stable, macOS and Linux **preview** since 0.1.3. A preview is built, signed and started by the same
+workflow as Windows, and ships in the same normal release: a prerelease would never reach the update feeds. The release
+notes, the download site and the READMEs mark it as a preview. Nobody has used it day to day yet
+([PLATFORMS.md](../PLATFORMS.md)).
+
+| Platform | Downloads | Installs updates by itself | Update file | `latest.json` keys |
+|---|---|---|---|---|
+| Windows 10 / 11, x64 | `Tokencup_<v>_x64-setup.exe` | yes, the per-user installer runs passively | the installer | `windows-x86_64` |
+| macOS, Apple silicon and Intel (preview) | `Tokencup_<v>_universal.dmg` | yes: the `.app` bundle is replaced in place and reopened. An administrator password when its folder isn't writable. Not a copy run from the disk image or translocated by macOS: moving it to Applications fixes both | `Tokencup_<v>_universal.app.tar.gz` | `darwin-aarch64`, `darwin-x86_64` |
+| Linux, x86_64 (preview) | `Tokencup_<v>_amd64.AppImage`, `Tokencup_<v>_amd64.deb` | the AppImage only: the file is replaced. The deb opens the download page | the AppImage | `linux-x86_64` |
+
+- One universal Mac build: one download for every Mac, and both darwin keys name the same file.
+- Linux is built on Ubuntu 22.04, the oldest supported, for the oldest glibc. The AppImage needs FUSE 2
+  ([INSTALL-linux.md](../INSTALL-linux.md)).
+- Each copy learns its package type from a mark the bundler writes into the program. A copy that can't install looks
+  up the Windows entry, which every manifest has, only for the notes.
+- **Old clients.** Every released 0.1.x uses `tauri-plugin-updater` 2.14.1. An installed Windows copy looks up
+  `windows-x86_64-nsis`, then `windows-x86_64`. The Windows entry keeps its exact shape and file name, and no
+  `windows-*` key is ever added, so these copies update as before. Tested in `scripts/release/core.test.mjs` and
+  `updates/tests.rs`.
+- **Dry run.** `gh workflow run release.yml --ref <branch>` builds, tests and signs everything and keeps it as the
+  workflow artifact `tokencup-release`, without a release.
