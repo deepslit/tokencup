@@ -37,4 +37,10 @@ jobs:
             echo "::notice::GITEE_TOKEN is not set. The release was not copied to Gitee."
             exit 0
           fi
-          node scripts/release/index.mjs mirror "$TAG"
+          # Gitee drops connections from GitHub's runners now and then. Each step of the copy
+          # checks what is already there, so a failed attempt is repeated safely.
+          for attempt in 1 2 3; do
+            if node scripts/release/index.mjs mirror "$TAG"; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then echo "Attempt $attempt failed, retrying in 60 s"; sleep 60; fi
+          done
+          exit 1
