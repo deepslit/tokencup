@@ -226,3 +226,42 @@ fn partial_append_joins_earlier_projection_and_rewrite_reuses_id() {
         Some("Synthetic title")
     );
 }
+
+/// Kimi Code 2.x writes the model alias in `usage.record` and the provider model only in
+/// the later `turn.ended.modelSteps`, possibly in another read.
+#[test]
+fn turn_end_model_steps_replace_the_alias_across_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let log = include_str!("../../../../fixtures/kimi/model-steps.jsonl");
+    let lines: Vec<&str> = log.lines().collect();
+    let wire = write_file(
+        home,
+        "sessions/ws/steps/agents/main/wire.jsonl",
+        &format!("{}\n", lines[..7].join("\n")),
+    );
+    let source = KimiSource::new(home);
+    let mut sink = MemorySink::default();
+    assert_eq!(source.sync(&mut sink).events_inserted, 1);
+    let first = "kimi:steps:main:message:chatcmpl-demo-1";
+    assert_eq!(sink.events[first].model, "__kimi_env_model__");
+
+    fs::write(&wire, log).unwrap();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{stats:?}");
+    assert_eq!(stats.events_inserted, 1);
+    assert_eq!(sink.events.len(), 2);
+    for event in sink.events.values() {
+        assert_eq!(event.model, "demo-provider-model", "{}", event.id);
+    }
+    assert_eq!(sink.events[first].tokens.input, 100);
+    assert_eq!(sink.events[first].tokens.cache_read, 300);
+
+    let mut fresh = MemorySink::default();
+    assert_eq!(KimiSource::new(home).sync(&mut fresh).events_inserted, 2);
+    let mut a: Vec<_> = fresh.events.values().map(|e| (&e.id, &e.model)).collect();
+    let mut b: Vec<_> = sink.events.values().map(|e| (&e.id, &e.model)).collect();
+    a.sort();
+    b.sort();
+    assert_eq!(a, b);
+}
