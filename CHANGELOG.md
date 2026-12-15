@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.1.2 - 2026-12-15
+
+- Rereads after an update now finish even when Tokencup stays in the tray. They keep going slowly in the background with the window closed, using under 1% of one CPU core, and pause while your computer is busy.
+
 ## 0.1.1 - 2026-12-15
 
 - Antigravity usage is recorded again. 0.1.0 could stop reading it while it reread older conversations; usage missed in that time is filled in after the update.
