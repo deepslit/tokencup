@@ -54,6 +54,9 @@
 Other apps' SQLite databases are opened only through `tokencup_sqlite_ro::open` (or the Antigravity reader in
 `collector/common/database`): nothing in their folders is created, written or deleted, and rows still in their WAL are
 read.
+A database the other app has closed (WAL mode, no `-wal`/`-shm`) is read in place with `immutable=1` through the
+read-only VFS after 2 s without writes, and its file stamp is checked again afterwards; a change means the read is
+retried.
 
 | Harness | Path | Env override |
 |---|---|---|
