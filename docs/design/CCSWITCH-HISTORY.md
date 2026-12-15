@@ -45,6 +45,9 @@ provider list. Its usage rows may fill sessions that Tokencup's own collector do
   and Antigravity sessions, 85 % of Claude sessions). A session that Tokencup's collector has, now or later, is never
   imported. The collector always wins: if a log for an imported session appears later, the imported rows for that
   session are dropped and replaced by the collector's.
+  - ZCode: cc-switch keeps a subagent request under the child session, while the collector counts it in the top-level
+    session. The import maps such rows to the top-level session, reading only ZCode's `session` table (read-only), so
+    the collector's rows for that session replace them.
 - **Tokens and price:** tokens come from cc-switch's columns, normalised by `input_token_semantics` to Tokencup's
   meaning (validate on the overlapping sessions: per-session totals within 1 %). The cost is Tokencup's own price for
   the model and tokens. cc-switch's `total_cost_usd` is ignored.

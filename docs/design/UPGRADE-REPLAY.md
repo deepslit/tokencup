@@ -53,3 +53,12 @@ Backend B78.
   split the 1-hour cache write (42.5 MB, 1.3 s CPU, 1.3 / 2.7 min). Oh My Pi usage 2, every session, the 1-hour split
   plus a repeated response counted once, with stored rows the log no longer produces removed (42.5 MB, 0.9 s CPU,
   1 / 2 min).
+- **0.1.4** (usage scope only; capture not replayed). Synthetic cost (`replay_cost_bench.rs`, release build): ZCode
+  usage 1, requests of subagent sessions (`subagent` / `workflow_child`, or a parent on anything but `fork` /
+  `workflow_parent`) belong to the top-level session; event ids are unchanged. The one database is read again, and
+  when the replay ends the tool's session rows that no request (detail or rollup) refers to and that are unrated are
+  removed (the old child sessions). 300 sessions × 40 requests, every fourth with a subagent: 12,000 requests, 750
+  moved, 75 child rows removed (2.3 MB database, 1.1 s CPU, about 1.2 min paced visible / 2.4 min hidden). The ZCode
+  cursor also gains a request fingerprint: an older cursor makes the first live sync after the update read the
+  database once in full (the same full read 0.1.3 did on every database change), which also writes the parent
+  session rows.

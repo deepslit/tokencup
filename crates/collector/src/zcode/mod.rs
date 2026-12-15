@@ -6,12 +6,22 @@
 //!
 //! Event IDs are `zcode:<model_usage.id>`. The request ID is independent of
 //! provider, timing and row order, which can be identical for parallel calls.
+//!
+//! Requests of subagent sessions (`task_type` `subagent` / `workflow_child`, or a
+//! `parent_id` on anything but a `fork` / `workflow_parent`) belong to the top-level
+//! session above them, as ZCode's own session list shows them. They keep
+//! `is_subagent`, and the child session gets no session row.
+//!
+//! The cursor keeps a fingerprint of the requests already read. A change elsewhere in
+//! the database (sessions, messages, parts) costs one aggregate pass over
+//! `model_usage`; only a change to a stored request rereads the table.
 
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
 mod parser;
 
+use std::collections::HashMap;
 use std::path::{absolute, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +52,15 @@ impl ZCodeSource {
     pub fn detect() -> Option<Self> {
         let source = Self::new(dir_from_env_or_home("ZCODE_HOME", ".zcode")?);
         source.database.is_file().then_some(source)
+    }
+
+    /// The top-level session of every subagent session, read from ZCode's own database
+    /// (read-only, session table only). Empty when the database cannot be read.
+    pub(crate) fn subagent_roots(&self) -> HashMap<String, String> {
+        tokencup_sqlite_ro::open(&self.database)
+            .ok()
+            .and_then(|conn| parser::subagent_roots(&conn).ok())
+            .unwrap_or_default()
     }
 
     fn sync_database(&self, sink: &mut dyn UsageSink, stats: &mut SyncStats) -> ModelResult<()> {
@@ -93,7 +112,9 @@ impl ZCodeSource {
         let json = serde_json::to_string(&state)
             .map_err(|_| ModelError::Parse("could not encode ZCode cursor state".into()))?;
         sink.set_cursor(state.snapshot.cursor(key, json))?;
-        stats.files_changed += 1;
+        if !batch.unchanged {
+            stats.files_changed += 1;
+        }
         Ok(())
     }
 }

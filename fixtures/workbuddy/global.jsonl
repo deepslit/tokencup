@@ -1,0 +1,2 @@
+{"type":"message","id":"u1","sessionId":"g1","timestamp":1795657400000,"cwd":"/work/global-demo","role":"user","content":[{"type":"input_text","text":"Generated context <user_query>Summarize synthetic notes</user_query>"}]}
+{"type":"message","id":"a1","sessionId":"g1","timestamp":1795657401000,"cwd":"/work/global-demo","role":"assistant","providerData":{"model":"custom-local:demo-global","rawUsage":{"prompt_tokens":300,"completion_tokens":12,"prompt_cache_hit_tokens":100}}}

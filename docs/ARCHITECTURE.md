@@ -70,7 +70,7 @@ retried.
 | Kimi | `~/.kimi-code/sessions/<workspace>/<session>/[agents/agent-N/]wire.jsonl` | `KIMI_CODE_HOME` |
 | Gemini CLI | `~/.gemini/tmp/<project>/{chats/session-*.json[l],.project_root}` | `GEMINI_CLI_HOME` (config root `$GEMINI_CLI_HOME/.gemini`) |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite, V1 + V2 layouts) | `XDG_DATA_HOME`, `OPENCODE_DB` |
-| ZCode | `~/.zcode/cli/db/db.sqlite` | `ZCODE_HOME` |
+| ZCode | `~/.zcode/cli/db/db.sqlite` (also read by the cc-switch history import, session table only, to put subagent sessions under their parent) | `ZCODE_HOME` |
 | Copilot CLI | `~/.copilot/session-state/<id>/{events.jsonl,workspace.yaml}` | `COPILOT_HOME` |
 | Pi | `~/.pi/agent/sessions` | `PI_CODING_AGENT_SESSION_DIR`, `sessionDir` in the agent's `settings.json`, `PI_CODING_AGENT_DIR` |
 | Oh My Pi | `~/.omp/agent/sessions`; Linux/macOS `$XDG_DATA_HOME/omp[/profiles/<p>]/sessions` | `PI_CODING_AGENT_SESSION_DIR`, `PI_CONFIG_DIR`, `OMP_PROFILE`/`PI_PROFILE`, `PI_CODING_AGENT_DIR` |
@@ -80,6 +80,7 @@ retried.
 | CodeBuddy IDE | Win `~/AppData/Local/CodeBuddyExtension/Data`, macOS `~/Library/Application Support/CodeBuddyExtension/Data`, else `~/.local/share/CodeBuddyExtension/Data` | — |
 | Grok Build | `~/.grok/{sessions,archived_sessions}`; Grok Build 2: `~/.grok/agent-host/sessions/<id>/{usage.json,meta.json}` and `~/.grok/agent-host/last-heads/<id>.json` | `GrokBuildSource::new(root)` |
 | Qoder | `~/.qoder/projects/**` (Global), `~/.qoder-cn/projects/**` (China) | `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR` |
+| WorkBuddy | `~/.workbuddy/projects/**` (China), `~/.workbuddy-ai/projects/**` (Global, "WorkBuddy AI"); both read when both exist | `WORKBUDDY_CONFIG_DIR` (China, or Global when its last segment is `.workbuddy-ai`), `WORKBUDDY_AI_CONFIG_DIR` (Global); parents of `projects` |
 
 ### Login identity sources (read-only; docs/design/ACCOUNTS.md)
 Only the account id (or email) is read, and only as a hash (`accountKey`); tokens are used in memory for the vendor's
@@ -91,4 +92,3 @@ own quota endpoint and never stored.
   target `gemini:antigravity`), not in a file.
 - Kimi Code: the default model → its configured file-backed OAuth slot.
 - Qoder and CodeBuddy Code: the active key in their `settings.json`.
-| WorkBuddy | `~/.workbuddy/projects/**` | `WORKBUDDY_CONFIG_DIR` (parent of `projects`) |

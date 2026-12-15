@@ -539,6 +539,29 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Remove this tool's session rows that no stored request refers to, in detail or
+    /// in a daily rollup, and that the user did not rate. Returns rows removed.
+    pub(crate) fn drop_empty_sessions(&mut self, harness: Harness) -> StoreResult<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx
+            .prepare_cached(
+                "DELETE FROM sessions
+                 WHERE harness = ?1 AND rating IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM events e INDEXED BY events_session
+                                   WHERE e.harness = ?1 AND e.session_id = sessions.session_id)
+                   AND NOT EXISTS (SELECT 1 FROM rollup_sessions r
+                                   WHERE r.harness = ?1 AND r.session_id = sessions.session_id)",
+            )?
+            .execute([harness.as_str()])?;
+        if removed > 0 {
+            crate::heavy_reads::refresh(&tx)?;
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub(crate) fn write_session(&mut self, session: SessionMeta) -> StoreResult<()> {
         let tx = self
             .conn
