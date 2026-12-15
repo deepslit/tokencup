@@ -22,7 +22,9 @@ If your task needs a change outside your area, stop and write it under
   - incremental reads (cursors, tails) instead of rescans;
   - cache read models and invalidate on change;
   - `get_live` < 5 ms, other read commands < 20 ms;
-  - background work is throttled and pauses when windows are hidden.
+  - background work is throttled and pauses when windows are hidden. One exception: a parser-upgrade replay keeps
+    running while hidden at its slowest pace (≤ 1 % of one core, still paused while the machine is busy), so it
+    always finishes for people who keep Tokencup in the tray (`docs/design/UPGRADE-REPLAY.md` rule 6).
   Briefs state the budget, and reports include a measurement.
 - Rust: stable toolchain, edition 2021, `cargo fmt` + `cargo clippy --all-targets -- -D warnings` clean. No `unwrap()`/`expect()` on data from disk or network.
 - Library crates must not depend on Tauri. Only `apps/desktop/src-tauri` does.
