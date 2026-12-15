@@ -930,8 +930,7 @@ fn start_plan_backfill(app: AppHandle, quitting: Arc<AtomicBool>) {
     if thread::Builder::new()
         .name("plan-backfill".into())
         .spawn(move || {
-            #[cfg(windows)]
-            writer::priority::lower_worker_priority();
+                        writer::priority::lower_worker_priority();
             let state = app.state::<AppState>();
             let started = Instant::now();
             match backfill_plan_history(&state, &CodexRollout::default(), &quitting) {
@@ -991,7 +990,6 @@ fn start_account_discovery<R: Runtime>(
     let spawned = thread::Builder::new()
         .name("account-discovery".into())
         .spawn(move || {
-            #[cfg(windows)]
             writer::priority::lower_worker_priority();
             let state = app.state::<AppState>();
             let refresh = |logins: &mut LoginDiscovery, configs, plans| {
@@ -1321,10 +1319,11 @@ fn run_coordinator<R: Runtime>(
     let mut next_full = Instant::now() + FULL_INTERVAL;
     let mut replies = Vec::new();
     let mut check_history = false;
-    // Dispatch the startup workers before Windows background scheduling
-    // can delay the entire source queue. Subsequent coordination stays low.
+    // Dispatch the startup workers before background scheduling can delay
+    // the entire source queue. Subsequent coordination stays low. On Linux,
+    // threads started from here later inherit its nice value; the workers
+    // among them lower themselves anyway.
     workers.request(&app, None, None, true);
-    #[cfg(windows)]
     writer::priority::lower_worker_priority();
     if let Some(history) = &history {
         let _ = history.send(history::RequestKind::Scan);

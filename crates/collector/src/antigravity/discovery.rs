@@ -16,6 +16,9 @@ use tokencup_model::SyncStats;
 use super::database::RECONCILIATION_INTERVAL as WALK_INTERVAL;
 const WALK_SLICE: Duration = Duration::from_millis(300);
 const PASS_SLICE: Duration = Duration::from_secs(3);
+/// A replay gives up a conversation that failed this often. The live parser keeps
+/// reading it, and the replay of every other conversation can finish.
+const REPLAY_ATTEMPTS: u32 = 3;
 
 thread_local! {
     static WATCHED: RefCell<Option<BTreeSet<PathBuf>>> = const { RefCell::new(None) };
@@ -140,6 +143,7 @@ pub(super) struct Index {
     next_walk: Option<Instant>,
     pending: BTreeMap<String, Instant>,
     replay: Option<BTreeMap<String, Instant>>,
+    replay_failures: HashMap<String, u32>,
 }
 
 struct Walk {
@@ -426,6 +430,13 @@ impl Index {
     pub(super) fn retry(&mut self, replay: bool, id: String, due: Instant) {
         self.queue(replay)
             .insert(id, due.max(Instant::now() + Duration::from_secs(1)));
+    }
+
+    /// Count a failed replay of `id`; true once the replay should give it up.
+    pub(super) fn replay_failed(&mut self, id: &str) -> bool {
+        let failures = self.replay_failures.entry(id.to_owned()).or_default();
+        *failures += 1;
+        *failures >= REPLAY_ATTEMPTS
     }
 
     pub(super) fn acknowledge(&mut self, roots: usize, id: &str) {

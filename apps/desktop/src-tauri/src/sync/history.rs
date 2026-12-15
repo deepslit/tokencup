@@ -46,7 +46,6 @@ pub(super) fn start_with<R: Runtime>(
     thread::Builder::new()
         .name("history-sources".into())
         .spawn(move || {
-            #[cfg(windows)]
             super::writer::priority::lower_worker_priority();
             let state = app.state::<AppState>();
             let mut first = true;
@@ -305,13 +304,7 @@ impl<R: Runtime> Pass<'_, R> {
         }
         let routes = match cc_switch.filter(|path| path.is_file()) {
             Some(path) => {
-                let Some(Ok(routes)) = std::path::absolute(path).ok().and_then(|path| {
-                    let url = tauri::Url::from_file_path(&path).ok()?;
-                    Some(tokencup_store::history::CcSwitchRoutes::open(
-                        &path,
-                        url.as_str(),
-                    ))
-                }) else {
+                let Ok(routes) = tokencup_store::history::CcSwitchRoutes::open(path) else {
                     self.failed(source.id, ReadError::Read);
                     return Ok(false);
                 };

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokencup_collector::history::{Page, Row, Unit};
 
 use super::cursor_key;
@@ -21,46 +21,10 @@ pub struct CcSwitchRoutes {
 }
 
 impl CcSwitchRoutes {
-    pub fn open(path: &Path, uri: &str) -> StoreResult<Option<Self>> {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
-        #[cfg(windows)]
-        let live = {
-            use std::os::windows::fs::OpenOptionsExt;
-            let sidecar = |suffix| {
-                let mut name = path.as_os_str().to_owned();
-                name.push(suffix);
-                std::fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(3)
-                    .open(name)
-            };
-            match (sidecar("-wal"), sidecar("-shm")) {
-                (Ok(wal), Ok(shm)) => {
-                    Connection::open_with_flags(format!("{uri}?mode=ro&readonly_shm=1"), flags)
-                        .ok()
-                        .map(|conn| (conn, wal, shm))
-                }
-                _ => None,
-            }
-        };
-        #[cfg(windows)]
-        let conn = match live {
-            Some((conn, _wal, _shm)) => {
-                conn.set_db_config(
-                    rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                    true,
-                )?;
-                // Open the read transaction while both existing sidecars are held.
-                conn.execute_batch("BEGIN; SELECT name FROM sqlite_schema LIMIT 1")?;
-                conn
-            }
-            None => Connection::open_with_flags(format!("{uri}?mode=ro&immutable=1"), flags)?,
-        };
-        #[cfg(not(windows))]
-        let conn = {
-            let _ = path;
-            Connection::open_with_flags(format!("{uri}?mode=ro&immutable=1"), flags)?
-        };
+    /// Opens cc-switch's database read-only. Requests cc-switch has not checkpointed yet are
+    /// read from its WAL; none of its files is created, written or deleted.
+    pub fn open(path: &Path) -> StoreResult<Option<Self>> {
+        let conn = tokencup_sqlite_ro::open(path)?;
         let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('proxy_request_logs')")?;
         let columns = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -219,6 +183,62 @@ mod tests {
         store.for_each_event_in_range(range, filter, |event| events.push(event))?;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event.harness, Harness::Codex);
+        Ok(())
+    }
+
+    #[test]
+    fn provider_ids_still_in_the_cc_switch_wal_are_read() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cc-switch.db");
+        Connection::open(&path)?
+            .execute_batch(include_str!("../../../../fixtures/cc-switch/history.sql"))?;
+        // cc-switch adds the route columns and exits without a checkpoint.
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")?;
+        writer.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
+        writer.execute_batch(
+            "ALTER TABLE proxy_request_logs ADD COLUMN provider_id TEXT;
+             ALTER TABLE proxy_request_logs ADD COLUMN app_type TEXT;
+             UPDATE proxy_request_logs SET provider_id = 'relay-record', app_type = 'codex'
+             WHERE request_id = 'codex';",
+        )?;
+        drop(writer);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        assert!(std::fs::metadata(&wal)?.len() > 0);
+
+        let files = || -> std::io::Result<Vec<(std::path::PathBuf, Vec<u8>)>> {
+            let mut files = std::fs::read_dir(dir.path())?
+                .map(|entry| {
+                    let path = entry?.path();
+                    Ok((path.clone(), std::fs::read(path)?))
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            files.sort();
+            Ok(files)
+        };
+        let before = files()?;
+        let routes = CcSwitchRoutes::open(&path)?.expect("route columns in the WAL");
+        let adapter = SOURCES[0].adapter(None, Some(&path));
+        let detection = adapter.detect()?;
+        let mut ids = HashMap::new();
+        for page in adapter.read_since(&detection, &Cursor::default())? {
+            ids.extend(routes.page(&page?)?);
+        }
+        assert!(ids.values().any(|id| id == "ccs:codex:relay-record"));
+        drop(routes);
+        assert!(files()? == before);
+
+        // After a clean exit: a checkpointed WAL-mode database without sidecars.
+        Connection::open(&path)?.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let before = files()?;
+        assert_eq!(before.len(), 1);
+        assert!(CcSwitchRoutes::open(&path)?.is_some());
+        assert!(files()? == before);
         Ok(())
     }
 }

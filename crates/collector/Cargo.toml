@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 tokencup-paths.workspace = true
 tokencup-model.workspace = true
+tokencup-sqlite-ro = { path = "../sqlite-ro" }
 chrono = "0.4"
 json5 = "=1.3.7"
 memchr = "2"

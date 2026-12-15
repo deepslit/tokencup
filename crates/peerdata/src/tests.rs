@@ -241,3 +241,29 @@ fn peer_usage_defaults_price_parts_when_reading_an_old_summary() {
     assert_eq!(totals.unpriced_requests, 0);
     assert_eq!(serde_json::to_value(totals).unwrap(), old);
 }
+
+#[test]
+fn chassis_and_battery_tell_laptops_from_desktops() {
+    assert_eq!(chassis_kind(10), Some(DeviceKind::Laptop));
+    assert_eq!(chassis_kind(31), Some(DeviceKind::Laptop));
+    assert_eq!(chassis_kind(3), Some(DeviceKind::Desktop));
+    assert_eq!(chassis_kind(35), Some(DeviceKind::Desktop));
+    assert_eq!(chassis_kind(23), Some(DeviceKind::Server));
+    assert_eq!(chassis_kind(2), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let supply = |name: &str, kind: &str, scope: Option<&str>| {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("type"), format!("{kind}\n")).unwrap();
+        if let Some(scope) = scope {
+            std::fs::write(path.join("scope"), format!("{scope}\n")).unwrap();
+        }
+    };
+    assert!(!has_system_battery(&dir.path().join("missing")));
+    supply("AC", "Mains", None);
+    supply("hid-mouse-battery", "Battery", Some("Device"));
+    assert!(!has_system_battery(dir.path()));
+    supply("BAT0", "Battery", None);
+    assert!(has_system_battery(dir.path()));
+}

@@ -91,9 +91,10 @@ jobs:
           # The strip tool inside linuxdeploy can't read newer libraries. Our program is stripped already.
           NO_STRIP: 'true'
         run: |
-          formats=deb,appimage
-          if [[ "$RUNNER_OS" == macOS ]]; then formats=app,dmg; fi
-          pnpm tauri build --ci --no-sign --bundles "$formats" 2>&1 | tee diagnostics/build.log
+          # macOS signs ad hoc (bundle.macOS.signingIdentity "-"), without a certificate.
+          formats=deb,appimage sign=--no-sign
+          if [[ "$RUNNER_OS" == macOS ]]; then formats=app,dmg sign=; fi
+          pnpm tauri build --ci $sign --bundles "$formats" 2>&1 | tee diagnostics/build.log
 
       # If only one bundle failed to build, the other one is still tested.
       - name: Test the macOS app
@@ -108,7 +109,12 @@ jobs:
             exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
             file "$exe"
             otool -L "$exe"
-            codesign -dv "$app" || true
+            # An ad hoc signature over the whole bundle: Gatekeeper then offers "Open Anyway"
+            # for a downloaded copy instead of calling it damaged.
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+            grep -q 'Signature=adhoc' "$RUNNER_TEMP/codesign.txt" ||
+              { echo "The app is not signed ad hoc"; exit 1; }
             node scripts/ci/smoke.mjs app "$exe"
           } 2>&1 | tee diagnostics/app.log
       - name: Check the disk image

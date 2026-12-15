@@ -416,10 +416,11 @@ fn live_reports_per_request_median_for_parallel_sessions() {
             let id = format!("parallel-{i}");
             let mut row = event(&id, now, Harness::Codex, None, 0.0);
             row.session_id = id;
+            // Codex logs no first-token time, so timed requests are long.
             (row.tokens.output, row.latency_ms) = match i {
                 100 => (400, Some(999)),
                 101 => (2_000, Some(1_000)),
-                _ => (400, Some(8_000)),
+                _ => (4_000, Some(80_000)),
             };
             row.tokens.reasoning = row.tokens.output / 2;
             row
@@ -437,6 +438,41 @@ fn live_reports_per_request_median_for_parallel_sessions() {
     assert!(result.output_tokens_per_sec > 700.0);
     let model = model_stats(&ctx, range(f.day, f.day + HOUR)).unwrap();
     assert_eq!(model[0].output_tokens_per_sec, Some(50.0));
+}
+
+#[test]
+fn live_median_counts_untimed_requests_only_when_long() {
+    let mut f = Fixture::new();
+    let now = f.day + 10_000;
+    let mut rows = Vec::new();
+    // Short Codex replies: the wait before output would read as ~24 tok/s.
+    for i in 0..5 {
+        let mut row = event(&format!("short-{i}"), now - i, Harness::Codex, None, 0.0);
+        row.session_id = format!("short-{i}");
+        row.tokens.output = 120;
+        row.latency_ms = Some(5_000);
+        row.timing_estimated = true;
+        rows.push(row);
+    }
+    let mut long = event("long", now, Harness::Codex, None, 0.0);
+    long.tokens.output = tokencup_store::UNTIMED_MIN_OUTPUT * 2;
+    long.latency_ms = Some(40_000);
+    long.timing_estimated = true;
+    rows.push(long);
+    // A short request with a first-token time keeps the plain rule.
+    let mut timed = event("timed", now, Harness::Claude, None, 0.0);
+    timed.tokens.output = 120;
+    timed.ttft_ms = Some(2_000);
+    timed.latency_ms = Some(3_000);
+    timed.timing_estimated = true;
+    rows.push(timed);
+    f.store.insert_events(rows).unwrap();
+    let ctx = f.ctx(now);
+    let subscriptions = tokencup_insights::SubscriptionCache::load(ctx.store, now).unwrap();
+    let (result, speeds) = subscriptions.live_local_with_speeds(&ctx).unwrap();
+    assert_eq!(speeds.sample_count(), 2);
+    assert_eq!(speeds.rejected(), 0);
+    assert_eq!(result.session_output_tokens_per_sec, Some(85.0));
 }
 
 #[test]
@@ -471,8 +507,8 @@ fn model_stats_filters_timing_and_counts_rated_sessions_once() {
         })
         .collect();
     let mut codex = event("codex", f.day, Harness::Codex, None, 0.0);
-    codex.tokens.output = 180;
-    codex.latency_ms = Some(3_000);
+    codex.tokens.output = 1_800;
+    codex.latency_ms = Some(30_000);
     codex.timing_estimated = true;
     codex.session_id = "up".into();
     rows.push(codex);
@@ -525,13 +561,13 @@ fn live_separates_recent_sessions_from_output_contributors_and_request_speeds() 
             None,
             0.0,
         );
-        row.tokens.output = 780;
-        row.latency_ms = Some(20_000);
+        row.tokens.output = 1_560;
+        row.latency_ms = Some(40_000);
         rows.push(row);
     }
     f.store.insert_events(rows).unwrap();
     let view = live(&f.ctx(now)).unwrap();
-    close(view.output_tokens_per_sec, 13.0);
+    close(view.output_tokens_per_sec, 26.0);
     assert_eq!(view.active_sessions, 5);
     assert_eq!(view.session_output_tokens_per_sec, Some(39.0));
     let output = view.output_by_harness.unwrap();
@@ -539,7 +575,7 @@ fn live_separates_recent_sessions_from_output_contributors_and_request_speeds() 
     assert_eq!(output[0].harness, Harness::Codex);
     assert_eq!(output[0].sessions, 1);
     assert_eq!(output[0].last_output_ms, now);
-    close(output[0].output_tokens, 780.0);
+    close(output[0].output_tokens, 1_560.0);
 
     let mut other = event("other", now + 1, Harness::Claude, None, 0.0);
     other.session_id = "session-0".into();

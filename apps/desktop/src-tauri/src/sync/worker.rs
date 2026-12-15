@@ -42,6 +42,30 @@ fn several_active(sessions: &[LiveSession], harness: Harness, now: i64) -> bool 
 
 const SOURCE_HEALTH: &str = "sync://health";
 
+/// The harness whose replay runs next: among those ready and due, the one that waited
+/// longest since its last turn. Otherwise the earliest time one asked to run again, or
+/// `None` when a due replay only waits for its harness's live pass.
+fn next_replay(
+    candidates: impl Iterator<Item = (Harness, bool, Option<Instant>, Option<Instant>)>,
+    now: Instant,
+) -> Result<Harness, Option<Instant>> {
+    let mut next = None;
+    let mut earliest: Option<Instant> = None;
+    let mut due_but_busy = false;
+    for (harness, ready, replay_at, replayed_at) in candidates {
+        match replay_at.filter(|at| *at > now) {
+            Some(at) => earliest = Some(earliest.map_or(at, |old| old.min(at))),
+            None if !ready => due_but_busy = true,
+            None if next.is_none_or(|(_, last)| replayed_at < last) => {
+                next = Some((harness, replayed_at));
+            }
+            None => {}
+        }
+    }
+    next.map(|(harness, _)| harness)
+        .ok_or(earliest.filter(|_| !due_but_busy))
+}
+
 #[cfg(all(test, windows))]
 use super::real_cpu_bench::{collection_stage, CollectionStage};
 use super::watchdog::{SourcePhase, Watchdog, PASS_LIMIT};
@@ -313,6 +337,11 @@ struct Worker {
     read_budget_logged: bool,
     replays: Vec<ReplayJob>,
     replays_checked: bool,
+    /// When this harness's replay asked to run again. Each harness keeps its own, so a
+    /// replay waiting on a busy input never holds back another harness's replay.
+    replay_at: Option<Instant>,
+    /// Last replay launch, to take turns between harnesses.
+    replayed_at: Option<Instant>,
     reader: Option<Store>,
 }
 
@@ -395,8 +424,7 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name(format!("usage-{}", harness.as_str()))
             .spawn(move || {
-                #[cfg(windows)]
-                // Windows background mode also throttles directory and WAL I/O.
+                // Background priority also throttles directory and WAL I/O.
                 // Only the initial Claude catch-up uses normal priority.
                 if !(startup && prepare_replay && harness == Harness::Claude) {
                     super::writer::priority::lower_worker_priority();
@@ -465,7 +493,6 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name(format!("replay-{}", harness.as_str()))
             .spawn(move || {
-                #[cfg(windows)]
                 super::writer::priority::lower_worker_priority();
                 let state = app.state::<AppState>();
                 let finished =
@@ -534,6 +561,7 @@ impl Workers {
                 worker.next_antigravity.clear();
                 worker.replays.clear();
                 worker.replays_checked = false;
+                worker.replay_at = None;
                 worker.reader = None;
             }
         }
@@ -718,21 +746,33 @@ impl Workers {
         if divisor.is_none() {
             self.stop_replay();
         }
+        let mut recheck = now + REPLAY_RECHECK;
         if let Some(divisor) = divisor.filter(|_| {
             !self
                 .sources
                 .values()
                 .any(|w| w.running.as_ref().is_some_and(Running::is_replay))
         }) {
-            let candidate = candidates().find_map(|(harness, worker)| {
-                (worker.running.is_none() && worker.due().is_none_or(|at| at > now))
-                    .then_some(*harness)
-            });
-            if let Some(worker) = candidate.and_then(|candidate| self.sources.get_mut(&candidate)) {
-                worker.launch_replay(app, now, &self.watchdog, divisor);
+            let candidate = next_replay(
+                candidates().map(|(harness, worker)| {
+                    let ready = worker.running.is_none() && worker.due().is_none_or(|at| at > now);
+                    (*harness, ready, worker.replay_at, worker.replayed_at)
+                }),
+                now,
+            );
+            match candidate {
+                Ok(harness) => {
+                    if let Some(worker) = self.sources.get_mut(&harness) {
+                        worker.replayed_at = Some(now);
+                        worker.launch_replay(app, now, &self.watchdog, divisor);
+                    }
+                }
+                // Sleep until the earliest replay asked to run again.
+                Err(Some(due)) => recheck = recheck.max(due),
+                Err(None) => {}
             }
         }
-        self.replay_at = Some(now + REPLAY_RECHECK);
+        self.replay_at = Some(recheck);
     }
 
     fn stop_replay(&self) {
@@ -838,13 +878,14 @@ impl Workers {
                     state.invalidate_usage();
                 }
             }
-            self.replay_at = Some(
+            worker.replay_at = Some(
                 finished
                     .reads
                     .retry_at
                     .unwrap_or(now + REPLAY_RECHECK)
                     .max(now + REPLAY_YIELD),
             );
+            self.replay_at = Some(now + REPLAY_YIELD);
             self.update_syncing(&state);
             return;
         }
@@ -886,11 +927,18 @@ impl Workers {
         if harness == Harness::Claude {
             worker.watch_at = busy.then(|| finished.started + BUSY_WATCH_INTERVAL);
         }
+        let found_replays = finished
+            .replay_jobs
+            .as_ref()
+            .is_some_and(|replays| !replays.is_empty());
         if let Some(replays) = &finished.replay_jobs {
             worker.replays.clone_from(replays);
             worker.replays_checked = true;
         }
-        if !worker.replays.is_empty() && self.replay_at.is_none() {
+        if !worker.replays.is_empty()
+            && (found_replays || self.replay_at.is_none())
+            && self.replay_at.is_none_or(|at| at > now + REPLAY_YIELD)
+        {
             self.replay_at = Some(now + REPLAY_YIELD);
         }
         let retry = worker
@@ -1108,6 +1156,51 @@ mod tests {
         sessions.push(session("claude", now - 30_000));
         assert!(several_active(&sessions, Harness::Claude, now));
         assert!(!several_active(&sessions, Harness::Codex, now));
+    }
+
+    #[test]
+    fn a_waiting_replay_lets_other_harnesses_take_turns() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(1800);
+        let earlier = now - Duration::from_secs(60);
+        // Antigravity waits for a busy input; Kimi and Claude are ready.
+        let candidates = [
+            (Harness::Antigravity, true, Some(later), None),
+            (Harness::Kimi, true, None, Some(earlier)),
+            (Harness::Claude, true, Some(now), None),
+        ];
+        assert_eq!(
+            next_replay(candidates.into_iter(), now),
+            Ok(Harness::Claude)
+        );
+        // After Claude's turn Kimi goes next, not Claude again.
+        let candidates = [
+            (Harness::Antigravity, true, Some(later), None),
+            (Harness::Kimi, true, None, Some(earlier)),
+            (Harness::Claude, true, None, Some(now)),
+        ];
+        assert_eq!(next_replay(candidates.into_iter(), now), Ok(Harness::Kimi));
+        // A harness whose live pass is due is skipped, and checked again soon: the far
+        // retry of another harness doesn't hold it back.
+        let candidates = [
+            (Harness::Antigravity, true, Some(later), None),
+            (Harness::Kimi, false, None, None),
+        ];
+        assert_eq!(next_replay(candidates.into_iter(), now), Err(None));
+        // With nothing due, sleep until the earliest requested time.
+        let candidates = [
+            (Harness::Antigravity, true, Some(later), None),
+            (
+                Harness::Kimi,
+                false,
+                Some(now + Duration::from_secs(60)),
+                None,
+            ),
+        ];
+        assert_eq!(
+            next_replay(candidates.into_iter(), now),
+            Err(Some(now + Duration::from_secs(60)))
+        );
     }
 
     #[test]

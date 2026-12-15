@@ -7,12 +7,13 @@ license.workspace = true
 
 [features]
 default = ["net"]
-net = ["dep:tokencup-net", "dep:base64", "dep:hmac", "dep:keyring", "dep:reqwest", "dep:rusqlite", "dep:serde", "dep:tokio", "dep:toml", "dep:uuid", "dep:zeroize"]
+net = ["dep:tokencup-net", "dep:base64", "dep:hmac", "dep:keyring", "dep:reqwest", "dep:rusqlite", "dep:tokencup-sqlite-ro", "dep:serde", "dep:tokio", "dep:toml", "dep:uuid", "dep:zeroize"]
 
 [dependencies]
 tokencup-paths.workspace = true
 tokencup-model.workspace = true
 tokencup-net = { path = "../net", optional = true }
+tokencup-sqlite-ro = { path = "../sqlite-ro", optional = true }
 base64 = { version = "0.23", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 dirs = "7"
@@ -33,6 +34,10 @@ keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
+
+# Secret Service over D-Bus (GNOME Keyring, KWallet), the same backend netsync uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

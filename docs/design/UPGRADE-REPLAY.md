@@ -23,6 +23,16 @@ Backend B78.
      when idle;
    - resumable across restarts (progress is stored, so a restart never starts over);
    - never delays new usage. New lines are read first; the replay fills in behind them.
+6. **A replay always finishes** (added 2026-12-15, after the Antigravity replay of 0.1.0 stayed pending for a day and
+   held back all new Antigravity usage):
+   - Replay reads have their own read state (cooldowns, caches, partial progress), separate from live reads, and skip
+     the live admission throttle: a file that keeps growing is still replayed. The replay's CPU budget paces it.
+   - A deferred replay read keeps its partial progress. An input that fails three times is skipped.
+   - A replay that makes no progress for 2 h of complete passes, only waiting on unavailable or failing inputs, logs a
+     warning and ends.
+   - Harnesses take turns: each has its own retry time and the one waiting longest goes first. One harness's waiting
+     replay never holds back another's.
+   - A replay uses at most half of the hourly budget for copying other apps' databases, so new usage keeps the rest.
 3. **Restarts read only what's new.** Startup sync reads appended bytes only. A file whose head is unchanged is never
    reread from the start. Rewritten or compacted files are detected by fingerprint and handled with the cheapest
    correct path. Target: every harness's startup sync < 5 s on the real-data copy, and the Codex outlier explained

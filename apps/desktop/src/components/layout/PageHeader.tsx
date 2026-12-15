@@ -7,6 +7,7 @@ import { useTheme } from "@/hooks/theme";
 import { when } from "@/lib/format";
 import { harnessMeta } from "@/lib/harness";
 import { cn } from "@/lib/cn";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { IconButton } from "@/components/ui/misc";
 
 export function PageHeader({ title, subtitle, children }: { title: ReactNode; subtitle?: ReactNode; children?: ReactNode }) {
@@ -29,7 +30,7 @@ export function PageHeader({ title, subtitle, children }: { title: ReactNode; su
             className="glass-strong flex h-8 items-center gap-2 rounded-full pr-2 pl-2.5 text-[11.5px] text-ink-2 transition-colors hover:text-ink"
           >
             <Search size={14} />
-            <kbd className="rounded-md border border-hairline-2 px-1.5 py-0.5 font-sans text-[10px] font-medium leading-tight">Ctrl K</kbd>
+            <kbd className="rounded-md border border-hairline-2 px-1.5 py-0.5 font-sans text-[10px] font-medium leading-tight">{shortcutLabel("CmdOrCtrl+K", undefined, " ")}</kbd>
           </button>
           <SyncPill />
           <LangButton />

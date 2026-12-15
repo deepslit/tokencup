@@ -40,6 +40,44 @@ struct ParserProgress {
     replay_pending: bool,
     #[serde(default)]
     replay_parsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stalled_since_ms: Option<i64>,
+}
+
+/// How long a replay may end every complete pass with only deferred or failed inputs and no
+/// progress before it stops waiting for them. Longer than any designed wait (the hourly
+/// snapshot copy budget), so it only ends replays that would otherwise never finish.
+const REPLAY_STALL_LIMIT_MS: i64 = 2 * 60 * 60 * 1000;
+
+/// Track a replay pass that could not finish. Returns `Some(give_up)` when the stored state
+/// changed. Progress resets the clock; only complete passes without progress advance it.
+pub(crate) fn replay_stall(
+    stalled_since_ms: &mut Option<i64>,
+    progressed: bool,
+    complete: bool,
+    now_ms: i64,
+) -> Option<bool> {
+    match *stalled_since_ms {
+        Some(_) if progressed => {
+            *stalled_since_ms = None;
+            Some(false)
+        }
+        None if complete && !progressed => {
+            *stalled_since_ms = Some(now_ms);
+            Some(false)
+        }
+        Some(since) if complete && now_ms.saturating_sub(since) >= REPLAY_STALL_LIMIT_MS => {
+            *stalled_since_ms = None;
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
 }
 
 /// Access to committed cursors and to short, serialized sync writes. The sync
@@ -174,12 +212,29 @@ fn run_legacy_replay(
             .take()
             .ok_or(StoreError::WriterUnavailable)?
             .into_inner();
+        let complete = !tokencup_collector::common::interrupt_requested();
         budget.pace();
         if stats.errors.is_empty()
             && !tokencup_collector::common::has_deferred_reads()
             && !tokencup_collector::common::interrupt_requested()
         {
             progress.replay_parsed = true;
+            progress.stalled_since_ms = None;
+            storage.write(|store| store.kv_set(&key("parser_version", harness), &progress))?;
+        } else if let Some(give_up) = replay_stall(
+            &mut progress.stalled_since_ms,
+            stats.files_changed != 0 || stats.events_inserted != 0,
+            complete,
+            epoch_ms(),
+        ) {
+            if give_up {
+                log::warn!(
+                    "Parser replay {} stopped waiting for inputs that stayed unavailable ({} errors)",
+                    harness.display_name(),
+                    stats.errors.len()
+                );
+                progress.replay_parsed = true;
+            }
             storage.write(|store| store.kv_set(&key("parser_version", harness), &progress))?;
         }
     }
@@ -283,7 +338,7 @@ impl Store {
                     params![start, end, harness.as_str()],
                     |row| row.get(0),
                 )?,
-                replay_parsed: false,
+                ..ParserProgress::default()
             };
             write_kv(&tx, &version_key, &current)?;
         }
@@ -779,6 +834,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_replay_that_only_waits_stops_waiting_after_the_limit() {
+        let mut since = None;
+        let start = 1_000_000;
+        // Paused or interrupted passes don't start the clock; progress resets it.
+        assert_eq!(replay_stall(&mut since, false, false, start), None);
+        assert_eq!(replay_stall(&mut since, false, true, start), Some(false));
+        assert_eq!(since, Some(start));
+        assert_eq!(replay_stall(&mut since, false, true, start + 1_000), None);
+        assert_eq!(
+            replay_stall(&mut since, true, false, start + 2_000),
+            Some(false)
+        );
+        assert_eq!(since, None);
+        assert_eq!(replay_stall(&mut since, false, true, start), Some(false));
+        let limit = start + REPLAY_STALL_LIMIT_MS;
+        assert_eq!(replay_stall(&mut since, false, false, limit), None);
+        assert_eq!(replay_stall(&mut since, false, true, limit - 1), None);
+        assert_eq!(replay_stall(&mut since, false, true, limit), Some(true));
+        assert_eq!(since, None);
+    }
+
+    #[test]
     fn b60_replay_preserves_a_title_after_the_prompt_is_removed() -> StoreResult<()> {
         let dir = tempfile::tempdir()?;
         let project = dir.path().join("projects").join("fixture");
@@ -924,6 +1001,7 @@ mod tests {
                 version: 1,
                 replay_pending: true,
                 replay_parsed: true,
+                ..ParserProgress::default()
             },
         )?;
         assert!(!store.finish_source_replay_chunk(harness, 1)?);
@@ -1022,7 +1100,8 @@ mod tests {
             Default::default(),
             |_, _, samples| speeds.extend(samples.iter().filter_map(|sample| sample.speed)),
         )?;
-        assert_eq!(speeds.len(), 2);
+        // The 100-token call has no first-token time and is too short to time.
+        assert_eq!(speeds.len(), 1);
         assert!(speeds.iter().any(|&speed| (speed - 47.0).abs() < 0.01));
         let replay = store.sync_usage_source(&source, 2)?;
         assert_eq!(replay.files_changed, 0);
@@ -1080,10 +1159,81 @@ mod tests {
         };
         assert_eq!(read_samples(&store)?, (0, 0));
         assert!(!store.rebuild_speed_histograms_day()?);
-        assert_eq!(read_samples(&store)?, (1, 1));
+        // The 1146-token call fails the guard; the 100-token call has no
+        // first-token time, so it is untimed rather than rejected.
+        assert_eq!(read_samples(&store)?, (0, 1));
         assert!(store.rebuild_speed_histograms_day()?);
         assert!(store.speed_histograms_ready()?);
         assert!(store.rebuild_speed_histograms_day()?);
+        Ok(())
+    }
+
+    #[test]
+    fn first_token_rule_repair_replaces_untimed_speeds_and_keeps_timed_ones() -> StoreResult<()> {
+        let dir = tempfile::tempdir()?;
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir(&sessions)?;
+        std::fs::write(
+            sessions.join("rollout-delayed.jsonl"),
+            include_bytes!("../../../fixtures/codex/delayed-token-count.jsonl"),
+        )?;
+        let mut store = Store::open_in_memory()?;
+        let source = CodexSource::new(dir.path());
+        assert_eq!(store.sync_usage_source(&source, 2)?.events_inserted, 2);
+        crate::heavy_reads::refresh(&store.conn)?;
+        let hour: i64 =
+            store
+                .conn
+                .query_row("SELECT MIN(hour_ms) FROM read_timings", [], |row| {
+                    row.get(0)
+                })?;
+        let read_speeds = |store: &Store| -> StoreResult<Vec<(Option<i64>, f64)>> {
+            let mut speeds = Vec::new();
+            store.timing_histograms(
+                tokencup_model::TimeRange {
+                    from_ms: hour,
+                    to_ms: hour + 3_600_000,
+                },
+                Default::default(),
+                |_, _, samples| {
+                    for sample in samples {
+                        assert!(!sample.rejected_speed);
+                        if let Some(speed) = sample.speed {
+                            speeds.push((sample.ttft_ms, (speed * 10.0).round() / 10.0));
+                        }
+                    }
+                },
+            )?;
+            speeds.sort_by(|a, b| a.1.total_cmp(&b.1));
+            Ok(speeds)
+        };
+        // Fresh chunks follow the rule: only the 1146-token call is timed.
+        assert_eq!(read_speeds(&store)?, [(None, 47.0)]);
+
+        // Chunks packed by the v2 guard: an untimed short reply with its
+        // wait counted as generation, and a request with a first-token time.
+        let record = |flags: u8, ttft: i64, speed: f64| {
+            let mut bytes = vec![flags];
+            bytes.extend(ttft.to_le_bytes());
+            bytes.extend(speed.to_bits().to_le_bytes());
+            bytes.extend(1_u64.to_le_bytes());
+            bytes
+        };
+        let mut v2 = record(16 | 4 | 1, 0, 25.0);
+        v2.extend(record(16 | 4 | 2 | 1, 500, 120.0));
+        store
+            .conn
+            .execute("UPDATE read_timing_chunks_routes SET samples = ?", [v2])?;
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = 'read.speed_histogram_v3'", [])?;
+        assert!(!store.speed_histograms_ready()?);
+        // During the repair the untimed speed is ignored; the timed one stays.
+        assert_eq!(read_speeds(&store)?, [(Some(500), 120.0)]);
+        assert!(!store.rebuild_speed_histograms_day()?);
+        assert_eq!(read_speeds(&store)?, [(None, 47.0)]);
+        assert!(store.rebuild_speed_histograms_day()?);
+        assert!(store.speed_histograms_ready()?);
         Ok(())
     }
 }

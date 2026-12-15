@@ -113,7 +113,6 @@ impl Work {
             self.defer(now, WRITER_RECHECK);
             return;
         };
-        #[cfg(windows)]
         let _priority = super::super::writer::priority::SharedWrite::enter();
         let result = (|| -> StoreResult<()> {
             let prefs = state.cached_settings(&store)?;

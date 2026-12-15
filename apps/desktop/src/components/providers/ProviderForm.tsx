@@ -27,7 +27,7 @@ export function ProviderForm({ initial, app: app0 = null, onDone, onSaved }: { i
   const pending = useRef(false);
   const [saving, setSaving] = useState(false);
   const [hasInput, setHasInput] = useState(false);
-  const [problem, setProblem] = useState<"failed" | "misplaced" | null>(null);
+  const [problem, setProblem] = useState<"failed" | "misplaced" | "noKeyStore" | null>(null);
   useLayoutEffect(() => {
     const field = secret.current;
     return () => {
@@ -69,7 +69,8 @@ export function ProviderForm({ initial, app: app0 = null, onDone, onSaved }: { i
     };
     void saveManualProvider(input).then(
       () => { onSaved?.(); onDone(); },
-      () => setProblem("failed"),
+      // The backend names a missing or locked Linux Secret Service (quota NO_SECRET_SERVICE).
+      (error: unknown) => setProblem(String(error).includes("Secret Service") ? "noKeyStore" : "failed"),
     ).finally(() => {
       pending.current = false;
       setSaving(false);
@@ -111,7 +112,7 @@ export function ProviderForm({ initial, app: app0 = null, onDone, onSaved }: { i
           info ? t("providers.detected", { plan: info.plan }) : t("providers.unknownUrl")}
       </div>
       {newOrigin && <p role="status" className="text-[12px] text-ink-2">{t("providers.newOrigin")}</p>}
-      {problem && <div role="alert" className="text-[12px] text-bad">{t(problem === "misplaced" ? "providers.misplaced" : "providers.saveFailed")}</div>}
+      {problem && <div role="alert" className="text-[12px] text-bad">{t(problem === "misplaced" ? "providers.misplaced" : problem === "noKeyStore" ? "providers.noKeyStore" : "providers.saveFailed")}</div>}
       <div className="flex justify-end gap-2">
         <button type="button" disabled={saving} onClick={onDone} className="h-8 rounded-full px-3.5 text-[12.5px] text-ink-2 hover:text-ink">
           {t("common.cancel")}

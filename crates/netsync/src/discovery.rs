@@ -392,4 +392,14 @@ mod tests {
             .unwrap()
             .recv_timeout(Duration::from_secs(2));
     }
+
+    /// macOS 15 silently denies local network access to apps without these keys.
+    #[test]
+    fn mac_app_declares_local_network_use_and_this_service() {
+        let plist = include_str!("../../../apps/desktop/src-tauri/Info.plist");
+        let service = SERVICE.trim_end_matches(".local.");
+        assert!(plist.contains("<key>NSLocalNetworkUsageDescription</key>"));
+        assert!(plist.contains("<key>NSBonjourServices</key>"));
+        assert!(plist.contains(&format!("<string>{service}</string>")));
+    }
 }

@@ -763,7 +763,7 @@ export const mockSource: DataSource = {
   getSettings: async () => loadSettings(),
   getDesktopStatus: async () => {
     const s = loadSettings();
-    return { activeHotkey: s.widgetHotkey || null, hotkeyFailed: false, activeStartup: s.launchOnStartup, startupFailed: false };
+    return { activeHotkey: s.widgetHotkey || null, hotkeyFailed: false, hotkeyUnsupported: false, activeStartup: s.launchOnStartup, startupFailed: false };
   },
   retryDesktopSettings: async () => {},
   setSettings: async ({ settings, base }) => {

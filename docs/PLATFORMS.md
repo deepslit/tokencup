@@ -51,11 +51,10 @@ and screenshots are attached to the run for 7 days. One failed check does not st
 | | System questions: Keychain access for Claude's quota, access to Documents or Desktop when a project is there, local network for device sync. |
 | | Quotas with Claude Code and Antigravity installed in different ways, with Tokencup opened from the Finder. |
 | | CPU and memory over a working day. |
-| Known limits | Packages are not signed. macOS refuses a downloaded copy, on Apple silicon usually by calling it "damaged". |
+| Known limits | Packages are signed ad hoc, not with a Developer ID. A downloaded copy needs **Open Anyway** once ([INSTALL-macOS.md](INSTALL-macOS.md)). |
 | | Programs opened from the Finder do not see variables set in the shell, such as `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. |
 | | With the Git option on and no Apple command line tools, macOS may offer to install them. |
 | | Two users logged in at the same time: the second one's Tokencup has no protection against running twice. |
-| | Background imports run at normal priority, not at low priority as on Windows. |
 
 ## Linux
 
@@ -71,10 +70,10 @@ and screenshots are attached to the run for 7 days. One failed check does not st
 | | CPU and memory over a working day. |
 | Known limits | Wayland: the global shortcut does not work, and the settings say so. Clear the shortcut to hide the notice. |
 | | Wayland: the system decides where the widget goes and whether it stays on top. |
-| | The tray shows only the menu. A click on the icon does not open the window, and today's cost is not shown. |
+| | A click on the tray icon does not open the window. Today's cost is the first line of the tray menu, and next to the icon only where the desktop shows tray labels (KDE, GNOME with the AppIndicator extension). |
 | | Without a tray, a closed window comes back by starting Tokencup again. Quitting needs the tray menu. |
 | | Click-through can only be turned off in the tray menu or the settings, not by holding a key. |
-| | Keys for manually added providers can't be saved. |
+| | Keys for manually added providers need a running, unlocked Secret Service (GNOME Keyring, KWallet). Without one they can't be saved, and the form says so. |
 | | Proxy settings of the desktop are not used. The usual proxy variables are. |
 | | Without a D-Bus session there is no protection against running twice. |
-| | Background imports run at normal priority, not at low priority as on Windows. |
+| | Background imports run at nice 10 and keep it while they write, because Linux doesn't let a thread lower it again. |
