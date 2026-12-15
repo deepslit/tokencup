@@ -79,9 +79,13 @@ impl CcSwitch {
 
     /// Reads the WAL too, so a provider cc-switch has not checkpointed yet is listed, without
     /// creating, writing or deleting any of cc-switch's files (`tokencup_sqlite_ro::open`).
+    /// While cc-switch is busy, the last checkpoint is better than no providers.
     fn read<T>(&self, query: impl Fn(&Connection) -> rusqlite::Result<T>) -> Option<T> {
         tokencup_sqlite_ro::open(&self.path)
             .and_then(|conn| query(&conn))
+            .or_else(|_| {
+                tokencup_sqlite_ro::open_checkpoint(&self.path).and_then(|conn| query(&conn))
+            })
             .ok()
     }
 }

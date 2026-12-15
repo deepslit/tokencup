@@ -211,6 +211,17 @@ mod tests {
         wal.push("-wal");
         assert!(std::fs::metadata(&wal)?.len() > 0);
 
+        let files = || -> std::io::Result<Vec<(std::path::PathBuf, Vec<u8>)>> {
+            let mut files = std::fs::read_dir(dir.path())?
+                .map(|entry| {
+                    let path = entry?.path();
+                    Ok((path.clone(), std::fs::read(path)?))
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            files.sort();
+            Ok(files)
+        };
+        let before = files()?;
         let routes = CcSwitchRoutes::open(&path)?.expect("route columns in the WAL");
         let adapter = SOURCES[0].adapter(None, Some(&path));
         let detection = adapter.detect()?;
@@ -219,6 +230,15 @@ mod tests {
             ids.extend(routes.page(&page?)?);
         }
         assert!(ids.values().any(|id| id == "ccs:codex:relay-record"));
+        drop(routes);
+        assert!(files()? == before);
+
+        // After a clean exit: a checkpointed WAL-mode database without sidecars.
+        Connection::open(&path)?.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        let before = files()?;
+        assert_eq!(before.len(), 1);
+        assert!(CcSwitchRoutes::open(&path)?.is_some());
+        assert!(files()? == before);
         Ok(())
     }
 }

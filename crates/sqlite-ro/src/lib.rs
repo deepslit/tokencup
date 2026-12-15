@@ -6,7 +6,7 @@
 //! writing or deleting any file of the other app, on every OS.
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,41 +16,83 @@ pub mod wal_vfs;
 
 const FLAGS: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY.union(OpenFlags::SQLITE_OPEN_URI);
 
-/// Opens another app's database read-only.
+/// Opens another app's database read-only. Nothing in its folder is created, written or
+/// deleted, and the connection keeps temporary data in memory.
 ///
-/// When its `-wal` and `-shm` files both exist, the connection reads the WAL too, through a
-/// read-only index ([`wal_vfs`], `readonly_shm=1`), and holds a read transaction from the
-/// start: every query sees the same snapshot until the connection is dropped. Otherwise it
-/// reads the last checkpoint (`immutable=1`). A WAL that disappears or is busy while
-/// opening also falls back to the checkpoint.
+/// - WAL mode with its `-wal` and `-shm` files: reads the WAL too, through a read-only index
+///   ([`wal_vfs`], `readonly_shm=1`), in a read transaction that starts here. Every query
+///   sees the same snapshot until the connection is dropped, so open one per batch of work.
+///   If that fails (the files went away, a writer is recovering), so does this call: the
+///   caller retries later rather than read a checkpoint a writer may be changing.
+/// - WAL mode without them: no writer is running, so the last checkpoint is complete
+///   (`immutable=1`).
+/// - Rollback journal: a normal locked read-only connection through [`wal_vfs`], which
+///   can't open a journal, so a pending rollback fails instead of being written.
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
-    let absolute =
-        std::path::absolute(path).map_err(|_| rusqlite::Error::InvalidPath(path.to_owned()))?;
-    let uri = |query: &str| -> rusqlite::Result<String> {
-        let mut uri = url::Url::from_file_path(&absolute)
-            .map_err(|_| rusqlite::Error::InvalidPath(path.to_owned()))?;
-        uri.set_query(Some(query));
-        Ok(uri.into())
-    };
-    if let Some(conn) = open_live(path, &uri("mode=ro&readonly_shm=1")?) {
-        return Ok(conn);
+    if !wal_mode(path)? {
+        return open_vfs(path, "mode=ro");
     }
-    Connection::open_with_flags(uri("mode=ro&immutable=1")?, FLAGS)
+    match (hold(&sidecar(path, "-wal")), hold(&sidecar(path, "-shm"))) {
+        (Ok(_wal), Ok(_shm)) => {
+            // On Windows the held files can't be deleted or replaced while the read starts.
+            // Elsewhere the VFS refuses to create a replacement, so the open fails instead.
+            let conn = open_vfs(path, "mode=ro&readonly_shm=1")?;
+            conn.execute_batch("BEGIN; SELECT name FROM sqlite_schema LIMIT 1")?;
+            Ok(conn)
+        }
+        // No writer has the database open. A WAL without its index (or the reverse) is
+        // left by a crash; the checkpoint is consistent without it.
+        (Err(error), _) | (_, Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+            open_checkpoint(path)
+        }
+        (Err(error), _) | (_, Err(error)) => Err(cant_open(error)),
+    }
 }
 
-fn open_live(path: &Path, uri: &str) -> Option<Connection> {
-    // On Windows the held files can't be deleted or replaced while the read starts.
-    // Elsewhere the VFS refuses to create a replacement, so the open fails instead.
-    let _wal = hold(&sidecar(path, "-wal")).ok()?;
-    let _shm = hold(&sidecar(path, "-shm")).ok()?;
-    wal_vfs::register().ok()?;
-    let conn = Connection::open_with_flags_and_vfs(uri, FLAGS, wal_vfs::NAME).ok()?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-        .ok()?;
-    conn.busy_timeout(Duration::ZERO).ok()?;
-    conn.execute_batch("BEGIN; SELECT name FROM sqlite_schema LIMIT 1")
-        .ok()?;
-    Some(conn)
+/// The last checkpoint only (`immutable=1`), without locks. Consistent while no writer
+/// checkpoints at the same time: for callers that prefer a possibly stale answer over none.
+pub fn open_checkpoint(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(uri(path, "mode=ro&immutable=1")?, FLAGS)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(conn)
+}
+
+fn open_vfs(path: &Path, query: &str) -> rusqlite::Result<Connection> {
+    wal_vfs::register()?;
+    let conn = Connection::open_with_flags_and_vfs(uri(path, query)?, FLAGS, wal_vfs::NAME)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.busy_timeout(Duration::from_millis(250))?;
+    // The VFS opens no temporary files.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(conn)
+}
+
+fn uri(path: &Path, query: &str) -> rusqlite::Result<String> {
+    let absolute =
+        std::path::absolute(path).map_err(|_| rusqlite::Error::InvalidPath(path.to_owned()))?;
+    let mut uri = url::Url::from_file_path(&absolute)
+        .map_err(|_| rusqlite::Error::InvalidPath(path.to_owned()))?;
+    uri.set_query(Some(query));
+    Ok(uri.into())
+}
+
+/// Header bytes 18 and 19 are 2 for a database in WAL mode.
+fn wal_mode(path: &Path) -> rusqlite::Result<bool> {
+    let mut header = [0; 20];
+    let mut file = hold(path).map_err(cant_open)?;
+    match file.read_exact(&mut header) {
+        Ok(()) => Ok(header[18..20] == [2, 2]),
+        // Shorter than a header: empty, never written.
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(cant_open(error)),
+    }
+}
+
+fn cant_open(error: io::Error) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+        Some(format!("{:?}", error.kind())),
+    )
 }
 
 fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
@@ -190,5 +232,33 @@ mod tests {
         assert_eq!(count(&conn), 1);
         drop(conn);
         assert_eq!(count(&open(&path).unwrap()), 2);
+    }
+
+    #[test]
+    fn a_rollback_journal_database_is_read_with_locks_and_no_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("other.db");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE rows (id INTEGER PRIMARY KEY);
+                 INSERT INTO rows DEFAULT VALUES; INSERT INTO rows DEFAULT VALUES;",
+            )
+            .unwrap();
+        drop(writer);
+        let before = files(dir.path());
+        let conn = open(&path).unwrap();
+        assert_eq!(count(&conn), 2);
+        // Sorting without an index stays in memory: the VFS opens no temporary file.
+        let ids: Vec<i64> = conn
+            .prepare("SELECT id FROM rows ORDER BY -id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(ids, [2, 1]);
+        drop(conn);
+        assert!(files(dir.path()) == before);
     }
 }

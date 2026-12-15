@@ -271,6 +271,45 @@ fn cc_switch_discovery_leaves_wal_sidecars_untouched() {
 }
 
 #[test]
+fn cc_switch_discovery_creates_no_sidecars_and_reads_rows_left_in_the_wal() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("fixture.db");
+    let writer = provider_data(&path);
+    writer.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    drop(writer);
+    let sources = ProviderSources {
+        cc_switch_db: Some(path.clone()),
+        ..ProviderSources::default()
+    };
+    let secrets = MemorySecrets::default();
+    let catalog = ProviderCatalog::new(&sources, &secrets, true);
+    // Checkpointed WAL-mode database, no sidecars.
+    let before = file_hashes(temp.path());
+    assert_eq!(before.len(), 1);
+    assert_eq!(catalog.list(&ProviderData::default()).len(), 5);
+    assert!(file_hashes(temp.path()) == before);
+    // cc-switch exited without a checkpoint.
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+        .execute("DELETE FROM providers WHERE id = 'one'", [])
+        .unwrap();
+    drop(writer);
+    let before = file_hashes(temp.path());
+    assert_eq!(before.len(), 3);
+    assert_eq!(catalog.list(&ProviderData::default()).len(), 4);
+    assert!(file_hashes(temp.path()) == before);
+}
+
+#[test]
 fn manual_credentials_round_trip_and_polling_stops_when_disabled_or_replaced() {
     let sources = ProviderSources::default();
     let secrets = MemorySecrets::default();
