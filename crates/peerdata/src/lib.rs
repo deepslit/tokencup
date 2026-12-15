@@ -114,13 +114,83 @@ fn hardware_kind() -> DeviceKind {
     }
 }
 
-#[cfg(not(windows))]
+/// Every MacBook has a smart battery and no desktop Mac has one. Hardware doesn't change
+/// while the app runs, so the lookup runs once.
+#[cfg(target_os = "macos")]
 fn hardware_kind() -> DeviceKind {
-    if cfg!(target_os = "macos") {
-        DeviceKind::Desktop
-    } else {
-        DeviceKind::Unknown
+    use std::ffi::{c_char, c_void};
+
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *mut c_void;
+        fn IOServiceGetMatchingService(main_port: u32, matching: *mut c_void) -> u32;
+        fn IOObjectRelease(object: u32) -> i32;
     }
+    static KIND: OnceLock<DeviceKind> = OnceLock::new();
+    *KIND.get_or_init(|| {
+        // SAFETY: port 0 is kIOMainPortDefault. IOServiceGetMatchingService consumes the
+        // matching dictionary, and the returned service is released here.
+        unsafe {
+            let matching = IOServiceMatching(c"AppleSmartBattery".as_ptr());
+            if matching.is_null() {
+                return DeviceKind::Desktop;
+            }
+            match IOServiceGetMatchingService(0, matching) {
+                0 => DeviceKind::Desktop,
+                service => {
+                    IOObjectRelease(service);
+                    DeviceKind::Laptop
+                }
+            }
+        }
+    })
+}
+
+/// The firmware's chassis type, else a system battery. Both are world-readable sysfs files.
+#[cfg(target_os = "linux")]
+fn hardware_kind() -> DeviceKind {
+    static KIND: OnceLock<DeviceKind> = OnceLock::new();
+    *KIND.get_or_init(|| {
+        std::fs::read_to_string("/sys/class/dmi/id/chassis_type")
+            .ok()
+            .and_then(|code| code.trim().parse().ok())
+            .and_then(chassis_kind)
+            .unwrap_or_else(|| {
+                if has_system_battery(std::path::Path::new("/sys/class/power_supply")) {
+                    DeviceKind::Laptop
+                } else {
+                    DeviceKind::Unknown
+                }
+            })
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn hardware_kind() -> DeviceKind {
+    DeviceKind::Unknown
+}
+
+/// SMBIOS chassis types. Others (docking station, expansion chassis…) say nothing.
+#[cfg(any(target_os = "linux", test))]
+fn chassis_kind(code: u8) -> Option<DeviceKind> {
+    match code {
+        8..=11 | 14 | 30..=32 => Some(DeviceKind::Laptop),
+        3..=7 | 13 | 15 | 16 | 24 | 35 | 36 => Some(DeviceKind::Desktop),
+        17 | 23 | 25 | 28 | 29 => Some(DeviceKind::Server),
+        _ => None,
+    }
+}
+
+/// A battery that powers the system, not a mouse or headset battery (scope "Device").
+#[cfg(any(target_os = "linux", test))]
+fn has_system_battery(power_supply: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(power_supply) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let read = |name| std::fs::read_to_string(entry.path().join(name)).unwrap_or_default();
+        read("type").trim() == "Battery" && read("scope").trim() != "Device"
+    })
 }
 
 /// Materialize pending changes on a writable store before reporting its revision.

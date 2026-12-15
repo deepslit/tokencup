@@ -5988,6 +5988,7 @@ dependencies = [
  "jiff 0.2.46",
  "serde",
  "serde_json",
+ "tempfile",
  "tokencup-model",
  "tokencup-store",
  "windows-sys 0.101.0",
