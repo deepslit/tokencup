@@ -779,6 +779,10 @@ pub struct WidgetModules {
 #[ts(export)]
 pub struct DesktopStatus {
     pub hotkey_failed: bool,
+    /// The failure is the session, not the shortcut: global shortcuts don't work for apps
+    /// like Tokencup in a Wayland session. Implies `hotkey_failed`.
+    #[serde(default)]
+    pub hotkey_unsupported: bool,
     pub active_hotkey: Option<String>,
     pub startup_failed: bool,
     // Null when the OS did not confirm the actual state.

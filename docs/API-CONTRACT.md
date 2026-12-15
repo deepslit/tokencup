@@ -69,7 +69,7 @@ The model id in `UsageEvent`, request detail, prices, rollups and sync denotes a
 | `get_price_status` | – | `PriceStatus` | price table status, unlisted models, manual prices, < 20 ms (0.29.0) |
 | `refresh_prices` | – | `PriceStatus` | "立即更新"; fetches now unless `pricesOnline` is false (0.29.0) |
 | `set_manual_price` | `{ model, harness?, price: ManualPriceInput \| null }` | `PriceStatus` | null removes it (0.29.0) |
-| `get_desktop_status` | – | `DesktopStatus` | Dashboard only. Last confirmed hotkey and startup state, plus independent failure flags. Requested values remain in settings. |
+| `get_desktop_status` | – | `DesktopStatus` | Dashboard only. Last confirmed hotkey and startup state, plus independent failure flags. Requested values remain in settings. `hotkeyUnsupported` (0.1.1) marks a hotkey failure caused by the session (Linux Wayland), where no shortcut can work. |
 | `retry_desktop_settings` | – | void | Dashboard only. Retries failed OS registrations on the main thread, then read the status again. |
 | `get_update_status` | – | `UpdateStatus` | Cached in memory, main window only. |
 | `check_for_update` | – | `UpdateStatus` | Manual check includes a skipped version. |

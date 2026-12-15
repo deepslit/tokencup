@@ -1140,16 +1140,20 @@ fn shortcuts_available(linux: bool, wayland_display: Option<&std::ffi::OsStr>) -
     !linux || wayland_display.is_none_or(|display| display.is_empty())
 }
 
+fn session_shortcuts_available() -> bool {
+    shortcuts_available(
+        cfg!(target_os = "linux"),
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+    )
+}
+
 fn set_hotkey<R: Runtime>(
     app: &AppHandle<R>,
     old: Option<Shortcut>,
     requested: &str,
 ) -> Result<Option<Shortcut>, ()> {
     let shortcuts = app.global_shortcut();
-    let available = shortcuts_available(
-        cfg!(target_os = "linux"),
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-    );
+    let available = session_shortcuts_available();
     replace_shortcut(
         old,
         requested,
@@ -1217,6 +1221,7 @@ fn apply_integrations<R: Runtime>(
         let result = set_hotkey(app, old, requested);
         let mut ui = state.ui.lock().map_err(|_| "Desktop unavailable")?;
         ui.desktop.hotkey_failed = result.is_err();
+        ui.desktop.hotkey_unsupported = result.is_err() && !session_shortcuts_available();
         if let Ok(key) = result {
             ui.shortcut = key;
             ui.shortcut_pressed = false;

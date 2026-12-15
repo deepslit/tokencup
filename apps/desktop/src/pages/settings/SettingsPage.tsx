@@ -18,6 +18,7 @@ import { useDetectedPlans, useHistorySources, useQuotas, useRoi, useSettings, us
 import { DEFAULT_PALETTE, PALETTE_SWATCHES, PALETTES, paletteOf, type PaletteId } from "@/lib/palette";
 import { useOsReducedMotion } from "@/lib/motionPref";
 import { cn } from "@/lib/cn";
+import { shortcutKeys } from "@/lib/shortcuts";
 import { int, relative, usd } from "@/lib/format";
 import { ALL_HARNESSES, HARNESS, harnessMeta } from "@/lib/harness";
 import { accountPlan, isDetected, needsPrice, planPatch, removePlan } from "@/lib/plans";
@@ -537,9 +538,9 @@ function HotkeyInput({ value, onChange }: { value: string; onChange: (v: string)
     >
       {rec
         ? <span className="px-1.5">{t("settings.hotkeyRecording")}</span>
-        : !value ? t("settings.noHotkey") : value.split("+").map((k) => (
+        : !value ? t("settings.noHotkey") : shortcutKeys(value).map((k) => (
             <kbd key={k} className="rounded-[8px] bg-surface-strong px-1.5 py-0.5 font-mono text-[11px] shadow-pill">
-              {k === "CmdOrCtrl" ? "Ctrl" : k}
+              {k}
             </kbd>
           ))}
     </button>

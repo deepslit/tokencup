@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router";
 import { usePageShown } from "@/components/layout/pageReady";
 import { useDesktopStatus } from "@/data/queries";
+import { shortcutLabel } from "@/lib/shortcuts";
 import { Download } from "lucide-react";
 
 /** Only public setting names and help keywords are indexed. No account, host, folder or credential values. */
@@ -110,7 +111,7 @@ export const SettingsIndex = memo(function SettingsIndex({ active }: { active: C
             onClick={() => { setQuery(""); field.current?.focus(); }}>
             <X size={14} />
           </button>
-        ) : <kbd className="text-[10px]">Ctrl F</kbd>}
+        ) : <kbd className="text-[10px]">{shortcutLabel("CmdOrCtrl+F", undefined, " ")}</kbd>}
       </div>
       <nav aria-label={t("settings.categories")} className="mt-3 flex flex-col gap-0.5">
         {list.map(({ id, title, icon: Icon, hint }) => (

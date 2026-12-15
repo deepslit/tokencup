@@ -3,6 +3,7 @@ import { AlertTriangle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { qk, useDesktopStatus, useSettingsStatus } from "@/data/queries";
 import { source } from "@/data/source";
+import { shortcutLabel } from "@/lib/shortcuts";
 
 const retryKey = ["desktop-settings-retry"];
 
@@ -27,11 +28,13 @@ export function DesktopWarning({ kind }: { kind: "hotkey" | "startup" }) {
       <AlertTriangle className="shrink-0 text-warn" size={16} />
       <span className="min-w-0 flex-1">
         {kind === "hotkey"
-          ? t("settings.hotkeyFailed", { key: data.activeHotkey?.replace("CmdOrCtrl", "Ctrl") ?? t("settings.noHotkey") })
+          ? data.hotkeyUnsupported
+            ? t("settings.hotkeyUnsupported")
+            : t("settings.hotkeyFailed", { key: data.activeHotkey ? shortcutLabel(data.activeHotkey) : t("settings.noHotkey") })
           : t("settings.startupFailed", { state: t(`settings.${state}`) })}
         {(retry.isError || retry.isSuccess) && <span className="block">{t("settings.retryFailed")}</span>}
       </span>
-      {source().retryDesktopSettings && (
+      {source().retryDesktopSettings && !(kind === "hotkey" && data.hotkeyUnsupported) && (
         <button type="button" disabled={busy || saving || isFetching} className="glass-strong shrink-0 rounded-full px-3 py-1.5 disabled:opacity-50" onClick={() => retry.mutate()}>
           {t("pageStatus.retry")}
         </button>

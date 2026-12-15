@@ -4,4 +4,9 @@
  * Last observed OS state. The requested preferences stay in AppSettings.
  * No OS error messages, paths or credentials cross this boundary.
  */
-export type DesktopStatus = { hotkeyFailed: boolean, activeHotkey: string | null, startupFailed: boolean, activeStartup: boolean | null, };
+export type DesktopStatus = { hotkeyFailed: boolean, 
+/**
+ * The failure is the session, not the shortcut: global shortcuts don't work for apps
+ * like Tokencup in a Wayland session. Implies `hotkey_failed`.
+ */
+hotkeyUnsupported: boolean, activeHotkey: string | null, startupFailed: boolean, activeStartup: boolean | null, };
