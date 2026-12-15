@@ -15,7 +15,7 @@ projects below. Each derived file carries a header naming its origin:
 | [remocn](https://github.com/Remocn/remocn) | Animation techniques ported from Remotion components (`apps/desktop/src`); the soft blur-in timing of the download site's headline and scroll reveals (`site/style.css`, `site/index.html`) | MIT, Copyright (c) 2026 Remocn |
 | [Lobe Icons](https://github.com/lobehub/lobe-icons) (`@lobehub/icons-static-svg` 1.107.0) | Vendor and harness marks (`apps/desktop/src/assets/vendor/*.svg`, `apps/desktop/src/assets/harness/*.svg`); only `width` / `height` / `style` / `title` removed, `vendor/mimo-color.svg` assembled by Tokencup (the xiaomimimo paths in white at 70 % on a black rounded tile) | MIT, Copyright (c) 2023 LobeHub |
 | [lucide-animated](https://github.com/pqoqubbw/icons) (commit 0f99209) | Animated icon components in the dev-only gallery (`apps/desktop/src/lab/anim-icons/*.tsx`, not in production builds); import path changed, `"use client"` removed | MIT, Copyright (c) 2024-2026 pqoqubbw |
-| [Lucide](https://github.com/lucide-icons/lucide) | Icon paths used by lucide-animated and the `lucide-react` dependency | ISC, Copyright (c) 2026 Lucide Icons and Contributors; icons derived from Feather: MIT, Copyright (c) 2013-present Cole Bemis |
+| [Lucide](https://github.com/lucide-icons/lucide) | Icon paths used by lucide-animated, the `lucide-react` dependency, and the line icons inlined in the download site (`site/index.html`) | ISC, Copyright (c) 2026 Lucide Icons and Contributors; icons derived from Feather: MIT, Copyright (c) 2013-present Cole Bemis |
 
 Vendor logos (Anthropic, OpenAI, Google, Xiaomi MiMo, …) are trademarks of their owners and are used only to identify
 each vendor.

@@ -75,7 +75,7 @@
               if (!w) return;
               if (/^\s+$/.test(w)) { f.appendChild(document.createTextNode(" ")); return; }
               // Latin words stay unbroken; Chinese may break between any two characters.
-              var cjk = /[\u3000-\u9fff\uff00-\uffef]/.test(w);
+              var cjk = /[　-鿿＀-￯]/.test(w);
               var word = cjk ? document.createDocumentFragment() : document.createElement("span");
               if (!cjk) word.className = "w";
               Array.from(w).forEach(function (ch) {
@@ -95,35 +95,20 @@
     })();
     </script>
     <p class="lede">
-      <span lang="zh-CN">AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼看清。<br>支持 Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。</span>
-      <span lang="en">See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself. A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.</span>
+      <span lang="zh-CN">支持 Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。</span>
+      <span lang="en">A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.</span>
     </p>
     <div class="cta">
       <a class="btn btn-dark btn-lg" href="#download" id="hero-cta">
         <svg class="os-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zm8.5-1.2L21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>
         <span id="hero-cta-text"><span lang="zh-CN">下载 Windows 版</span><span lang="en">Download for Windows</span></span>
-        <span aria-hidden="true">→</span>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
       </a>
       <a class="btn btn-glass btn-lg" href="https://github.com/deepslit/tokencup" rel="noopener">
         <span lang="zh-CN">在 GitHub 查看源码</span><span lang="en">View on GitHub</span>
       </a>
     </div>
     <p class="cta-meta" id="hero-meta"><span data-ver>v0.1.2</span> · Windows 10 / 11 · <span lang="zh-CN">免费</span><span lang="en">Free</span></p>
-
-    <ul class="stats">
-      <li class="stat glass reveal">
-        <b><span data-count="8.7" data-dec="1">8.7</span><small>MB</small></b>
-        <span lang="zh-CN">安装包</span><span lang="en">installer</span>
-      </li>
-      <li class="stat glass reveal">
-        <b><span data-count="0.1" data-dec="1">0.1</span><small>%</small></b>
-        <span lang="zh-CN">空闲时只占单个核心</span><span lang="en">of one CPU core when idle</span>
-      </li>
-      <li class="stat glass reveal">
-        <b><span data-count="8" data-dec="0">8</span><small lang="zh-CN">毫秒</small><small lang="en">ms</small></b>
-        <span lang="zh-CN">查出 30 天用量</span><span lang="en">for 30 days of usage</span>
-      </li>
-    </ul>
 
     <figure class="shot hero-shot glass reveal">
       <img lang="zh-CN" src="img/hero-zh.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Tokencup 总览和浮窗">
@@ -137,72 +122,98 @@
     </p>
   </section>
 
-  <section class="section" id="features">
-    <div class="head reveal">
-      <p class="kicker"><span lang="zh-CN">更进一步</span><span lang="en">Where Tokencup goes further</span></p>
-      <h2><span lang="zh-CN">不只是花了多少钱，<br>还有额度花在了哪</span><span lang="en">Not just what it cost,<br>but where the limit went</span></h2>
-    </div>
-
-    <article class="row reveal">
-      <div class="row-text">
-        <span class="pill p-purple">01</span>
-        <h3><span lang="zh-CN">看清额度花在哪</span><span lang="en">See what used up your limit</span></h3>
-        <p><span lang="zh-CN">除了金额，Tokencup 还会算出每个项目、每次会话、每个模型用掉了<strong>周额度的百分之几</strong>，比如“这个项目用掉了 Claude 本周约 29% 的额度”。</span><span lang="en">Next to the dollar cost, Tokencup shows the <strong>share of your weekly limit</strong> each project, session and model used: “this project took about 29% of my Claude week”.</span></p>
-        <p class="sub"><span lang="zh-CN">同样是 1 美元的用量，不同模型消耗的额度可能差好几倍。Tokencup 会从你自己的用量里学出这个差别，估算都带误差范围；数据不够时会直接告诉你。</span><span lang="en">A dollar of one model can use up far more of your plan than a dollar of another. Tokencup learns those weights from your own usage. Each estimate comes with its margin of error, and when there isn't enough data yet it says so.</span></p>
+  <div class="points" id="features">
+    <section class="point">
+      <div class="point-text reveal">
+        <p class="point-kicker"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg></span><span lang="zh-CN">额度</span><span lang="en">Limits</span></p>
+        <h2><span lang="zh-CN">额度还剩多少</span><span lang="en">How much is left</span></h2>
+        <p class="point-lede"><span lang="zh-CN">所有账号的 5 小时额度和周额度放在一处，附重置倒计时。按现在的速度撑不到重置时，会标出几点用完，也可以提前发通知。</span><span lang="en">Your 5-hour and weekly windows for every account sit in one place, with reset countdowns. If the current pace will empty a window before it resets, you see the time it runs out, and you can get a notification first.</span></p>
+        <ul class="checks">
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">5 小时额度、周额度和单个模型的额度</span><span lang="en">5-hour, weekly and per-model limits</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">多个账号一起看，各自倒计时</span><span lang="en">Several accounts, each with its own countdown</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">用完之前收到通知</span><span lang="en">A notification before you run out</span></li>
+        </ul>
       </div>
-      <figure class="shot glass">
-        <img lang="zh-CN" src="img/projects-zh.webp" width="1600" height="870" loading="lazy" decoding="async" alt="每个项目用掉的周额度">
-        <img lang="en" src="img/projects-en.webp" width="1600" height="870" loading="lazy" decoding="async" alt="Share of the weekly limit for each project">
-      </figure>
-    </article>
-
-    <article class="row flip reveal">
-      <div class="row-text">
-        <span class="pill p-red">02</span>
-        <h3><span lang="zh-CN">用完之前就知道</span><span lang="en">Know before you run out</span></h3>
-        <p><span lang="zh-CN">所有账号的 5 小时额度和周额度放在一处，附重置倒计时。按现在的速度撑不到重置时，会标出几点用完，也可以提前发通知。</span><span lang="en">Your 5-hour and weekly windows for every account sit in one place, with reset countdowns. If the current pace will empty a window before it resets, you see the time it runs out, and you can get a notification first.</span></p>
-      </div>
-      <figure class="shot glass">
+      <figure class="shot glass reveal">
         <img lang="zh-CN" src="img/quota-zh.webp" width="1600" height="660" loading="lazy" decoding="async" alt="剩余额度、用完时间预测和各模型的额度消耗">
         <img lang="en" src="img/quota-en.webp" width="1600" height="660" loading="lazy" decoding="async" alt="Remaining quota with a forecast, and how fast each model uses quota">
       </figure>
-    </article>
+    </section>
 
-    <article class="row reveal">
-      <div class="row-text">
-        <span class="pill p-orange">03</span>
-        <h3><span lang="zh-CN">写代码时随时瞄一眼</span><span lang="en">Keep an eye on it while you work</span></h3>
-        <p><span lang="zh-CN">浮窗始终置顶，有三种大小，显示实时输出速度、正在跑的会话、各订阅剩余额度和今日花费。按 <kbd>Ctrl+Shift+U</kbd> 显示或隐藏。另外还有托盘图标和终端状态栏命令。</span><span lang="en">The floating widget stays on top in three sizes: live output speed, running sessions, what is left on each plan and today's cost. <kbd>Ctrl+Shift+U</kbd> shows or hides it. There is also a tray icon and a status line command for your terminal.</span></p>
+    <section class="point flip">
+      <div class="point-text reveal">
+        <p class="point-kicker"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M3 5a2 2 0 0 0 2 2h3"/><path d="M3 3v13a2 2 0 0 0 2 2h3"/></svg></span><span lang="zh-CN">项目</span><span lang="en">Projects</span></p>
+        <h2><span lang="zh-CN">花在了哪里</span><span lang="en">Where it went</span></h2>
+        <p class="point-lede"><span lang="zh-CN">除了金额，Tokencup 还会算出每个项目、每次会话、每个模型用掉了<strong>周额度的百分之几</strong>，比如“这个项目用掉了 Claude 本周约 29% 的额度”。</span><span lang="en">Next to the dollar cost, Tokencup shows the <strong>share of your weekly limit</strong> each project, session and model used: “this project took about 29% of my Claude week”.</span></p>
+        <ul class="checks">
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">不同工具的用量合在一起看</span><span lang="en">All your tools in one view</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">git worktree 自动归到原仓库，也可以合并、改名或隐藏项目</span><span lang="en">Worktrees count toward their repository; merge, rename or hide projects</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">各模型的额度消耗从你自己的用量里学出，估算带误差范围</span><span lang="en">How fast each model uses your plan is learned from your own usage, with a margin of error</span></li>
+        </ul>
       </div>
-      <figure class="shot glass">
+      <figure class="shot glass reveal">
+        <img lang="zh-CN" src="img/projects-zh.webp" width="1600" height="870" loading="lazy" decoding="async" alt="每个项目用掉的周额度">
+        <img lang="en" src="img/projects-en.webp" width="1600" height="870" loading="lazy" decoding="async" alt="Share of the weekly limit for each project">
+      </figure>
+    </section>
+
+    <section class="point">
+      <div class="point-text reveal">
+        <p class="point-kicker"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/></svg></span><span lang="zh-CN">浮窗和托盘</span><span lang="en">Widget and tray</span></p>
+        <h2><span lang="zh-CN">随时看一眼</span><span lang="en">Always in view</span></h2>
+        <p class="point-lede"><span lang="zh-CN">浮窗始终置顶，有三种大小，显示实时输出速度、正在跑的会话、各订阅剩余额度和今日花费。</span><span lang="en">The floating widget stays on top in three sizes: live output speed, running sessions, what is left on each plan and today's cost.</span></p>
+        <ul class="checks">
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">按 <kbd>Ctrl+Shift+U</kbd> 显示或隐藏</span><span lang="en"><kbd>Ctrl+Shift+U</kbd> shows or hides it</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">可调透明度、鼠标穿透，全屏时自动隐藏</span><span lang="en">Adjustable opacity and click-through, hidden over full-screen apps</span></li>
+          <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span lang="zh-CN">另外还有托盘图标</span><span lang="en">There is a tray icon too</span></li>
+        </ul>
+      </div>
+      <figure class="shot glass reveal">
         <img lang="zh-CN" src="img/widget-zh.webp" width="1600" height="480" loading="lazy" decoding="async" alt="三种大小的浮窗">
         <img lang="en" src="img/widget-en.webp" width="1600" height="480" loading="lazy" decoding="async" alt="The floating widget in three sizes">
       </figure>
-    </article>
+    </section>
 
-    <article class="row flip reveal">
-      <div class="row-text">
-        <span class="pill p-purple">04</span>
-        <h3><span lang="zh-CN">算算订阅值不值</span><span lang="en">Find out if the plan pays off</span></h3>
-        <p><span lang="zh-CN">每个账单周期都会对比：你付了多少订阅费，同样的用量按 API 价要花多少。</span><span lang="en">Each billing cycle compares what you paid with what the same usage would cost at API prices.</span></p>
-      </div>
-      <figure class="shot glass">
-        <img lang="zh-CN" src="img/payback-zh.webp" width="1600" height="800" loading="lazy" decoding="async" alt="每个账单周期的回本情况">
-        <img lang="en" src="img/payback-en.webp" width="1600" height="800" loading="lazy" decoding="async" alt="Payback for each billing cycle">
-      </figure>
-    </article>
-
-    <article class="row reveal">
-      <div class="row-text">
-        <span class="pill p-red">05</span>
+    <section class="point flip">
+      <div class="point-text reveal">
+        <p class="point-kicker"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 17h3v2a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1v-3a3.16 3.16 0 0 0 2-2h1a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1h-1a5 5 0 0 0-2-4V3a4 4 0 0 0-3.2 1.6l-.3.4H11a6 6 0 0 0-6 6v1a5 5 0 0 0 2 4v3a1 1 0 0 0 1 1h2a1 1 0 0 0 1-1z"/><path d="M16 10h.01"/><path d="M2 8v1a2 2 0 0 0 2 2h1"/></svg></span><span lang="zh-CN">回本和年度总结</span><span lang="en">Payback and your year</span></p>
+        <h2><span lang="zh-CN">值不值</span><span lang="en">Is it worth it</span></h2>
+        <p class="point-lede"><span lang="zh-CN">每个账单周期都会对比：你付了多少订阅费，同样的用量按 API 价要花多少。</span><span lang="en">Each billing cycle compares what you paid with what the same usage would cost at API prices.</span></p>
         <h3><span lang="zh-CN">回顾你的一年</span><span lang="en">Look back on your year</span></h3>
-        <p><span lang="zh-CN">任意一周、一个月或自选时间段，都能生成分享卡片。每年 12 月 1 日到 1 月 31 日开放“Vibecoding 年度总结”，测出你是 16 种编程人格里的哪一种，还能导出海报。分享前可以隐藏金额和项目名。</span><span lang="en">Make a shareable card for any week, month or custom range. From December 1 to January 31, Vibecoding Wrapped turns your year into a story, with one of 16 coder types and a poster. You can hide amounts and project names before sharing.</span></p>
+        <p class="point-sub"><span lang="zh-CN">任意一周、一个月或自选时间段，都能生成分享卡片。每年 12 月 1 日到 1 月 31 日开放“Vibecoding 年度总结”，测出你是 16 种编程人格里的哪一种，还能导出海报。分享前可以隐藏金额和项目名。</span><span lang="en">Make a shareable card for any week, month or custom range. From December 1 to January 31, Vibecoding Wrapped turns your year into a story, with one of 16 coder types and a poster. You can hide amounts and project names before sharing.</span></p>
       </div>
-      <figure class="shot glass">
-        <img lang="zh-CN" src="img/wrapped-zh.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Vibecoding 年度总结中的四页">
-        <img lang="en" src="img/wrapped-en.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Four pages of Vibecoding Wrapped">
-      </figure>
-    </article>
+      <div class="stack reveal">
+        <figure class="shot glass">
+          <img lang="zh-CN" src="img/payback-zh.webp" width="1600" height="800" loading="lazy" decoding="async" alt="每个账单周期的回本情况">
+          <img lang="en" src="img/payback-en.webp" width="1600" height="800" loading="lazy" decoding="async" alt="Payback for each billing cycle">
+        </figure>
+        <figure class="shot glass">
+          <img lang="zh-CN" src="img/wrapped-zh.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Vibecoding 年度总结中的四页">
+          <img lang="en" src="img/wrapped-en.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Four pages of Vibecoding Wrapped">
+        </figure>
+      </div>
+    </section>
+  </div>
+
+  <section class="section" id="also">
+    <div class="head reveal">
+      <p class="kicker"><span lang="zh-CN">还有这些</span><span lang="en">Also included</span></p>
+      <h2><span lang="zh-CN">一个看板，全部看清</span><span lang="en">One dashboard for all of it</span></h2>
+    </div>
+    <ul class="also glass reveal">
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg><div><h3><span lang="zh-CN">用量和花费</span><span lang="en">Usage and cost</span></h3><p><span lang="zh-CN">花费、Token、请求数、缓存命中率和错误率，可和上一段时间对比</span><span lang="en">Cost, tokens, requests, cache hits and error rate, compared with the period before</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/><path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1"/></svg><div><h3><span lang="zh-CN">会话</span><span lang="en">Sessions</span></h3><p><span lang="zh-CN">按标题、项目或模型搜索，看时间线，以及 AI 干了多久、等了你多久</span><span lang="en">Search by title, project or model. See a timeline, and how long the agent worked or waited for you</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg><div><h3><span lang="zh-CN">实时状态</span><span lang="en">Live activity</span></h3><p><span lang="zh-CN">输出速度、上下文用量、缓存剩余时间，以及每个工具的 CPU 和内存</span><span lang="en">Output speed, context used, cache time left, and CPU and memory per tool</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14.66V17a1 1 0 0 1-1 1 2 2 0 0 0-2 2v2"/><path d="M14 14.66V17a1 1 0 0 0 1 1 2 2 0 0 1 2 2v2"/><path d="M17.916 10H19.5A2.5 2.5 0 0 0 22 7.5V5a1 1 0 0 0-1-1h-3"/><path d="M4 22h16"/><path d="M6 9a6 6 0 0 0 12 0V3a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1z"/><path d="M6.084 10H4.5A2.5 2.5 0 0 1 2 7.5V5a1 1 0 0 1 1-1h3"/></svg><div><h3><span lang="zh-CN">模型榜</span><span lang="en">Models</span></h3><p><span lang="zh-CN">对比花费、输出速度、首字延迟和错误率，看出模型是不是比上周慢了</span><span lang="en">Compare cost, speed, time to first token and error rate, and see whether a model got slower</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></svg><div><h3><span lang="zh-CN">预算和提醒</span><span lang="en">Budgets and alerts</span></h3><p><span lang="zh-CN">每日、每月预算，额度快用完时收到通知</span><span lang="en">Daily and monthly budgets, and a notification when a limit runs low</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg><div><h3><span lang="zh-CN">API Key 余额</span><span lang="en">API-key balances</span></h3><p><span lang="zh-CN">Kimi、GLM、MiniMax、DeepSeek、OpenRouter 等平台的套餐和余额</span><span lang="en">Plans and balances from Kimi, GLM, MiniMax, DeepSeek, OpenRouter and others</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg><div><h3><span lang="zh-CN">价格</span><span lang="en">Prices</span></h3><p><span lang="zh-CN">公开价格表，每天检查更新；中转站和私有模型可以自己填价格</span><span lang="en">A public price table, checked daily. Set your own prices for relays and private models</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><div><h3><span lang="zh-CN">终端状态栏</span><span lang="en">Terminal status line</span></h3><p><span lang="zh-CN">在 Claude Code 状态栏、tmux 或命令提示符里显示今日花费和额度</span><span lang="en">Today's cost and limits in Claude Code's status line, tmux or your prompt</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg><div><h3><span lang="zh-CN">多台电脑</span><span lang="en">Several computers</span></h3><p><span lang="zh-CN">6 位数字配对，用量汇总在你自己的网络里加密直传，不需要服务器</span><span lang="en">Pair with a 6-digit code. Summaries sync directly over your own network, encrypted, without a server</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg><div><h3><span lang="zh-CN">以前的记录</span><span lang="en">Your earlier history</span></h3><p><span lang="zh-CN">导入 cc-switch、Token Monitor、TokenTracker、codeburn 等的历史，不会重复计算</span><span lang="en">Imports records from cc-switch, Token Monitor, TokenTracker, codeburn and more, and counts nothing twice</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M16 2v3"/><path d="M3 9h18"/><path d="M8 2v3"/><path d="M17 13h-6"/><path d="M13 17H7"/><path d="M7 13h.01"/><path d="M17 17h.01"/></svg><div><h3><span lang="zh-CN">用量总结</span><span lang="en">Recaps</span></h3><p><span lang="zh-CN">任意一天、一周、一个月、一季度或一年的总结和分享卡片</span><span lang="en">A summary and share card for any day, week, month, quarter or year</span></p></div></li>
+      <li><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"/><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/></svg><div><h3><span lang="zh-CN">外观</span><span lang="en">Looks</span></h3><p><span lang="zh-CN">浅色和深色主题、三套配色、中英文界面，<kbd>Ctrl+K</kbd> 快速跳转</span><span lang="en">Light and dark themes, three palettes, English and Chinese, and <kbd>Ctrl+K</kbd> to jump anywhere</span></p></div></li>
+    </ul>
   </section>
 
   <section class="dark" id="performance">
@@ -231,30 +242,12 @@
     </div>
   </section>
 
-  <section class="section" id="all">
+  <section class="section" id="tools">
     <div class="head reveal">
-      <p class="kicker"><span lang="zh-CN">功能一览</span><span lang="en">Everything in one place</span></p>
-      <h2><span lang="zh-CN">一个看板，全部看清</span><span lang="en">One dashboard for all of it</span></h2>
+      <p class="kicker"><span lang="zh-CN">支持的工具</span><span lang="en">Supported tools</span></p>
+      <h2><span lang="zh-CN">17 个 AI 编程工具</span><span lang="en">17 AI coding tools</span></h2>
     </div>
-    <ul class="grid">
-      <li class="card wide reveal"><i>📊</i><h3><span lang="zh-CN">用量和花费</span><span lang="en">Usage and cost</span></h3><p><span lang="zh-CN">花费、Token、请求数、缓存命中率和错误率，可和上一段时间对比</span><span lang="en">Cost, tokens, requests, cache hits and error rate, compared with the period before</span></p></li>
-      <li class="card wide reveal"><i>📁</i><h3><span lang="zh-CN">项目</span><span lang="en">Projects</span></h3><p><span lang="zh-CN">每个项目的花费、Token、趋势和模型，不同工具合在一起看，worktree 自动归到原仓库</span><span lang="en">Cost, tokens, trend and models per project, across all your tools. Worktrees count toward their repository</span></p></li>
-      <li class="card reveal"><i>💬</i><h3><span lang="zh-CN">会话</span><span lang="en">Sessions</span></h3><p><span lang="zh-CN">按标题、项目或模型搜索，看时间线，以及 AI 干了多久、等了你多久</span><span lang="en">Search by title, project or model. See a timeline, and how long the agent worked or waited for you</span></p></li>
-      <li class="card reveal"><i>⚡</i><h3><span lang="zh-CN">实时状态</span><span lang="en">Live activity</span></h3><p><span lang="zh-CN">输出速度、正在跑的会话、上下文用量、缓存剩余时间，以及每个工具的 CPU 和内存</span><span lang="en">Output speed, running sessions, context used, cache time left, and CPU and memory per tool</span></p></li>
-      <li class="card reveal"><i>🏆</i><h3><span lang="zh-CN">模型榜</span><span lang="en">Models</span></h3><p><span lang="zh-CN">对比花费、输出速度、首字延迟和错误率，看出模型是不是比上周慢了</span><span lang="en">Compare cost, speed, time to first token and error rate, and see whether a model got slower</span></p></li>
-      <li class="card reveal"><i>⏳</i><h3><span lang="zh-CN">额度和余额</span><span lang="en">Limits and balances</span></h3><p><span lang="zh-CN">多个账号的 5 小时、周额度和单模型额度，附重置倒计时；API Key 套餐和余额</span><span lang="en">5-hour, weekly and per-model limits for several accounts with countdowns, plus API-key plans and balances</span></p></li>
-      <li class="card reveal"><i>🔔</i><h3><span lang="zh-CN">预算和提醒</span><span lang="en">Budgets and alerts</span></h3><p><span lang="zh-CN">每日、每月预算，额度快用完时收到通知</span><span lang="en">Daily and monthly budgets, and a notification when a limit runs low</span></p></li>
-      <li class="card reveal"><i>💵</i><h3><span lang="zh-CN">价格</span><span lang="en">Prices</span></h3><p><span lang="zh-CN">公开价格表，每天检查更新；中转站和私有模型可以自己填价格</span><span lang="en">A public price table, checked daily. Set your own prices for relays and private models</span></p></li>
-      <li class="card reveal"><i>📌</i><h3><span lang="zh-CN">浮窗和托盘</span><span lang="en">Widget and tray</span></h3><p><span lang="zh-CN">始终置顶，三种大小，可调透明度、鼠标穿透、快捷键呼出，全屏时自动隐藏</span><span lang="en">Always on top, three sizes, opacity, click-through, a hotkey, and it hides over full-screen apps</span></p></li>
-      <li class="card reveal"><i>⌨️</i><h3><span lang="zh-CN">终端</span><span lang="en">Terminal</span></h3><p><span lang="zh-CN">在 Claude Code 状态栏、tmux 或命令提示符里显示今日花费和额度</span><span lang="en">Today's cost and limits in Claude Code's status line, tmux or your prompt</span></p></li>
-      <li class="card reveal"><i>🖥️</i><h3><span lang="zh-CN">多台电脑</span><span lang="en">Several computers</span></h3><p><span lang="zh-CN">6 位数字配对，用量汇总在你自己的网络里加密直传，不需要服务器</span><span lang="en">Pair with a 6-digit code. Summaries sync directly over your own network, encrypted, without a server</span></p></li>
-      <li class="card reveal"><i>📥</i><h3><span lang="zh-CN">以前的记录</span><span lang="en">Your earlier history</span></h3><p><span lang="zh-CN">导入 cc-switch、Token Monitor、TokenTracker、codeburn 等的历史，不会重复计算</span><span lang="en">Imports records from cc-switch, Token Monitor, TokenTracker, codeburn and more, and counts nothing twice</span></p></li>
-      <li class="card reveal"><i>🎁</i><h3><span lang="zh-CN">用量总结</span><span lang="en">Recaps</span></h3><p><span lang="zh-CN">任意一天、一周、一个月、一季度或一年的总结和分享卡片</span><span lang="en">A summary and share card for any day, week, month, quarter or year</span></p></li>
-      <li class="card reveal"><i>🎨</i><h3><span lang="zh-CN">外观</span><span lang="en">Looks</span></h3><p><span lang="zh-CN">浅色和深色主题、三套配色、中英文界面，<kbd>Ctrl+K</kbd> 快速跳转</span><span lang="en">Light and dark themes, three palettes, English and Chinese, and <kbd>Ctrl+K</kbd> to jump anywhere</span></p></li>
-    </ul>
-
     <div class="tools glass reveal">
-      <h3><span lang="zh-CN">支持的工具</span><span lang="en">Supported tools</span></h3>
       <ul class="chips"><li>Claude Code</li><li>Codex</li><li>Antigravity</li><li>Kimi Code</li><li>Gemini CLI</li><li>OpenCode</li><li>GitHub Copilot CLI</li><li>Grok Build</li><li>Qoder</li><li>ZCode</li><li>CodeBuddy Code</li><li>CodeBuddy IDE</li><li>WorkBuddy</li><li>Pi</li><li>Oh My Pi</li><li>MCode (MiniMax)</li><li>DeepSeek Harness</li></ul>
       <p class="tools-foot"><span lang="zh-CN">额度和余额：Claude、ChatGPT / Codex、Antigravity 订阅，以及 Kimi、GLM、MiniMax、MiMo、DeepSeek、OpenRouter、硅基流动等平台的 API Key 套餐和余额。</span><span lang="en">Limits and balances: Claude, ChatGPT / Codex and Antigravity plans, plus API-key plans and balances from Kimi, GLM, MiniMax, MiMo, DeepSeek, OpenRouter, SiliconFlow and others.</span></p>
     </div>
@@ -266,11 +259,26 @@
       <h2><span lang="zh-CN">数据留在你的电脑上</span><span lang="en">It stays on your machine</span></h2>
     </div>
     <ul class="privacy">
-      <li class="card reveal"><h3><span lang="zh-CN">没有遥测，没有账号，没有云端</span><span lang="en">No telemetry, no account, no cloud</span></h3><p><span lang="zh-CN">首次启动时自动找到你的工具和登录状态，不需要注册。</span><span lang="en">On first start Tokencup finds your tools and logins by itself. There is no account to create.</span></p></li>
-      <li class="card reveal"><h3><span lang="zh-CN">不保存 AI 的回复和文件内容</span><span lang="en">Replies and file contents are never stored</span></h3><p><span lang="zh-CN">会保存的有：会话标题、所在文件夹、git 分支、AI 改过的文件路径和运行过的命令名。</span><span lang="en">It keeps each session's title, its folder and git branch, the paths of files the AI edited and the names of commands it ran.</span></p></li>
-      <li class="card reveal"><h3><span lang="zh-CN">不改动其他软件的文件</span><span lang="en">Other apps' files are never changed</span></h3><p><span lang="zh-CN">只读取。登录信息只发给对应的厂商，用来查询剩余额度；Google 的登录权限从不使用。</span><span lang="en">Tokencup only reads them. Your logins go only to their own vendor, to ask how much quota is left. Your Google access is never used.</span></p></li>
+      <li class="card reveal"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.94 5.274A7 7 0 0 1 15.71 10h1.79a4.5 4.5 0 0 1 4.222 6.057"/><path d="M18.796 18.81A4.5 4.5 0 0 1 17.5 19H9A7 7 0 0 1 5.79 5.78"/><path d="m2 2 20 20"/></svg></span><h3><span lang="zh-CN">没有遥测，没有账号，没有云端</span><span lang="en">No telemetry, no account, no cloud</span></h3><p><span lang="zh-CN">首次启动时自动找到你的工具和登录状态，不需要注册。</span><span lang="en">On first start Tokencup finds your tools and logins by itself. There is no account to create.</span></p></li>
+      <li class="card reveal"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg></span><h3><span lang="zh-CN">不保存 AI 的回复和文件内容</span><span lang="en">Replies and file contents are never stored</span></h3><p><span lang="zh-CN">会保存的有：会话标题、所在文件夹、git 分支、AI 改过的文件路径和运行过的命令名。</span><span lang="en">It keeps each session's title, its folder and git branch, the paths of files the AI edited and the names of commands it ran.</span></p></li>
+      <li class="card reveal"><span class="ico-chip"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect width="8" height="5" x="14" y="17" rx="1"/><path d="M10 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2.5"/><path d="M20 17v-2a2 2 0 1 0-4 0v2"/></svg></span><h3><span lang="zh-CN">不改动其他软件的文件</span><span lang="en">Other apps' files are never changed</span></h3><p><span lang="zh-CN">只读取。登录信息只发给对应的厂商，用来查询剩余额度；Google 的登录权限从不使用。</span><span lang="en">Tokencup only reads them. Your logins go only to their own vendor, to ask how much quota is left. Your Google access is never used.</span></p></li>
     </ul>
-    <p class="center reveal"><a class="link" href="https://github.com/deepslit/tokencup/blob/main/docs/PRIVACY.md" rel="noopener"><span lang="zh-CN">隐私说明全文 →</span><span lang="en">Full privacy notes →</span></a></p>
+    <p class="center reveal"><a class="link" href="https://github.com/deepslit/tokencup/blob/main/docs/PRIVACY.md" rel="noopener"><span lang="zh-CN">隐私说明全文</span><span lang="en">Full privacy notes</span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></a></p>
+  </section>
+
+  <section class="section faq" id="faq">
+    <div class="head reveal">
+      <p class="kicker"><span lang="zh-CN">常见问题</span><span lang="en">FAQ</span></p>
+      <h2><span lang="zh-CN">常见问题</span><span lang="en">Questions</span></h2>
+    </div>
+    <details class="card reveal">
+      <summary><span lang="zh-CN">为什么百分比和厂商显示的不完全一样？</span><span lang="en">Why doesn't the percentage match my vendor's exactly?</span></summary>
+      <p><span lang="zh-CN">厂商只公布总数。Tokencup 估算的是这个总数怎么分到你的各项工作上，并把厂商的总数和自己的估算并排显示。</span><span lang="en">Vendors publish only a total. Tokencup estimates how it splits across your work and shows the vendor's total next to its own estimate.</span></p>
+    </details>
+    <details class="card reveal">
+      <summary><span lang="zh-CN">我用的是订阅，为什么会显示美元？</span><span lang="en">I pay for a subscription. Why do I see dollars?</span></summary>
+      <p><span lang="zh-CN">那是同样的用量按 API 价要花的钱，不是你的账单。</span><span lang="en">That is what the same usage would cost at API prices. You are not billed for it.</span></p>
+    </details>
   </section>
 
   <section class="section download" id="download">
@@ -304,7 +312,7 @@
       <!-- Shown as "coming soon" until release.json has a file for it, then as a preview download. -->
       <div class="plat glass soon" data-os="macos">
         <div class="plat-head">
-          <svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5V16H4zM6 6v8h12V6zM2 17h20l-1 2.2a1.5 1.5 0 0 1-1.4.8H4.4a1.5 1.5 0 0 1-1.4-.8z"/></svg>
+          <span class="plat-ico line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></svg></span>
           <div>
             <h3>macOS</h3>
             <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
@@ -332,7 +340,7 @@
       <!-- Shown as "coming soon" until release.json has a file for it, then as a preview download. -->
       <div class="plat glass soon" data-os="linux">
         <div class="plat-head">
-          <svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v12h16V6zm2.3 2.3 3.4 3.2-3.4 3.2-1.1-1.1 2.2-2.1-2.2-2.1zM11 14h6v1.5h-6z"/></svg>
+          <span class="plat-ico line"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span>
           <div>
             <h3>Linux</h3>
             <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
@@ -364,19 +372,8 @@
       <a href="https://github.com/deepslit/tokencup/releases" rel="noopener"><span lang="zh-CN">全部版本</span><span lang="en">All releases</span></a>
     </p>
   </section>
-
-  <section class="section faq" id="faq">
-    <div class="head reveal"><p class="kicker"><span lang="zh-CN">常见问题</span><span lang="en">FAQ</span></p></div>
-    <details class="card reveal">
-      <summary><span lang="zh-CN">为什么百分比和厂商显示的不完全一样？</span><span lang="en">Why doesn't the percentage match my vendor's exactly?</span></summary>
-      <p><span lang="zh-CN">厂商只公布总数。Tokencup 估算的是这个总数怎么分到你的各项工作上，并把厂商的总数和自己的估算并排显示。</span><span lang="en">Vendors publish only a total. Tokencup estimates how it splits across your work and shows the vendor's total next to its own estimate.</span></p>
-    </details>
-    <details class="card reveal">
-      <summary><span lang="zh-CN">我用的是订阅，为什么会显示美元？</span><span lang="en">I pay for a subscription. Why do I see dollars?</span></summary>
-      <p><span lang="zh-CN">那是同样的用量按 API 价要花的钱，不是你的账单。</span><span lang="en">That is what the same usage would cost at API prices. You are not billed for it.</span></p>
-    </details>
-  </section>
 </main>
+
 
 <footer class="foot">
   <div class="foot-inner">
