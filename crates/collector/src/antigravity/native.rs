@@ -327,9 +327,6 @@ pub(super) struct Cursor {
     /// number of reads that looked for it.
     #[serde(default)]
     generation_pending: BTreeMap<i64, u8>,
-    /// Whether the steps read before forks were recognised have been checked for them.
-    #[serde(default)]
-    forks_checked: bool,
     pub steps: BTreeMap<u64, NativeStep>,
     pub started_ms: Option<i64>,
     pub more: bool,
@@ -338,11 +335,6 @@ pub(super) struct Cursor {
 impl Cursor {
     pub(super) fn has_new_exports(&self, exported: &BTreeSet<i64>) -> bool {
         !exported.is_subset(&self.exported)
-    }
-
-    /// Whether copied fork steps are known to be marked in this cursor.
-    pub(super) fn forks_checked(&self) -> bool {
-        self.forks_checked || self.recent.is_empty()
     }
 
     /// The last native step read, if any.
@@ -382,6 +374,10 @@ fn uuid(text: &str) -> Option<u128> {
     u128::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()
 }
 
+/// Read the conversation's planner steps from `cursor` on. With `forks`, first check
+/// which exported steps a fork copied; the full read runs only once that check is
+/// done and time is left, and `None` says it did not run. The check keeps its progress
+/// in `forks` even when the read fails.
 pub(super) fn planner_steps(
     path: &Path,
     interrupt: &AntigravityInterrupt,
@@ -389,9 +385,16 @@ pub(super) fn planner_steps(
     session: &str,
     cursor: &mut Cursor,
     exported: BTreeSet<i64>,
-) -> Result<BTreeSet<u64>, ReadError> {
+    forks: Option<&mut ForkCheck>,
+) -> Result<Option<BTreeSet<u64>>, ReadError> {
     database::read(path, interrupt, reads, |db, limit| {
         let transaction = db.transaction()?;
+        if let Some(forks) = forks {
+            forks.scan(&transaction, limit, session)?;
+            if !forks.done() || limit.nearing_deadline() {
+                return Ok(None);
+            }
+        }
         let planner = Planner {
             db: &transaction,
             limit,
@@ -400,8 +403,94 @@ pub(super) fn planner_steps(
         };
         let changed = planner.read(cursor)?;
         cursor.exported = exported;
-        Ok(changed)
+        Ok(Some(changed))
     })
+}
+
+/// A light check of which planner steps a fork copied from another conversation. It
+/// reads only the small step metadata, never generation records, so it covers a long
+/// conversation in one or a few slices while the full read takes many.
+#[derive(Debug)]
+pub(super) struct ForkCheck {
+    /// Planner steps up to this index have been checked.
+    pub through: i64,
+    /// The last planner step to check.
+    pub target: i64,
+    /// Copied steps found.
+    pub foreign: BTreeSet<u64>,
+}
+
+impl ForkCheck {
+    pub(super) fn new(through: i64, target: i64) -> Self {
+        Self {
+            through,
+            target,
+            foreign: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.through >= self.target
+    }
+
+    fn scan(&mut self, db: &Connection, limit: &ReadLimit, session: &str) -> Result<(), ReadError> {
+        if self.done() {
+            return Ok(());
+        }
+        let mut query = match db.prepare(
+            "SELECT idx, metadata FROM steps WHERE step_type=15 AND idx>?1 AND idx<=?2 ORDER BY idx",
+        ) {
+            Err(error) if schema_gap(&error) => {
+                self.through = self.target;
+                return Ok(());
+            }
+            result => result?,
+        };
+        let mut rows = query.query([self.through, self.target])?;
+        let mut read = 0;
+        while let Some(row) = rows.next()? {
+            read += 1;
+            limit.check()?;
+            let idx: i64 = row.get(0)?;
+            let foreign = match row.get_ref(1)? {
+                ValueRef::Blob(data) => StepMetadata::decode(data)
+                    .ok()
+                    .and_then(|metadata| metadata.generation)
+                    .is_some_and(|reference| is_foreign(session, &reference.source_session)),
+                _ => false,
+            };
+            if foreign {
+                if let Ok(index) = u64::try_from(idx) {
+                    self.foreign.insert(index);
+                }
+            }
+            self.through = idx;
+            if limit.nearing_deadline() || slice_ends(read, true) {
+                return Ok(());
+            }
+        }
+        self.through = self.target;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Rows per slice of the full read and of the fork check, so tests can make a
+    /// small database take as many slices as a long conversation does.
+    pub(super) static SLICE_ROWS: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((usize::MAX, usize::MAX)) };
+}
+
+#[cfg(test)]
+fn slice_ends(read: usize, fork_check: bool) -> bool {
+    let (full, check) = SLICE_ROWS.with(std::cell::Cell::get);
+    read >= if fork_check { check } else { full }
+}
+
+#[cfg(not(test))]
+fn slice_ends(_: usize, _: bool) -> bool {
+    false
 }
 
 struct Planner<'a> {
@@ -433,10 +522,6 @@ impl Planner<'_> {
             changed.extend(cursor.steps.keys().copied());
             *cursor = Cursor::default();
             frontier = -1;
-        }
-        if !cursor.forks_checked {
-            self.check_forks(cursor, frontier, &mut changed)?;
-            cursor.forks_checked = true;
         }
 
         // Native steps have no revision time. Revisit unfinished steps, the recent
@@ -472,7 +557,9 @@ impl Planner<'_> {
         }
 
         let mut rows = new_steps.query([frontier])?;
+        let mut read = 0;
         while let Some(row) = rows.next()? {
+            read += 1;
             let idx = row.get(0)?;
             self.capture(row, idx, cursor, &mut changed)?;
             cursor.recent.push_back(idx);
@@ -482,57 +569,12 @@ impl Planner<'_> {
             frontier = idx;
             // A successful slice can advance the cursor before the hard deadline.
             // An interrupted slice is discarded by the caller as a unit.
-            if self.limit.nearing_deadline() {
+            if self.limit.nearing_deadline() || slice_ends(read, false) {
                 break;
             }
         }
         cursor.more = frontier < last;
         Ok(changed)
-    }
-
-    /// Cursors saved before forks were recognised kept a fork's copied steps as
-    /// local. Mark them once, from the small step metadata only.
-    fn check_forks(
-        &self,
-        cursor: &mut Cursor,
-        frontier: i64,
-        changed: &mut BTreeSet<u64>,
-    ) -> Result<(), ReadError> {
-        if frontier < 0 || cursor.steps.is_empty() {
-            return Ok(());
-        }
-        let mut query = self
-            .db
-            .prepare("SELECT idx, metadata FROM steps WHERE step_type=15 AND idx<=?1")?;
-        let mut rows = query.query([frontier])?;
-        while let Some(row) = rows.next()? {
-            self.limit.check()?;
-            let idx: i64 = row.get(0)?;
-            let Some(step) = u64::try_from(idx)
-                .ok()
-                .and_then(|index| cursor.steps.get_mut(&index))
-                .filter(|step| !step.foreign)
-            else {
-                continue;
-            };
-            let foreign = match row.get_ref(1)? {
-                ValueRef::Blob(data) => StepMetadata::decode(data)
-                    .ok()
-                    .and_then(|metadata| metadata.generation)
-                    .is_some_and(|reference| is_foreign(self.session, &reference.source_session)),
-                _ => false,
-            };
-            if foreign {
-                *step = NativeStep {
-                    foreign: true,
-                    tokens: None,
-                    generation: Generation::default(),
-                    ..step.clone()
-                };
-                changed.insert(idx as u64);
-            }
-        }
-        Ok(())
     }
 
     fn capture(

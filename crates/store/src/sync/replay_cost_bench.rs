@@ -636,3 +636,138 @@ fn replay_cost_of_the_0_1_4_antigravity_bump() {
         cpu * 128.0,
     );
 }
+
+/// A long conversation whose writer is still open, like one Antigravity is working in:
+/// `steps` planner steps, each with a generation record of about `generation` bytes and
+/// followed by `tools` tool steps with about 2 KB of metadata.
+fn agy_long_conversation(
+    root: &Path,
+    steps: usize,
+    generation: usize,
+    tools: usize,
+    start: i64,
+) -> rusqlite::Connection {
+    let id = agy_id(0);
+    let conn = checked(rusqlite::Connection::open(
+        root.join("conversations").join(format!("{id}.db")),
+    ));
+    checked(conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         BEGIN;",
+    ));
+    let mut transcript = String::new();
+    let context = vec![b'x'; generation];
+    let output = vec![b'y'; 2048];
+    let stride = 2 + tools as u64;
+    for turn in 0..steps {
+        let ts = start + turn as i64 * 10_000;
+        let (prompt, reply) = (stride * turn as u64, stride * turn as u64 + 1);
+        for tool in 0..tools as u64 {
+            let mut metadata = Vec::new();
+            agy_field(30, &output, &mut metadata);
+            checked(conn.execute(
+                "INSERT INTO steps VALUES (?1, 7, 3, ?2)",
+                rusqlite::params![(reply + 1 + tool) as i64, metadata],
+            ));
+        }
+        let _ = writeln!(
+            transcript,
+            r#"{{"step_index":{prompt},"type":"USER_INPUT","status":"DONE","created_at":"{}","content":"<USER_REQUEST>step {turn}</USER_REQUEST>"}}"#,
+            iso(ts),
+        );
+        let _ = writeln!(
+            transcript,
+            r#"{{"step_index":{reply},"type":"PLANNER_RESPONSE","status":"DONE","created_at":"{}","model":"gemini-4-neon-high","input_tokens":{},"cache_read_tokens":300,"output_tokens":20}}"#,
+            iso(ts + 1_000),
+            100 + turn
+        );
+        checked(conn.execute(
+            "INSERT INTO steps VALUES (?1, 15, 3, ?2)",
+            rusqlite::params![reply as i64, agy_metadata(reply, ts / 1000, &id)],
+        ));
+        let mut response = Vec::new();
+        agy_field(19, b"gemini-4-neon", &mut response);
+        let mut record = Vec::new();
+        agy_field(1, &response, &mut record);
+        // The request context the generation record carries, which the reader skips.
+        agy_field(2, &context, &mut record);
+        checked(conn.execute(
+            "INSERT INTO gen_metadata VALUES (?1, ?2)",
+            rusqlite::params![reply as i64, record],
+        ));
+    }
+    checked(conn.execute_batch("COMMIT;"));
+    let path = root
+        .join("brain")
+        .join(&id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    checked(std::fs::create_dir_all(path.parent().unwrap_or(root)));
+    checked(std::fs::write(&path, transcript));
+    conn
+}
+
+/// Passes and time until a long conversation that appears while Antigravity has it open
+/// is first published, and until all of its steps are. Passes run when the reader asks
+/// for one (or 15 s later, standing in for the writer's file events).
+///
+/// `cargo test -p tokencup-store --release --lib first_publish -- --ignored --nocapture`
+/// Optional: `TOKENCUP_AGY_STEPS` (default 8000), `TOKENCUP_AGY_GENERATION_BYTES` (16384),
+/// `TOKENCUP_AGY_TOOL_STEPS` per planner step (3), `TOKENCUP_AGY_SECONDS` (give up after,
+/// default 1800).
+#[test]
+#[ignore = "benchmark: runs for up to half an hour of paced passes"]
+fn first_publish_of_a_long_antigravity_conversation() {
+    use tokencup_collector::antigravity::AntigravitySource;
+
+    let steps = env("TOKENCUP_AGY_STEPS", 8000);
+    let generation = env("TOKENCUP_AGY_GENERATION_BYTES", 16384);
+    let tools = env("TOKENCUP_AGY_TOOL_STEPS", 3);
+    let limit = Duration::from_secs(env("TOKENCUP_AGY_SECONDS", 1800) as u64);
+    let work = checked(tempfile::tempdir());
+    let root = work.path().join("antigravity");
+    checked(std::fs::create_dir_all(root.join("conversations")));
+    let _writer = agy_long_conversation(&root, steps, generation, tools, epoch_ms() - 86_400_000);
+    let db_mb = dir_bytes(&root.join("conversations")) as f64 / 1e6;
+    let source = AntigravitySource::new(&root);
+    let mut store = checked(Store::open(work.path().join("antigravity.db")));
+    let control = ReadControl::default();
+    let started = std::time::Instant::now();
+    let cpu_before = replay_budget::thread_cpu_time().unwrap_or_default();
+    let mut passes = 0;
+    let mut first = None;
+    let events = loop {
+        passes += 1;
+        let (stats, outcome) = control.run(|| source.sync(&mut store));
+        assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+        let events: i64 = checked(
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0)),
+        );
+        if events > 0 && first.is_none() {
+            first = Some((passes, started.elapsed().as_secs_f64(), events));
+        }
+        if events >= steps as i64 || started.elapsed() >= limit {
+            break events;
+        }
+        let now = std::time::Instant::now();
+        let next = outcome
+            .retry_at
+            .unwrap_or(now + Duration::from_secs(15))
+            .min(now + Duration::from_secs(15));
+        std::thread::sleep(next.saturating_duration_since(now));
+    };
+    let cpu = (replay_budget::thread_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
+    let (first_passes, first_s, first_events) = first.unwrap_or_default();
+    println!(
+        "steps generation_bytes tool_steps db_mb first_passes first_s first_events \
+         all_passes all_s events cpu_s"
+    );
+    println!(
+        "{steps} {generation} {tools} {db_mb:.0} {first_passes} {first_s:.1} {first_events} \
+         {passes} {:.1} {events} {cpu:.2}",
+        started.elapsed().as_secs_f64()
+    );
+}

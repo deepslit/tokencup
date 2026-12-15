@@ -67,4 +67,6 @@ Backend B78.
   stored for them are removed (`replay_prunes_usage`; a conversation is published once its native read completes, and
   a conversation with no rows left is checked too). Synthetic cost, 300 conversations × 40 turns, every fifth a fork
   copying half of its parent (`replay_cost_bench.rs`, release build): 44.5 MB, 4.3 s CPU, 12 000 → 10 800 rows, about
-  4.6 min paced visible / 9.2 min hidden.
+  4.6 min paced visible / 9.2 min hidden. On a real history of ~440 conversations / 29k requests: 36.5 s CPU,
+  ~39 min paced visible / ~78 min hidden. Live reads don't wait for the full native read: a new conversation is
+  published once a light check of its step metadata has found the copied steps.

@@ -436,6 +436,11 @@ impl Runtime {
         })
     }
 
+    /// When a database that failed or is cooling down may be read again.
+    fn retry_due(&self, path: &Path) -> Option<Instant> {
+        self.lane().attempts.get(path).map(|attempt| attempt.due)
+    }
+
     fn record_read(&mut self, path: &Path, failed: bool, cooldown: bool, retry: Option<Instant>) {
         let attempts = &mut self.lane_mut().attempts;
         if !failed && !cooldown {
@@ -722,9 +727,16 @@ struct State {
     /// belongs to this conversation. A later fork finding at or after it is retracted.
     #[serde(default)]
     unconfirmed: Option<u64>,
-    /// The last publish held back steps the native read had not reached yet.
+    /// The last publish held back steps the fork check had not reached yet.
     #[serde(default)]
     held: bool,
+    /// Planner steps up to this index were checked for fork copies (step metadata only).
+    #[serde(default)]
+    forks_checked: Option<i64>,
+    /// The fork check covered the steps exported when the database was first seen.
+    /// Later steps are the conversation's own, and the full native read marks any copy.
+    #[serde(default)]
+    forks_ready: bool,
 }
 
 fn sync_conversation(
@@ -842,15 +854,18 @@ fn sync_conversation(
     // A DB still inside its cooldown keeps the last committed native cursor. A later
     // pass sees the dirty stamp even if the writer has since gone quiet. The exported
     // transcript carries the tokens, so new usage doesn't wait for the native read.
-    // A conversation's first native read also waits: a fork's transcript starts
-    // with the parent's steps, and only the native database tells them apart.
-    // So does a cursor saved before forks were recognised.
-    let native_waits = replaying
-        || conversation.logs.is_empty()
-        || state
-            .native
-            .as_ref()
-            .is_none_or(|native| !native.forks_checked());
+    // A fork's transcript starts with the parent's steps, and only the native database
+    // tells them apart. Before a conversation is first published, a light check of the
+    // step metadata finds the copies; the full read then goes on at its own pace.
+    // A replay reads the database fully before it publishes, so it needs no check.
+    if source_changed {
+        state.forks_checked = None;
+        state.forks_ready = false;
+    }
+    let fork_gate = !replaying && conversation.db.is_some() && !conversation.logs.is_empty();
+    let forks_pending = fork_gate && !state.forks_ready;
+    let native_waits = replaying || conversation.logs.is_empty() || forks_pending;
+    let mut scanned = BTreeSet::new();
     let mut native_deferred = false;
     if needs_native_read
         && conversation
@@ -931,14 +946,18 @@ fn sync_conversation(
     if source_changed {
         state.native = None;
     }
+    let mut native_skipped = false;
     if let Some(path) = conversation.db.as_ref().filter(|_| !native_deferred) {
-        let exported = steps
+        let exported: BTreeSet<i64> = steps
             .iter()
             .filter(|(_, step)| step.kind == "PLANNER_RESPONSE")
             .filter_map(|(&index, _)| i64::try_from(index).ok())
             .collect();
+        let checked = state.forks_checked.unwrap_or(-1);
+        let mut forks = forks_pending
+            .then(|| native::ForkCheck::new(checked, exported.last().copied().unwrap_or(-1)));
         let native = state.native.get_or_insert_with(native::Cursor::default);
-        let read = needs_native_read || native.has_new_exports(&exported);
+        let read = needs_native_read || native.has_new_exports(&exported) || forks.is_some();
         if read && runtime.cooling_down(path) {
             if native_waits {
                 return Ok(());
@@ -953,15 +972,63 @@ fn sync_conversation(
                     session_id,
                     native,
                     exported,
+                    forks.as_mut(),
                 )
             });
-            runtime.record_read(path, result.is_err(), true, retry);
+            let forks_done = forks.as_ref().is_none_or(native::ForkCheck::done);
+            // An unfinished fork check resumes in a second, not after the read cooldown.
+            runtime.record_read(path, result.is_err(), forks_done, retry);
+            let mut checked_now = false;
+            if let Some(forks) = &forks {
+                if forks.through > checked {
+                    checked_now = true;
+                    state.forks_checked = Some(forks.through);
+                    scanned.clone_from(&forks.foreign);
+                    // Steps the check confirmed can be published now.
+                    changed.extend(
+                        steps
+                            .range(u64::try_from(checked + 1).unwrap_or(0)..)
+                            .take_while(|(&index, _)| {
+                                i64::try_from(index).is_ok_and(|index| index <= forks.through)
+                            })
+                            .filter(|(_, step)| step.kind == "PLANNER_RESPONSE")
+                            .map(|(&index, _)| index),
+                    );
+                }
+                // A transcript with no planner step yet is checked once it has one.
+                state.forks_ready = forks.done() && forks.target >= 0;
+                if !forks.done() && result.is_ok() {
+                    crate::common::defer_read_pass(Duration::from_secs(1));
+                }
+            }
             match result {
-                Ok(read) => {
-                    changed = read;
+                Ok(Some(read)) => {
+                    changed.extend(read);
                     if native.more {
                         crate::common::defer_read_pass(READ_INTERVAL);
                     }
+                }
+                Ok(None) => native_skipped = true,
+                Err(database::ReadError::Deferred | database::ReadError::Interrupted)
+                    if checked_now && !crate::common::cancelled() =>
+                {
+                    // Keep what the fork check found. The full read starts over.
+                    native_skipped = true;
+                    state.native = committed_native(&cursor, source_changed);
+                }
+                Err(database::ReadError::Deferred | database::ReadError::Interrupted)
+                    if forks.is_some()
+                        && !crate::common::cancelled()
+                        && runtime
+                            .retry_due(path)
+                            .is_some_and(|due| due > Instant::now() + READ_INTERVAL) =>
+                {
+                    // The database can't be read for a while (it waits for a copy or
+                    // after repeated failures). Publish rather than wait: the full read
+                    // retracts any copied step it finds later.
+                    state.forks_ready = true;
+                    native_skipped = true;
+                    state.native = committed_native(&cursor, source_changed);
                 }
                 Err(database::ReadError::Deferred | database::ReadError::Interrupted) => {
                     if native_waits || crate::common::cancelled() {
@@ -983,30 +1050,41 @@ fn sync_conversation(
         }
         // Publish the exported steps with the committed native data. The stale native
         // stamp makes the next pass read the database from the committed cursor.
-        state.native = if source_changed {
-            None
-        } else {
-            cursor
-                .parser_state
-                .as_deref()
-                .and_then(|state| serde_json::from_str::<State>(state).ok())
-                .and_then(|state| state.native)
-        };
+        state.native = committed_native(&cursor, source_changed);
     }
     let native = state.native.as_ref();
     // Steps a fork copied belong to its parent. Retract the ones already published.
     let mut retract = BTreeSet::new();
-    if let Some(native) = native {
-        for &index in &changed {
-            if native.steps.get(&index).is_some_and(|step| step.foreign)
-                && state.foreign.insert(index)
-                && state.unconfirmed.is_some_and(|from| index >= from)
-            {
-                retract.insert(index);
-            }
+    let found = changed
+        .iter()
+        .copied()
+        .filter(|index| {
+            native
+                .and_then(|native| native.steps.get(index))
+                .is_some_and(|step| step.foreign)
+        })
+        .chain(scanned.iter().copied())
+        .collect::<Vec<_>>();
+    for index in found {
+        if state.foreign.insert(index) && state.unconfirmed.is_some_and(|from| index >= from) {
+            retract.insert(index);
         }
     }
-    let covered = native.and_then(native::Cursor::frontier);
+    changed.extend(&retract);
+    // Steps whose origin is known: up to the full native read, which marks copies as it
+    // goes, and up to the fork check. Before the check is done, only up to the check.
+    let checked = state
+        .forks_checked
+        .and_then(|index| u64::try_from(index).ok());
+    let frontier = native.and_then(native::Cursor::frontier);
+    let fork_hold = fork_gate && !state.forks_ready;
+    let covered = if replaying {
+        frontier
+    } else if fork_hold {
+        checked
+    } else {
+        checked.max(frontier)
+    };
     if let (Some(from), Some(covered)) = (state.unconfirmed, covered) {
         if from <= covered {
             state.unconfirmed = steps
@@ -1015,7 +1093,11 @@ fn sync_conversation(
                 .map(|(&index, _)| index);
         }
     }
-    let holding = conversation.db.is_some() && native.is_some_and(|native| native.more);
+    let holding = if replaying {
+        conversation.db.is_some() && native.is_some_and(|native| native.more)
+    } else {
+        fork_hold
+    };
     if replaying && holding {
         // A replay publishes a conversation once, after its native read completes, so
         // that the rows it does not produce again can be removed. The transcript
@@ -1099,7 +1181,9 @@ fn sync_conversation(
     state.turns = true;
     state.logs = logs;
     if !native_deferred {
-        state.native_db = native_db;
+        if !native_skipped {
+            state.native_db = native_db;
+        }
         state.native_source.clone_from(&conversation.db);
     }
     save_conversation(sink, cursor, &state, session_id, capture)?;
@@ -1212,6 +1296,21 @@ struct Coverage<'a> {
     covered: Option<u64>,
     /// The native read is unfinished. Steps after `covered` wait for it.
     holding: bool,
+}
+
+/// The native cursor as last committed, for a pass whose read did not complete.
+fn committed_native(
+    cursor: &tokencup_model::FileCursor,
+    source_changed: bool,
+) -> Option<native::Cursor> {
+    if source_changed {
+        return None;
+    }
+    cursor
+        .parser_state
+        .as_deref()
+        .and_then(|state| serde_json::from_str::<State>(state).ok())
+        .and_then(|state| state.native)
 }
 
 /// The session, its requests, and the first planner step published without the

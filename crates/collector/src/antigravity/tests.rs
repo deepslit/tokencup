@@ -295,6 +295,122 @@ fn forked_steps_are_skipped_retracted_and_never_return() {
     assert!(!fresh.events.contains_key(&event(FORK_ID, 1)));
 }
 
+/// Restores the default slice sizes when a test ends, even if it fails.
+struct SliceRows;
+
+impl SliceRows {
+    fn set(full: usize, check: usize) -> Self {
+        native::SLICE_ROWS.with(|rows| rows.set((full, check)));
+        Self
+    }
+}
+
+impl Drop for SliceRows {
+    fn drop(&mut self) {
+        native::SLICE_ROWS.with(|rows| rows.set((usize::MAX, usize::MAX)));
+    }
+}
+
+#[test]
+fn a_long_conversation_is_published_after_the_fork_check_before_its_full_read() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = ".system_generated/logs/transcript_full.jsonl";
+    write_file(
+        home.path(),
+        &format!("brain/{PARENT_ID}/{logs}"),
+        FORK_PARENT,
+    );
+    write_file(home.path(), &format!("brain/{FORK_ID}/{logs}"), FORK_CHILD);
+    let conversations = home.path().join("conversations");
+    fs::create_dir(&conversations).unwrap();
+    let _parent = native::tests::write_steps(
+        &conversations.join(format!("{PARENT_ID}.db")),
+        &[(1, PARENT_ID), (2, PARENT_ID)],
+    );
+    let _fork = native::tests::write_steps(
+        &conversations.join(format!("{FORK_ID}.db")),
+        &[(1, PARENT_ID), (2, PARENT_ID), (3, FORK_ID)],
+    );
+    let event = |session: &str, step: u64| format!("antigravity:{session}:{step}");
+    let published = |sink: &MemorySink| {
+        let mut ids: Vec<_> = sink.events.keys().cloned().collect();
+        ids.sort();
+        ids
+    };
+    let expected = [event(PARENT_ID, 1), event(PARENT_ID, 2), event(FORK_ID, 3)];
+    // Native timing of the synthetic steps; the transcript has its own times.
+    let native_ts = 1_780_387_202_100;
+
+    // One step per slice of the full read, a slice per read interval: like a database
+    // with thousands of steps. The fork check fits in one slice.
+    let _rows = SliceRows::set(1, usize::MAX);
+    let mut sink = MemorySink::default();
+    let first = AntigravitySource::new(home.path()).sync(&mut sink);
+    assert!(first.errors.is_empty(), "{first:?}");
+    assert_eq!(published(&sink), expected);
+    assert_eq!(input_total(&sink), 1800 + 400);
+    let fork_step = &sink.events[&event(FORK_ID, 3)];
+    assert_eq!(fork_step.model, "gemini-4-carbon-high");
+    assert_ne!(fork_step.ts_ms, native_ts, "the full read is not done yet");
+
+    // A fork check that needs several slices resumes a second later, not after the
+    // read cooldown, and publishes what it has confirmed so far.
+    let _rows = SliceRows::set(1, 1);
+    let source = AntigravitySource::new(home.path());
+    let control = crate::common::ReadControl::default();
+    let mut sink = MemorySink::default();
+    let mut passes = 0;
+    while published(&sink) != expected {
+        passes += 1;
+        assert!(passes <= 3, "{:?}", published(&sink));
+        let started = Instant::now();
+        let (stats, outcome) = control.run(|| source.sync(&mut sink));
+        assert!(stats.errors.is_empty(), "{stats:?}");
+        assert!(!sink.events.contains_key(&event(FORK_ID, 1)));
+        assert!(!sink.events.contains_key(&event(FORK_ID, 2)));
+        if published(&sink) != expected {
+            let retry = outcome.retry_at.expect("the check resumes");
+            assert!(retry <= started + Duration::from_millis(1500), "{retry:?}");
+            std::thread::sleep(retry.saturating_duration_since(Instant::now()));
+        }
+    }
+    assert_eq!(passes, 3);
+    assert_eq!(input_total(&sink), 1800 + 400);
+    assert_ne!(sink.events[&event(FORK_ID, 3)].ts_ms, native_ts);
+}
+
+#[test]
+fn a_fork_check_that_cannot_run_soon_does_not_hold_back_usage() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = ".system_generated/logs/transcript_full.jsonl";
+    write_file(home.path(), &format!("brain/{FORK_ID}/{logs}"), FORK_CHILD);
+    let conversations = home.path().join("conversations");
+    fs::create_dir(&conversations).unwrap();
+    let db = conversations.join(format!("{FORK_ID}.db"));
+    let writer = native::tests::write_steps(&db, &[(1, PARENT_ID), (2, PARENT_ID), (3, FORK_ID)]);
+    // A rollback-journal database is read from a copy, at most one per file in ten minutes.
+    writer.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+    drop(writer);
+    let event = |step: u64| format!("antigravity:{FORK_ID}:{step}");
+
+    let mut sink = MemorySink::default();
+    let first = AntigravitySource::new(home.path()).sync(&mut sink);
+    assert!(first.errors.is_empty(), "{first:?}");
+    assert_eq!(sink.events.keys().cloned().collect::<Vec<_>>(), [event(3)]);
+
+    // A second reader of the same file must wait ten minutes for its copy. It publishes
+    // now and leaves the copied steps for the full read to retract.
+    let mut sink = MemorySink::default();
+    let started = Instant::now();
+    let source = AntigravitySource::new(home.path());
+    let (second, _) = crate::common::ReadControl::default().run(|| source.sync(&mut sink));
+    assert!(second.errors.is_empty(), "{second:?}");
+    assert!(started.elapsed() < READ_INTERVAL);
+    let mut ids: Vec<_> = sink.events.keys().cloned().collect();
+    ids.sort();
+    assert_eq!(ids, [event(1), event(2), event(3)]);
+}
+
 #[test]
 fn reads_the_standalone_ide_and_acp_homes_once_per_conversation() {
     let tmp = tempfile::tempdir().unwrap();
