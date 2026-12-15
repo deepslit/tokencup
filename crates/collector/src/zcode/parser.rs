@@ -275,11 +275,65 @@ fn is_child(task: Option<&str>, parent: Option<&str>) -> bool {
             && !matches!(task, Some("fork" | "workflow_parent")))
 }
 
+/// Child session -> (parent session, task type of the child).
+type Parents = HashMap<String, (String, Option<String>)>;
+
+fn parents(conn: &Connection, sessions: &HashSet<String>) -> rusqlite::Result<Parents> {
+    let mut parents = HashMap::new();
+    if !(sessions.contains("id") && sessions.contains("parent_id")) {
+        return Ok(parents);
+    }
+    let mut query = conn.prepare(&format!(
+        "SELECT id, parent_id, {} FROM session WHERE parent_id IS NOT NULL AND parent_id != ''",
+        column_or_null(sessions, "task_type")
+    ))?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        if let (Some(id), Some(parent)) = (
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<String>>(1)?,
+        ) {
+            parents.insert(id, (parent, row.get(2)?));
+        }
+    }
+    Ok(parents)
+}
+
+/// Walk up from a subagent session to the first session that is not a subagent.
+/// `None` for a parent loop: the session then stays on its own.
+fn walk(parents: &Parents, session: &str, parent: &str) -> Option<String> {
+    if parent.is_empty() || parent == session {
+        return None;
+    }
+    let mut seen = HashSet::from([session]);
+    let mut current = parent;
+    while let Some((next, task)) = parents.get(current) {
+        if !is_child(task.as_deref(), Some(next)) {
+            break;
+        }
+        if !seen.insert(current) || seen.contains(next.as_str()) {
+            return None;
+        }
+        current = next;
+    }
+    Some(current.to_owned())
+}
+
+/// The top-level session of every subagent session.
+pub(super) fn subagent_roots(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    let parents = parents(conn, &columns(conn, "session")?)?;
+    Ok(parents
+        .iter()
+        .filter(|(_, (parent, task))| is_child(task.as_deref(), Some(parent)))
+        .filter_map(|(id, (parent, _))| Some((id.clone(), walk(&parents, id, parent)?)))
+        .collect())
+}
+
 /// Session parents, read once per batch and only when a subagent request is found.
 struct Tree<'a> {
     conn: &'a Connection,
     sessions: &'a HashSet<String>,
-    parents: Option<HashMap<String, (String, Option<String>)>>,
+    parents: Option<Parents>,
     metas: HashMap<String, Option<SessionMeta>>,
 }
 
@@ -295,44 +349,13 @@ impl<'a> Tree<'a> {
 
     /// The top-level session above a subagent session, or `None` for a parent loop.
     fn root(&mut self, session: &str, parent: &str) -> rusqlite::Result<Option<String>> {
-        if parent.is_empty() || parent == session {
-            return Ok(None);
-        }
         if self.parents.is_none() {
-            let mut parents = HashMap::new();
-            if self.sessions.contains("id") && self.sessions.contains("parent_id") {
-                let mut query = self.conn.prepare(&format!(
-                    "SELECT id, parent_id, {} FROM session
-                     WHERE parent_id IS NOT NULL AND parent_id != ''",
-                    column_or_null(self.sessions, "task_type")
-                ))?;
-                let mut rows = query.query([])?;
-                while let Some(row) = rows.next()? {
-                    if let (Some(id), Some(parent)) = (
-                        row.get::<_, Option<String>>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                    ) {
-                        parents.insert(id, (parent, row.get(2)?));
-                    }
-                }
-            }
-            self.parents = Some(parents);
+            self.parents = Some(parents(self.conn, self.sessions)?);
         }
-        let Some(parents) = self.parents.as_ref() else {
-            return Ok(None);
-        };
-        let mut seen = HashSet::from([session]);
-        let mut current = parent;
-        while let Some((next, task)) = parents.get(current) {
-            if !is_child(task.as_deref(), Some(next)) {
-                break;
-            }
-            if !seen.insert(current) || seen.contains(next.as_str()) {
-                return Ok(None);
-            }
-            current = next;
-        }
-        Ok(Some(current.to_owned()))
+        Ok(self
+            .parents
+            .as_ref()
+            .and_then(|parents| walk(parents, session, parent)))
     }
 
     fn meta(&mut self, id: &str, path: &Path) -> rusqlite::Result<Option<SessionMeta>> {

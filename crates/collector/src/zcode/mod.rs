@@ -21,6 +21,7 @@
 
 mod parser;
 
+use std::collections::HashMap;
 use std::path::{absolute, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,15 @@ impl ZCodeSource {
     pub fn detect() -> Option<Self> {
         let source = Self::new(dir_from_env_or_home("ZCODE_HOME", ".zcode")?);
         source.database.is_file().then_some(source)
+    }
+
+    /// The top-level session of every subagent session, read from ZCode's own database
+    /// (read-only, session table only). Empty when the database cannot be read.
+    pub(crate) fn subagent_roots(&self) -> HashMap<String, String> {
+        tokencup_sqlite_ro::open(&self.database)
+            .ok()
+            .and_then(|conn| parser::subagent_roots(&conn).ok())
+            .unwrap_or_default()
     }
 
     fn sync_database(&self, sink: &mut dyn UsageSink, stats: &mut SyncStats) -> ModelResult<()> {

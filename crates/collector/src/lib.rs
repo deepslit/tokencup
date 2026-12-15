@@ -115,6 +115,13 @@ pub fn replay_versions(harness: Harness) -> ReplayVersions {
             usage: 2,
             capture: 0,
         },
+        // Usage 1 (0.1.4): requests of subagent sessions belong to the top-level
+        // session. The one database is read again; child session rows left without
+        // usage are removed when the replay ends.
+        Harness::Zcode => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
         _ => ReplayVersions::default(),
     }
 }
@@ -125,6 +132,13 @@ pub fn replay_versions(harness: Harness) -> ReplayVersions {
 /// is read completely.
 pub fn replay_prunes_usage(harness: Harness) -> bool {
     harness == Harness::Omp
+}
+
+/// Whether a finished usage replay removes this tool's session rows that no stored
+/// request (detail or daily rollup) refers to any more, such as subagent sessions whose
+/// requests moved to their parent.
+pub fn replay_drops_empty_sessions(harness: Harness) -> bool {
+    harness == Harness::Zcode
 }
 
 fn add<S: UsageSource + 'static>(sources: &mut Vec<Box<dyn UsageSource>>, source: Option<S>) {

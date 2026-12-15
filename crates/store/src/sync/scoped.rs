@@ -351,6 +351,10 @@ fn replay_pass(
                     }
                 }
                 if !progress.pending && scope == ReplayScope::Usage {
+                    if tokencup_collector::replay_drops_empty_sessions(harness) {
+                        let dropped = storage.write(|store| store.drop_empty_sessions(harness))?;
+                        changed |= dropped != 0;
+                    }
                     storage.write(|store| {
                         crate::wrapped::advance_usage_replay_revision(&store.conn)
                     })?;
@@ -1231,6 +1235,118 @@ mod tests {
         assert_eq!(leftovers(&store)?, 0);
         // The year in review is built again.
         assert_eq!(store.wrapped_usage_replay_revision()?, 1);
+        Ok(())
+    }
+
+    /// 0.1.3 stored ZCode subagent requests under the child session and made a session
+    /// row for it. The replay moves them to the parent and drops the empty child row.
+    #[test]
+    fn usage_replay_moves_zcode_subagent_requests_to_the_parent() -> StoreResult<()> {
+        use tokencup_collector::zcode::ZCodeSource;
+        fn meta(harness: Harness, id: &str) -> SessionMeta {
+            SessionMeta {
+                harness,
+                session_id: id.into(),
+                cwd: None,
+                project_id: None,
+                git_branch: None,
+                title: None,
+                started_ms: 1_700_000_000_000,
+                last_active_ms: 1_700_000_000_000,
+                source_path: None,
+            }
+        }
+        let home = tempfile::tempdir()?;
+        let database = home.path().join("cli/db/db.sqlite");
+        std::fs::create_dir_all(database.parent().unwrap_or(home.path()))?;
+        rusqlite::Connection::open(&database)?
+            .execute_batch(include_str!("../../../../fixtures/zcode/usage.sql"))?;
+        let source = ZCodeSource::new(home.path());
+        let mut store = Store::open_in_memory()?;
+        let versions = tokencup_collector::replay_versions(Harness::Zcode);
+        assert!(prepare_replays(&mut store, Harness::Zcode, versions)?.is_empty());
+
+        // The rows of a build that kept the child session.
+        struct Child<'a>(&'a mut Store);
+        impl UsageSink for Child<'_> {
+            fn get_cursor(&self, key: &str) -> ModelResult<Option<FileCursor>> {
+                self.0.get_cursor(key)
+            }
+            fn set_cursor(&mut self, cursor: FileCursor) -> ModelResult<()> {
+                self.0.set_cursor(cursor)
+            }
+            fn upsert_session(&mut self, session: SessionMeta) -> ModelResult<()> {
+                self.0.upsert_session(session)
+            }
+            fn insert_events(&mut self, mut events: Vec<UsageEvent>) -> ModelResult<usize> {
+                for event in &mut events {
+                    if event.is_subagent && event.session_id == "s1" {
+                        event.session_id = "s2".into();
+                        event.cwd = None;
+                        self.0.upsert_session(SessionMeta {
+                            title: Some("Worker".into()),
+                            ..meta(Harness::Zcode, "s2")
+                        })?;
+                    }
+                }
+                self.0.insert_events(events)
+            }
+        }
+        assert!(source.sync(&mut Child(&mut store)).errors.is_empty());
+        // A rated session without requests and another tool's empty session stay.
+        store.write_session(meta(Harness::Zcode, "rated"))?;
+        store.conn.execute(
+            "UPDATE sessions SET rating = 1 WHERE session_id = 'rated'",
+            [],
+        )?;
+        store.write_session(meta(Harness::Kimi, "other"))?;
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = 'sync.parser.usage.zcode'", [])?;
+        let session_of = |store: &Store, id: &str| -> StoreResult<String> {
+            Ok(store
+                .conn
+                .query_row("SELECT session_id FROM events WHERE id = ?", [id], |row| {
+                    row.get(0)
+                })?)
+        };
+        let sessions = |store: &Store| -> StoreResult<Vec<String>> {
+            let mut query = store
+                .conn
+                .prepare("SELECT harness || ':' || session_id FROM sessions ORDER BY 1")?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        };
+        assert_eq!(session_of(&store, "zcode:error")?, "s2");
+        assert!(sessions(&store)?.contains(&"zcode:s2".to_owned()));
+        let before = totals(&store)?;
+
+        let jobs = prepare_replays(&mut store, Harness::Zcode, versions)?;
+        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        let report = report?;
+        assert!(!report.pending && report.changed);
+        assert_eq!(session_of(&store, "zcode:error")?, "s1");
+        assert_eq!(
+            sessions(&store)?,
+            [
+                "kimi:other",
+                "zcode:rated",
+                "zcode:request:nil",
+                "zcode:s1",
+                "zcode:s3"
+            ]
+        );
+        let after = totals(&store)?;
+        assert_eq!(after.0, before.0);
+        assert_eq!(after.0, after.1);
+        let child_rollups: i64 = store.conn.query_row(
+            "SELECT COUNT(*) FROM rollup_sessions WHERE harness = 'zcode' AND session_id = 's2'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(child_rollups, 0);
+        assert_eq!(leftovers(&store)?, 0);
         Ok(())
     }
 }

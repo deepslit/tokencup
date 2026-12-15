@@ -101,6 +101,7 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
     let path = path.to_owned();
     let mut detail_complete = false;
     let mut archive = None;
+    let mut zcode_roots = None;
     let mut failed = false;
     Ok(Box::new(std::iter::from_fn(move || {
         if failed {
@@ -142,7 +143,17 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
             while let Some(record) = records.next()? {
                 let request: String = record.get(1).unwrap_or_default();
                 match decode(source, record, &request) {
-                    Ok(Some(row)) => rows.push(row),
+                    Ok(Some(mut row)) => {
+                        if row.event.harness == Harness::Zcode {
+                            let roots = zcode_roots.get_or_insert_with(|| {
+                                crate::zcode::ZCodeSource::detect()
+                                    .map(|zcode| zcode.subagent_roots())
+                                    .unwrap_or_default()
+                            });
+                            zcode_parent(&mut row, roots);
+                        }
+                        rows.push(row);
+                    }
                     _ => skipped += 1,
                 }
                 position = Some(Position {
@@ -170,6 +181,20 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
         failed = result.is_err();
         Some(result)
     })))
+}
+
+/// cc-switch keeps the child session of a ZCode subagent request, while the collector
+/// counts it in the top-level session. The import does the same, so the collector's rows
+/// for that session replace the imported ones instead of leaving a child session claim
+/// that no collector row ever covers (counted twice).
+fn zcode_parent(row: &mut Row, roots: &std::collections::HashMap<String, String>) {
+    if !matches!(row.unit, Unit::Session { .. }) {
+        return;
+    }
+    if let Some(root) = roots.get(&row.event.session_id) {
+        row.event.session_id.clone_from(root);
+        row.event.is_subagent = true;
+    }
 }
 
 fn archive_pages(source: Source, conn: &rusqlite::Connection) -> Result<Pages, Error> {
@@ -324,4 +349,50 @@ fn read_tokens(
         cache_write,
         ..Default::default()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zcode_subagent_rows_join_the_top_session() {
+        let home = tempfile::tempdir().unwrap();
+        let database = home.path().join("cli/db/db.sqlite");
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&database).unwrap();
+        conn.execute_batch(include_str!("../../../../fixtures/zcode/usage.sql"))
+            .unwrap();
+        conn.execute_batch("INSERT INTO session VALUES ('s4','Nested',NULL,1,1,'subagent','s2');")
+            .unwrap();
+        drop(conn);
+        let roots = crate::zcode::ZCodeSource::new(home.path()).subagent_roots();
+        assert_eq!(roots.len(), 2);
+        let row = |session: &str| Row {
+            event: event(
+                format!("cc-switch:zcode:zcode_session:{session}"),
+                Harness::Zcode,
+                session.into(),
+                "GLM-5.3",
+                1_700_000_000_000,
+                TokenCounts {
+                    input: 1,
+                    ..TokenCounts::default()
+                },
+            ),
+            unit: Unit::Session { rank: 2 },
+            message_id: None,
+        };
+        for (session, expected, subagent) in [
+            ("s4", "s1", true),
+            ("s2", "s1", true),
+            ("s3", "s3", false),
+            ("s1", "s1", false),
+        ] {
+            let mut imported = row(session);
+            zcode_parent(&mut imported, &roots);
+            assert_eq!(imported.event.session_id, expected, "{session}");
+            assert_eq!(imported.event.is_subagent, subagent, "{session}");
+        }
+    }
 }

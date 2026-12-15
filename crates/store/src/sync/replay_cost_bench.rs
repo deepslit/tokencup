@@ -1,4 +1,5 @@
-//! Cost of the 0.1.3 usage replays (Kimi Code, Pi, Oh My Pi) on synthetic sessions.
+//! Cost of the 0.1.3 usage replays (Kimi Code, Pi, Oh My Pi) and the 0.1.4 ZCode replay
+//! on synthetic sessions.
 //!
 //! `cargo test -p tokencup-store --release replay_cost -- --ignored --nocapture`
 //! Optional: `TOKENCUP_REPLAY_SESSIONS` (default 300) and `TOKENCUP_REPLAY_TURNS` (40).
@@ -7,7 +8,8 @@ use super::*;
 use std::fmt::Write as _;
 use std::path::Path;
 use tokencup_collector::{
-    common::ReadControl, kimi::KimiSource, omp::OmpSource, pi::PiSource, ReplayScope,
+    common::ReadControl, kimi::KimiSource, omp::OmpSource, pi::PiSource, zcode::ZCodeSource,
+    ReplayScope,
 };
 
 fn checked<T, E: std::fmt::Debug>(value: Result<T, E>) -> T {
@@ -292,4 +294,157 @@ fn replay_cost_of_the_0_1_3_usage_bumps() {
             cpu * 128.0,
         );
     }
+}
+
+/// Writes what 0.1.3 stored for ZCode: subagent requests under their own session
+/// `c<n>`, with a session row for it.
+struct ZcodeLegacy<'a>(&'a mut Store);
+
+impl UsageSink for ZcodeLegacy<'_> {
+    fn get_cursor(&self, key: &str) -> ModelResult<Option<FileCursor>> {
+        self.0.get_cursor(key)
+    }
+    fn set_cursor(&mut self, cursor: FileCursor) -> ModelResult<()> {
+        self.0.set_cursor(cursor)
+    }
+    fn upsert_session(&mut self, session: SessionMeta) -> ModelResult<()> {
+        self.0.upsert_session(session)
+    }
+    fn insert_events(&mut self, mut events: Vec<UsageEvent>) -> ModelResult<usize> {
+        for event in &mut events {
+            if event.is_subagent {
+                event.session_id = event.session_id.replacen('s', "c", 1);
+                self.0.upsert_session(SessionMeta {
+                    harness: Harness::Zcode,
+                    session_id: event.session_id.clone(),
+                    cwd: None,
+                    project_id: None,
+                    git_branch: None,
+                    title: Some("Worker".into()),
+                    started_ms: event.ts_ms,
+                    last_active_ms: event.ts_ms,
+                    source_path: None,
+                })?;
+            }
+        }
+        self.0.insert_events(events)
+    }
+}
+
+#[test]
+#[ignore = "benchmark: builds a synthetic ZCode database"]
+fn replay_cost_of_the_0_1_4_zcode_bump() {
+    let sessions = env("TOKENCUP_REPLAY_SESSIONS", 300);
+    let turns = turns();
+    let work = checked(tempfile::tempdir());
+    let root = work.path().join("zcode");
+    let database = root.join("cli/db/db.sqlite");
+    checked(std::fs::create_dir_all(database.parent().unwrap_or(&root)));
+    let mut conn = checked(rusqlite::Connection::open(&database));
+    checked(conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT, time_created INTEGER,
+           time_updated INTEGER, task_type TEXT, parent_id TEXT);
+         CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT,
+           input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
+           cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER, duration_ms INTEGER,
+           time_to_first_token_ms INTEGER, status TEXT, started_at INTEGER, session_id TEXT,
+           message_id TEXT);
+         CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT);
+         CREATE INDEX part_message ON part (session_id, message_id);",
+    ));
+    // Every fourth session starts a subagent that makes a quarter of its requests.
+    let start = epoch_ms() - 20 * 86_400_000;
+    let tx = checked(conn.transaction());
+    let mut children = 0;
+    for session in 0..sessions {
+        let begin = start + session as i64 * 3_600_000;
+        let parent = format!("s{session}");
+        let child = format!("c{session}");
+        checked(tx.execute(
+            "INSERT INTO session VALUES (?1, 'Demo task', ?2, ?3, ?3, 'interactive', NULL)",
+            rusqlite::params![parent, format!("/work/demo-{}", session % 7), begin],
+        ));
+        let spawns = session.is_multiple_of(4);
+        if spawns {
+            children += 1;
+            checked(tx.execute(
+                "INSERT INTO session VALUES (?1, 'Worker', NULL, ?2, ?2, 'subagent', ?3)",
+                rusqlite::params![child, begin, parent],
+            ));
+        }
+        for turn in 0..turns {
+            let owner = if spawns && turn % 4 == 3 {
+                &child
+            } else {
+                &parent
+            };
+            let message = format!("m{session}-{turn}");
+            checked(tx.execute(
+                "INSERT INTO model_usage VALUES (?1, 'p', 'GLM-5.3', ?2, 20, 5, 300, 100, 1500,
+                   400, 'completed', ?3, ?4, ?5)",
+                rusqlite::params![
+                    format!("u{session}-{turn}"),
+                    1100 + turn as i64,
+                    begin + turn as i64 * 60_000,
+                    owner,
+                    message
+                ],
+            ));
+            checked(tx.execute(
+                "INSERT INTO part VALUES (?1, ?2, ?3, '{\"type\":\"tool\",\"tool\":\"read\"}')",
+                rusqlite::params![format!("p{session}-{turn}"), owner, message],
+            ));
+        }
+    }
+    checked(tx.commit());
+    // ZCode stays open, as while it runs: a closed WAL database is read after 2 s quiet.
+
+    let source = ZCodeSource::new(&root);
+    let harness = Harness::Zcode;
+    let mut store = checked(Store::open(work.path().join("zcode.db")));
+    let versions = tokencup_collector::replay_versions(harness);
+    assert!(checked(prepare_replays(&mut store, harness, versions)).is_empty());
+    let (stats, _) = ReadControl::default().run(|| source.sync(&mut ZcodeLegacy(&mut store)));
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    checked(
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = ?", ["sync.parser.usage.zcode"]),
+    );
+    let count = |store: &Store, sql: &str| -> i64 {
+        checked(store.conn.query_row(sql, [], |row| row.get(0)))
+    };
+    let child_events = "SELECT COUNT(*) FROM events WHERE session_id GLOB 'c*'";
+    let child_sessions = "SELECT COUNT(*) FROM sessions WHERE session_id GLOB 'c*'";
+    let before = count(&store, "SELECT COUNT(*) FROM events");
+    assert_eq!(before, (sessions * turns) as i64);
+    assert_eq!(count(&store, child_sessions), children);
+    let moved = count(&store, child_events);
+    let jobs = checked(prepare_replays(&mut store, harness, versions));
+    assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+
+    let started = Instant::now();
+    let cpu_before = replay_budget::thread_cpu_time().unwrap_or_default();
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        if !checked(report).pending {
+            break;
+        }
+        assert!(passes < 1000, "ZCode replay does not finish");
+    }
+    let cpu = (replay_budget::thread_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
+    let wall = started.elapsed().as_secs_f64();
+    assert_eq!(count(&store, "SELECT COUNT(*) FROM events"), before);
+    assert_eq!(count(&store, child_events), 0);
+    assert_eq!(count(&store, child_sessions), 0);
+    println!("harness requests moved child_sessions MB passes cpu_s wall_s paced_64_s paced_128_s");
+    println!(
+        "zcode {before} {moved} {children} {:.1} {passes} {cpu:.2} {wall:.2} {:.0} {:.0}",
+        dir_bytes(&root) as f64 / 1e6,
+        cpu * 64.0,
+        cpu * 128.0,
+    );
 }
