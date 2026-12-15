@@ -1,6 +1,6 @@
 {
-  "version": "0.1.1",
-  "tag": "v0.1.1",
+  "version": "0.1.2",
+  "tag": "v0.1.2",
   "date": "2026-12-15",
   "repo": {
     "github": "deepslit/tokencup",
@@ -9,8 +9,8 @@
   "platforms": {
     "windows": {
       "pattern": "Tokencup_{version}_x64-setup.exe",
-      "file": "Tokencup_0.1.1_x64-setup.exe",
-      "size": 9109322
+      "file": "Tokencup_0.1.2_x64-setup.exe",
+      "size": 9109797
     },
     "macos": null,
     "linux": null

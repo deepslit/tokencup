@@ -144,6 +144,13 @@ async function main() {
   const tmp = dataPath + ".tmp";
   writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
   renameSync(tmp, dataPath);
+  // The page's built-in fallback labels (shown before or without JavaScript) follow release.json too.
+  const indexPath = join(site, "index.html");
+  const html = readFileSync(indexPath, "utf8")
+    .replace(/(<[^>]*\bdata-ver\b[^>]*>)v\d+\.\d+\.\d+</g, "$1" + next.tag + "<")
+    .replace(/(<[^>]*\bdata-date\b[^>]*>)\d{4}-\d{2}-\d{2}</g, "$1" + next.date + "<");
+  writeFileSync(indexPath + ".tmp", html);
+  renameSync(indexPath + ".tmp", indexPath);
   const copied = syncImages();
   console.log("site: release.json -> " + next.tag + " (" + next.date + "), " + copied + " screenshot(s) updated");
   if (doCheck) await check(next);
