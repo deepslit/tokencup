@@ -27,6 +27,16 @@ Contract 0.18.0 / 0.26.3. Backend B57, B79. UI by the frontend.
   recent completed call. It never ends a timing window.
 - **Plausibility guard:** a per-request speed above 1500 tok/s, or with a generation window under 1 s for ≥ 200
   output tokens, is a timing error. Drop it from speed and count it in the diagnostics. Never show it.
+- **First-token rule** (2026-12-15): generation time is the window minus the time to first token. Without a TTFT
+  the window also holds the wait before output starts, which dominates short replies (Codex, which never logs a
+  first token, read a median 24 tok/s under 200 output tokens and 46 at 1000 or more). A request without a TTFT
+  counts toward speed only with **≥ 1000 output tokens** (`UNTIMED_MIN_OUTPUT`). Shorter ones have no reliable timing:
+  they are neither shown nor counted as rejected, and the guard above runs unchanged before this rule.
+  - A TTFT estimated from log order (Claude Code: first output item; Antigravity: first-output metadata) counts as
+    known. It subtracts the wait, so those requests keep the plain guard.
+  - The same rule feeds the live request median, the request list, model speed and the year recap
+    (`TimingSample::new`). Packed timing histograms carry a flag bit for it; records without a TTFT packed before
+    it are ignored until the paced `read.speed_histogram_v3` repair repacks their day. Timed records stay valid.
 
 ## Live (widget hero, Overview): a speedometer
 It shows the throughput of this moment, so a five-minute average is too slow. Decided 2026-12-09: a measured 60 s

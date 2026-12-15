@@ -198,7 +198,7 @@ const en: Dict = {
     noSpeed: "No local session activity recorded in the last 5 minutes",
     speedHint: "Total output tokens from all local sessions in the last 60 seconds divided by 60. Some tools report usage only when a request finishes, so the reading can lag.",
     median: "Request p50 {{n}} tok/s",
-    medianHint: "Median request speed over the last 5 minutes. Each timed request contributes its own output divided by generation time. Unreliable samples are excluded.",
+    medianHint: "Median request speed over the last 5 minutes. Each timed request contributes its own output divided by generation time. Requests without a first-token time count only when they produce at least 1,000 output tokens, so the wait before output does not read as slow generation. Unreliable samples are excluded.",
     detail: "Output speed breakdown",
     trend: "10 min · tok/s",
     output_one: "{{count}} session",

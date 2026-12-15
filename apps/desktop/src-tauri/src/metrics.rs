@@ -679,10 +679,12 @@ mod tests {
             event.id = format!("fixture-{step}");
             event.ts_ms = completed;
             event.ttft_ms = (step % 2 == 0).then_some(1_000);
-            event.latency_ms = Some(event.ttft_ms.unwrap_or(0) + 1_000);
+            // Without a first-token time only long outputs are timed.
+            let scale = if event.ttft_ms.is_some() { 1 } else { 10 };
+            event.latency_ms = Some(event.ttft_ms.unwrap_or(0) + 1_000 * scale);
             event.timing_estimated = true;
             event.is_subagent = step % 2 != 0;
-            event.tokens.output += step as u64 * 10;
+            event.tokens.output = (event.tokens.output + step as u64 * 10) * scale as u64;
             state
                 .writer
                 .lock()
