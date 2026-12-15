@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -16,12 +17,27 @@ pub(super) struct DirectoryWatch {
     root: PathBuf,
     watcher: RecommendedWatcher,
     watched: BTreeSet<PathBuf>,
+    aliases: Arc<Mutex<Aliases>>,
+}
+
+/// (real path, watched path) for watched folders behind a link. FSEvents on macOS reports
+/// real paths, so a linked `~/.claude` or `/var` → `/private/var` never matched the root.
+type Aliases = Vec<(PathBuf, PathBuf)>;
+
+/// The path as seen through the watched folder it belongs to.
+fn watched_path(aliases: &Aliases, path: &Path) -> PathBuf {
+    aliases
+        .iter()
+        .find_map(|(real, watched)| Some(watched.join(path.strip_prefix(real).ok()?)))
+        .unwrap_or_else(|| path.to_owned())
 }
 
 impl DirectoryWatch {
     pub(super) fn new(root: PathBuf, updates: Sender<Request>) -> Option<Self> {
         let directory = root.clone();
         let settings = directory.with_file_name("settings.json");
+        let aliases = Arc::new(Mutex::new(Aliases::new()));
+        let event_aliases = aliases.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
             let Ok(event) = event else {
                 return;
@@ -31,14 +47,21 @@ impl DirectoryWatch {
             {
                 return;
             }
-            if event.need_rescan() || event.paths.iter().any(|path| directory.starts_with(path)) {
+            let paths: Vec<_> = match event_aliases.lock() {
+                Ok(aliases) if !aliases.is_empty() => event
+                    .paths
+                    .iter()
+                    .map(|path| watched_path(&aliases, path))
+                    .collect(),
+                _ => event.paths.clone(),
+            };
+            if event.need_rescan() || paths.iter().any(|path| directory.starts_with(path)) {
                 let _ = updates.send(Request::ClaudeSeed);
             } else {
-                if event.paths.contains(&settings) {
+                if paths.contains(&settings) {
                     let _ = updates.send(Request::ClaudeSettingsChanged);
                 }
-                let paths: Vec<_> = event
-                    .paths
+                let paths: Vec<_> = paths
                     .into_iter()
                     .filter(|path| is_session_path(&directory, path))
                     .collect();
@@ -52,6 +75,7 @@ impl DirectoryWatch {
             root,
             watcher,
             watched: BTreeSet::new(),
+            aliases,
         })
     }
 
@@ -67,6 +91,19 @@ impl DirectoryWatch {
         }
         for path in self.watched.difference(&desired) {
             let _ = self.watcher.unwatch(path);
+        }
+        // Before watching, so the first events already map back.
+        let mut aliases: Aliases = desired
+            .iter()
+            .filter_map(|path| {
+                let real = path.canonicalize().ok()?;
+                (real != *path).then(|| (real, path.clone()))
+            })
+            .collect();
+        // The deepest folder first: the root inside a linked parent maps to the root.
+        aliases.sort_by_key(|(real, _)| std::cmp::Reverse(real.components().count()));
+        if let Ok(mut current) = self.aliases.lock() {
+            *current = aliases;
         }
         // A backend can drop a watch on deletion while the directory is being
         // replaced. Reassert registration when a directory event asks us to seed.
@@ -267,16 +304,78 @@ impl SessionFiles {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    use tokencup_collector::live::Probe;
-    use tokencup_model::Harness;
-
     use super::*;
-    use crate::live_sessions::tracker::Tracker;
+
+    fn await_request(receive: &mpsc::Receiver<Request>, matches: &dyn Fn(Request) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let update = receive
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("expected session directory event");
+            if matches(update) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn real_paths_map_back_to_the_watched_folder() {
+        let aliases = vec![
+            (
+                PathBuf::from("/private/home/.dotfiles/claude/sessions"),
+                PathBuf::from("/home/.claude/sessions"),
+            ),
+            (
+                PathBuf::from("/private/home/.dotfiles/claude"),
+                PathBuf::from("/home/.claude"),
+            ),
+        ];
+        let map = |path: &str| watched_path(&aliases, Path::new(path));
+        assert_eq!(
+            map("/private/home/.dotfiles/claude/sessions/12.json"),
+            Path::new("/home/.claude/sessions/12.json")
+        );
+        assert_eq!(
+            map("/private/home/.dotfiles/claude/settings.json"),
+            Path::new("/home/.claude/settings.json")
+        );
+        assert_eq!(
+            map("/private/home/.dotfiles/claude/sessions"),
+            Path::new("/home/.claude/sessions")
+        );
+        assert_eq!(map("/elsewhere/12.json"), Path::new("/elsewhere/12.json"));
+    }
+
+    /// Users link `~/.claude` to a dotfiles folder, and macOS reports real paths.
+    #[cfg(unix)]
+    #[test]
+    fn session_files_behind_a_linked_folder_are_routed() {
+        let directory = tempfile::tempdir().unwrap();
+        let real = directory.path().join("dotfiles/claude");
+        std::fs::create_dir_all(real.join("sessions")).unwrap();
+        let link = directory.path().join(".claude");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let root = link.join("sessions");
+        let (send, receive) = mpsc::channel();
+        let mut watch = DirectoryWatch::new(root.clone(), send).unwrap();
+        watch.register();
+
+        std::fs::write(real.join("sessions/1001.json"), "{}").unwrap();
+        let path = root.join("1001.json");
+        await_request(&receive, &|request| match request {
+            Request::ClaudeChanged(paths) => paths.contains(&path),
+            _ => false,
+        });
+        std::fs::write(real.join("settings.json"), "{}").unwrap();
+        await_request(&receive, &|request| {
+            matches!(request, Request::ClaudeSettingsChanged)
+        });
+    }
 
     #[test]
     fn session_watch_routes_creation_updates_and_removal() {
@@ -286,17 +385,7 @@ mod tests {
         let mut watch = DirectoryWatch::new(root.clone(), send).unwrap();
         watch.register();
 
-        let await_request = |matches: &dyn Fn(Request) -> bool| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let update = receive
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .expect("expected session directory event");
-                if matches(update) {
-                    break;
-                }
-            }
-        };
+        let await_request = |matches: &dyn Fn(Request) -> bool| await_request(&receive, matches);
         std::fs::create_dir(&root).unwrap();
         await_request(&|request| matches!(request, Request::ClaudeSeed));
         watch.register();
@@ -317,8 +406,13 @@ mod tests {
         await_request(&|request| matches!(request, Request::ClaudeSettingsChanged));
     }
 
+    #[cfg(windows)]
     #[test]
     fn pid_creation_time_gates_claude_status_and_name() {
+        use crate::live_sessions::tracker::Tracker;
+        use tokencup_collector::live::Probe;
+        use tokencup_model::Harness;
+
         let now = 1_778_407_205_000;
         let mut files = SessionFiles::default();
         let mut tracker = Tracker::default();
