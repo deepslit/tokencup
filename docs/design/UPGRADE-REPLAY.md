@@ -33,6 +33,10 @@ Backend B78.
    - Harnesses take turns: each has its own retry time and the one waiting longest goes first. One harness's waiting
      replay never holds back another's.
    - A replay uses at most half of the hourly budget for copying other apps' databases, so new usage keeps the rest.
+   - A replay also runs while every window is hidden (added 2026-12-15, after the 0.1.1 Antigravity replay paused in
+     the tray with only its last check left). Hidden, it uses the slowest pace (about 1/128 of one core, under 1 %);
+     visible, the normal pace. The busy-machine pause and every other gate stay. This is the only background work
+     that keeps going while hidden: other reads, refreshes and animation still stop.
 3. **Restarts read only what's new.** Startup sync reads appended bytes only. A file whose head is unchanged is never
    reread from the start. Rewritten or compacted files are detected by fingerprint and handled with the cheapest
    correct path. Target: every harness's startup sync < 5 s on the real-data copy, and the Codex outlier explained
