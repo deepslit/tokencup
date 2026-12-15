@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildEnvironment, scanPaths } from "./paths.mjs";
-import { assets, check, checkKeyPaths, config, publicKey, requireValid, versions } from "./core.mjs";
-import { mirror } from "./mirror.mjs";
+import { assemble, bundleSources, check, checkKeyPaths, config, platformNames, publicKey, releaseBody, requireValid,
+  verifyArtifact, versions } from "./core.mjs";
+import { localFiles, mirror } from "./mirror.mjs";
 
 const root = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
 const conf = join(root, config);
@@ -34,44 +35,80 @@ function key(output = join(homedir(), ".tauri", "tokencup.key")) {
   writeFileSync(conf, updated);
 }
 
+const triples = { win32: "x86_64-pc-windows-msvc", darwin: "universal-apple-darwin", linux: "x86_64-unknown-linux-gnu" };
+const platformOf = { win32: "windows", darwin: "macos", linux: "linux" };
+// Formats Tauri builds on each system. The updater artifacts come from createUpdaterArtifacts.
+const formats = { win32: "nsis", darwin: "app,dmg", linux: "appimage,deb" };
+const assetDir = join(root, "target/release-assets");
+
+// Builds this system's release files into target/release-assets with their stable names, and checks
+// every updater signature. `assemble` then adds latest.json and SHA256SUMS.
 function build(unsigned) {
   const release = check(root);
+  const triple = triples[process.platform];
+  requireValid(triple, "Build on Windows, macOS or Linux");
+  const windows = process.platform === "win32";
+  // The Windows build removes local paths from the program and checks that none are left. Elsewhere the
+  // only builds are those of CI, whose paths name no person.
+  requireValid(windows || process.env.CI, "Build macOS and Linux releases in CI");
+  requireValid(windows || !unsigned, "--no-bundle is for Windows");
   if (!unsigned) {
     requireValid(updater.pubkey && updater.requireSignedVersion, "Configure a public key and requireSignedVersion first");
     publicKey(updater.pubkey);
     requireValid(process.env.TAURI_SIGNING_PRIVATE_KEY?.trim() && process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD,
       "Signing key and password required");
   }
-  requireValid(process.platform === "win32", "Build on Windows");
-  const triple = "x86_64-pc-windows-msvc";
   const target = resolve(process.env.CARGO_TARGET_DIR || join(root, "target"));
   const home = homedir();
   const paths = { home, repo: root, cargo: process.env.CARGO_HOME || join(home, ".cargo"), target };
-  const env = buildEnvironment({ ...process.env, CARGO_TARGET_DIR: target }, paths);
+  const env = windows ? buildEnvironment({ ...process.env, CARGO_TARGET_DIR: target }, paths)
+    : { ...process.env, CARGO_TARGET_DIR: target };
   if (unsigned) {
     delete env.TAURI_SIGNING_PRIVATE_KEY;
     delete env.TAURI_SIGNING_PRIVATE_KEY_PATH;
     delete env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD;
   }
   const overlay = JSON.stringify({ bundle: { createUpdaterArtifacts: true } });
-  const options = unsigned ? ["--no-bundle"] : ["--bundles", "nsis", "--config", overlay];
+  // --ci: no prompts, and no Finder window for the disk image layout on macOS.
+  const options = unsigned ? ["--no-bundle"] : ["--bundles", formats[process.platform], "--config", overlay, ...(windows ? [] : ["--ci"])];
   const result = spawnSync(process.execPath, [cli, "build", "--target", triple, ...options],
     { cwd: join(root, "apps/desktop"), env, stdio: "inherit" });
   requireValid(result.status === 0, "Desktop build failed");
-  const cp = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"], { encoding: "utf8" });
-  requireValid(cp.status === 0 && Number(cp.stdout) > 0, "Could not determine system code page");
-  const exe = join(target, triple, "release/tokencup.exe");
-  const hits = scanPaths(readFileSync(exe), paths, Number(cp.stdout));
-  console.log("Executable local path hits: " + hits);
-  requireValid(!hits, "Executable contains local build paths");
+  if (windows) {
+    const cp = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"], { encoding: "utf8" });
+    requireValid(cp.status === 0 && Number(cp.stdout) > 0, "Could not determine system code page");
+    const exe = join(target, triple, "release/tokencup.exe");
+    const hits = scanPaths(readFileSync(exe), paths, Number(cp.stdout));
+    console.log("Executable local path hits: " + hits);
+    requireValid(!hits, "Executable contains local build paths");
+  }
   if (unsigned) return;
-  const name = "Tokencup_" + release.version + "_x64-setup.exe";
-  const installer = join(target, triple, "release/bundle/nsis", name);
-  const files = assets(release, name, readFileSync(installer), read(installer + ".sig"), updater.pubkey);
-  const dir = join(root, "target/release-assets");
-  mkdirSync(dir, { recursive: true });
-  for (const [file, data] of files) writeFileSync(join(dir, file), data);
-  console.log("Verified Windows x64 release in target/release-assets");
+  const bundle = join(target, triple, "release/bundle");
+  mkdirSync(assetDir, { recursive: true });
+  for (const { dir, pick, to, signed } of bundleSources(platformOf[process.platform], release.version)) {
+    const found = (existsSync(join(bundle, dir)) ? readdirSync(join(bundle, dir)) : []).filter(name => pick.test(name));
+    requireValid(found.length === 1, "Expected one " + pick + " in bundle/" + dir + ", found " + found.length);
+    const bytes = readFileSync(join(bundle, dir, found[0]));
+    writeFileSync(join(assetDir, to), bytes);
+    if (signed) {
+      const signature = read(join(bundle, dir, found[0]) + ".sig");
+      verifyArtifact(updater.pubkey, signature, bytes, release.version);
+      writeFileSync(join(assetDir, to + ".sig"), signature);
+    }
+    console.log("Release file " + to + " (" + bytes.length + " bytes)");
+  }
+  console.log("Verified the " + platformOf[process.platform] + " release files in target/release-assets");
+}
+
+// Adds latest.json and SHA256SUMS to a folder of release files. Without --partial every platform must be there.
+function assembleDir(dir, partial) {
+  const release = check(root);
+  const files = assemble(release, name => existsSync(join(dir, name)) ? readFileSync(join(dir, name)) : undefined,
+    updater.pubkey, { require: partial ? [] : platformNames });
+  for (const name of ["latest.json", "SHA256SUMS"]) writeFileSync(join(dir, name), files.get(name));
+  const manifest = JSON.parse(files.get("latest.json"));
+  console.log("Assembled " + (files.size - 2) + " files for " + Object.keys(manifest.platforms).join(", "));
+  return files;
 }
 
 const [, , command, ...args] = process.argv;
@@ -82,11 +119,25 @@ try {
     console.log("Updated version to " + versions(root, args[0]));
   } else if (command === "key" && args.length <= 1) key(args[0]);
   else if (command === "build" && (!args.length || (args.length === 1 && args[0] === "--no-bundle"))) build(args.length === 1);
+  else if (command === "assemble") {
+    const partial = args.includes("--partial");
+    const dirs = args.filter(arg => arg !== "--partial");
+    requireValid(dirs.length <= 1 && args.length - dirs.length <= 1, "Invalid release command or arguments");
+    assembleDir(resolve(dirs[0] ?? assetDir), partial);
+  } else if (command === "verify" && args.length <= 1) {
+    // The checks the mirror makes before it copies anything, on local files.
+    const { version, files } = await localFiles(resolve(args[0] ?? assetDir), updater.pubkey);
+    console.log("Verified " + files.size + " files of " + version);
+  } else if (command === "notes" && args.length <= 1) {
+    process.stdout.write(releaseBody(JSON.parse(read(join(resolve(args[0] ?? assetDir), "latest.json")))));
+  }
   else if (command === "mirror") {
     const local = args.includes("--local");
     const tags = args.filter(arg => arg !== "--local");
     requireValid(tags.length <= 1 && args.length - tags.length <= 1, "Invalid release command or arguments");
-    await mirror({ root, local, tag: tags[0], pubkey: updater.pubkey, token: process.env.GITEE_TOKEN, githubToken: process.env.GITHUB_TOKEN });
+    // In Actions, warnings become annotations on the run.
+    const log = line => console.log((process.env.GITHUB_ACTIONS && line.startsWith("Warning: ") ? "::warning::" : "") + line);
+    await mirror({ root, local, tag: tags[0], pubkey: updater.pubkey, token: process.env.GITEE_TOKEN, githubToken: process.env.GITHUB_TOKEN, log });
   }
   else throw new Error("Invalid release command or arguments");
 } catch (error) {

@@ -90,6 +90,9 @@ jobs:
         env:
           # The strip tool inside linuxdeploy can't read newer libraries. Our program is stripped already.
           NO_STRIP: 'true'
+          # As in release.yml: the desktop's own display libraries, not the build machine's. Older copies
+          # of these inside the AppImage are known to crash newer Wayland desktops.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: 'libwayland-*.so*;libXcursor.so*;libxkbcommon.so*'
         run: |
           # macOS signs ad hoc (bundle.macOS.signingIdentity "-"), without a certificate.
           formats=deb,appimage sign=--no-sign

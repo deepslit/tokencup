@@ -122,13 +122,97 @@ export function verifyArtifact(pubkey, signature, bytes, version) {
     "Installer signed for another version");
 }
 
-export function assets(release, filename, bytes, signature, pubkey) {
-  verifyArtifact(pubkey, signature, bytes, release.version);
-  const url = "https://github.com/deepslit/tokencup/releases/download/v" + release.version + "/" + encodeURIComponent(filename);
-  const manifest = { ...release, notes: release.notesByLanguage.en, pub_date: new Date().toISOString(),
-    platforms: { "windows-x86_64": { url, signature: signature.trim() } } };
-  const output = new Map([[filename, bytes], [filename + ".sig", signature], ["latest.json", JSON.stringify(manifest, null, 2) + "\n"]]);
-  output.set("SHA256SUMS", Array.from(output, ([name, data]) =>
-    createHash("sha256").update(data).digest("hex") + "  " + name + "\n").join(""));
+export const repo = "deepslit/tokencup";
+export const githubDownload = (version, name) =>
+  "https://github.com/" + repo + "/releases/download/v" + version + "/" + encodeURIComponent(name);
+
+// What each platform ships, with stable file names: the site, the mirror and installed copies depend
+// on them. `updater` is the file the app installs (signed, named in latest.json under every key), `extra`
+// are the other downloads. Keys are those of Tauri's updater: old Windows clients look up
+// windows-x86_64-nsis and then windows-x86_64, so the Windows entry must stay exactly as it was.
+export function layout(version) {
+  return {
+    windows: { keys: ["windows-x86_64"], updater: "Tokencup_" + version + "_x64-setup.exe", extra: [] },
+    // One universal build for Apple silicon and Intel.
+    macos: { keys: ["darwin-aarch64", "darwin-x86_64"], updater: "Tokencup_" + version + "_universal.app.tar.gz",
+      extra: ["Tokencup_" + version + "_universal.dmg"] },
+    // Only the AppImage installs updates by itself. The deb is offered on the download page.
+    linux: { keys: ["linux-x86_64"], updater: "Tokencup_" + version + "_amd64.AppImage",
+      extra: ["Tokencup_" + version + "_amd64.deb"] },
+  };
+}
+export const platformNames = Object.keys(layout("0.0.0"));
+
+// Where Tauri leaves each release file, relative to target/<triple>/release/bundle, and the name it gets
+// in the release. Tauri's own names differ between platforms (the macOS update has no version in it).
+export function bundleSources(platform, version) {
+  const plan = layout(version)[platform];
+  requireValid(plan, "Unknown platform " + platform);
+  const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const exact = name => new RegExp("^" + escaped(name) + "$");
+  const versioned = suffix => new RegExp("^Tokencup_" + escaped(version) + "_[^/\\\\]+\\." + suffix + "$");
+  return {
+    windows: [{ dir: "nsis", pick: exact(plan.updater), to: plan.updater, signed: true }],
+    macos: [{ dir: "macos", pick: exact("Tokencup.app.tar.gz"), to: plan.updater, signed: true },
+      { dir: "dmg", pick: versioned("dmg"), to: plan.extra[0] }],
+    linux: [{ dir: "appimage", pick: versioned("AppImage"), to: plan.updater, signed: true },
+      { dir: "deb", pick: versioned("deb"), to: plan.extra[0] }],
+  }[platform];
+}
+
+export function sha256sums(files) {
+  return Array.from(files, ([name, data]) => createHash("sha256").update(data).digest("hex") + "  " + name + "\n").join("");
+}
+
+/**
+ * Checks the files of one release and adds latest.json and SHA256SUMS. `read(name)` returns the bytes of a
+ * file or undefined. `require` names the platforms that must be there; Windows always is, and the others are
+ * taken when their updater file is present. Every updater signature is verified, for this version.
+ */
+export function assemble(release, read, pubkey, { require = platformNames } = {}) {
+  const plan = layout(release.version);
+  const output = new Map();
+  const platforms = {};
+  for (const [platform, entry] of Object.entries(plan)) {
+    const wanted = platform === "windows" || require.includes(platform);
+    if (!wanted && read(entry.updater) === undefined) continue;
+    for (const name of [entry.updater, entry.updater + ".sig", ...entry.extra]) {
+      const data = read(name);
+      requireValid(data?.length, "Missing release file " + name);
+      output.set(name, data);
+    }
+    const signature = output.get(entry.updater + ".sig").toString("utf8");
+    verifyArtifact(pubkey, signature, output.get(entry.updater), release.version);
+    for (const key of entry.keys) platforms[key] = { url: githubDownload(release.version, entry.updater), signature: signature.trim() };
+  }
+  const manifest = { ...release, notes: release.notesByLanguage.en, pub_date: new Date().toISOString(), platforms };
+  output.set("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+  output.set("SHA256SUMS", sha256sums(output));
   return output;
+}
+
+// The text of the GitHub release: notes in both languages, each followed by the downloads.
+export function releaseBody(manifest) {
+  const { version, platforms } = manifest;
+  const plan = layout(version);
+  const has = name => plan[name].keys.every(key => platforms[key]);
+  const docs = "https://github.com/" + repo + "/blob/main/docs/";
+  const list = lines => Object.keys(plan).filter(has).map(name => "- " + lines[name]).join("\n");
+  const en = {
+    windows: "**Windows 10 / 11 (x64):** `" + plan.windows.updater + "`",
+    macos: "**macOS (Apple silicon and Intel), preview:** `" + plan.macos.extra[0] + "`. Not notarized by Apple: "
+      + "the first open needs **Open Anyway** in System Settings → Privacy & Security ([how](" + docs + "INSTALL-macOS.md)).",
+    linux: "**Linux (x86_64), preview:** `" + plan.linux.updater + "` (updates itself, needs `libfuse2`) or `"
+      + plan.linux.extra[0] + "` ([how](" + docs + "INSTALL-linux.md)).",
+  };
+  const zh = {
+    windows: "**Windows 10 / 11（x64）：** `" + plan.windows.updater + "`",
+    macos: "**macOS（Apple 芯片和 Intel），预览版：** `" + plan.macos.extra[0] + "`。没有经过 Apple 公证，"
+      + "第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”（[说明](" + docs + "INSTALL-macOS.md)）。",
+    linux: "**Linux（x86_64），预览版：** `" + plan.linux.updater + "`（能自动更新，需要 `libfuse2`）或 `"
+      + plan.linux.extra[0] + "`（[说明](" + docs + "INSTALL-linux.md)）。",
+  };
+  const notes = manifest.notesByLanguage;
+  return notes.en + "\n\n### Downloads\n\n" + list(en)
+    + "\n\n---\n\n" + notes["zh-CN"] + "\n\n### 下载\n\n" + list(zh) + "\n";
 }
