@@ -176,9 +176,6 @@ Vendors publish only a total. Tokencup estimates how it splits across your work 
 **I pay for a subscription. Why do I see dollars?**<br>
 That is what the same usage would cost at API prices. You are not billed for it.
 
-**Are there other good tools?**<br>
-Yes. For reports in the terminal, try [ccusage](https://github.com/ryoppippi/ccusage). For limits in the macOS menu bar, try [CodexBar](https://github.com/steipete/CodexBar). Tokencup is for seeing where a limit went.
-
 ## Contributing
 
 ```bash

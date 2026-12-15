@@ -245,10 +245,8 @@ h2 { font-size: clamp(30px, 4.6vw, 52px); font-weight: 700; letter-spacing: -0.0
 
 .tools { margin-top: 32px; border-radius: var(--r-xl); padding: 32px; }
 .tools h3 { font-size: 22px; margin-bottom: 16px; }
-.tools-label { font-size: 13px; color: var(--muted); margin: 16px 0 10px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chips li { font-size: 14px; padding: 6px 12px; border-radius: 999px; background: var(--glass-strong); border: 1px solid var(--line); }
-.chips.strong li { font-weight: 600; border-color: rgba(240, 100, 60, 0.35); }
 .tools-foot { margin-top: 20px; font-size: 14px; color: var(--muted); }
 
 .privacy { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }

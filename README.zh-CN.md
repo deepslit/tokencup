@@ -176,9 +176,6 @@ pnpm tauri build
 **我用的是订阅，为什么会显示美元？**<br>
 那是同样的用量按 API 价要花的钱，不是你的账单。
 
-**还有别的好工具吗？**<br>
-有。想在终端里看报表，可以用 [ccusage](https://github.com/ryoppippi/ccusage)；想在 macOS 菜单栏看额度，可以用 [CodexBar](https://github.com/steipete/CodexBar)。Tokencup 擅长的是看清额度花在了哪里。
-
 ## 参与开发
 
 ```bash
