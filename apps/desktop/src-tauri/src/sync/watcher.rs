@@ -16,8 +16,8 @@ use crate::{live_sessions, state::AppState};
 
 type Roots = BTreeMap<PathBuf, BTreeSet<Harness>>;
 type Registration = (Roots, Option<Sender<()>>);
-const VISIBLE_WINDOW: Duration = Duration::from_millis(1_250);
-const HIDDEN_WINDOW: Duration = Duration::from_secs(10);
+pub(super) const VISIBLE_WINDOW: Duration = Duration::from_millis(1_250);
+pub(super) const HIDDEN_WINDOW: Duration = Duration::from_secs(10);
 pub(super) const PATH_LIMIT: usize = 256;
 
 #[derive(Default)]

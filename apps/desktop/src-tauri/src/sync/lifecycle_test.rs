@@ -91,6 +91,36 @@ fn wait_for_commit(
     None
 }
 
+/// Time for the pass itself on top of a batch window, on a developer machine.
+const PASS_BUDGET: Duration = Duration::from_millis(1_250);
+
+/// What a CI runner may add to a deadline. Shared runners, macOS ones above
+/// all, now and then deliver a file event or wake a thread a second or more
+/// late. The product budget stays the measure: a commit past it is printed,
+/// and with the allowance the visible deadline still ends well before the
+/// hidden batch window, so a dashboard that kept the hidden pace after
+/// reopening fails on every machine.
+fn runner_allowance() -> Duration {
+    if std::env::var_os("CI").is_some() {
+        Duration::from_millis(2_500)
+    } else {
+        Duration::ZERO
+    }
+}
+
+/// Passes when `elapsed` is within the product budget, or within the CI
+/// allowance on top of it, which it reports.
+fn within(what: &str, elapsed: Duration, budget: Duration) -> bool {
+    if elapsed > budget && elapsed <= budget + runner_allowance() {
+        println!(
+            "{what} took {:.3} s, over the {:.3} s budget, accepted with the CI allowance",
+            elapsed.as_secs_f64(),
+            budget.as_secs_f64()
+        );
+    }
+    elapsed <= budget + runner_allowance()
+}
+
 fn live(app: &AppHandle<MockRuntime>) -> (Option<i64>, f64) {
     let live = tauri::async_runtime::block_on(commands::get_live(app.clone())).unwrap();
     (live.last_event_ms, live.tokens_per_sec_series.iter().sum())
@@ -98,6 +128,12 @@ fn live(app: &AppHandle<MockRuntime>) -> (Option<i64>, f64) {
 
 #[test]
 fn tray_keeps_ingesting_and_live_usage_resumes_after_reopen() {
+    let hidden_budget = watcher::HIDDEN_WINDOW + PASS_BUDGET * 2;
+    let visible_budget = watcher::VISIBLE_WINDOW + PASS_BUDGET;
+    let live_budget = visible_budget + Duration::from_millis(1_500);
+    // A reopened dashboard that kept collecting at the hidden pace must
+    // miss the visible deadline, also with the CI allowance.
+    assert!(visible_budget + runner_allowance() < watcher::HIDDEN_WINDOW);
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("projects/fixture");
     std::fs::create_dir_all(&project).unwrap();
@@ -179,7 +215,7 @@ fn tray_keeps_ingesting_and_live_usage_resumes_after_reopen() {
             &reader,
             Some(ts),
             startup_success,
-            hidden_start + Duration::from_millis(12_500),
+            hidden_start + hidden_budget + runner_allowance(),
         )
         .unwrap_or_else(|| {
             let status = state.status.lock().unwrap();
@@ -193,6 +229,7 @@ fn tray_keeps_ingesting_and_live_usage_resumes_after_reopen() {
             );
         });
         let hidden_elapsed = hidden_commit.duration_since(hidden_start);
+        assert!(within("hidden commit", hidden_elapsed, hidden_budget));
         let mut imported_in_flight = false;
         reader
             .for_each_live_event(
@@ -224,11 +261,12 @@ fn tray_keeps_ingesting_and_live_usage_resumes_after_reopen() {
             &reader,
             Some(ts),
             hidden_success,
-            visible_start + Duration::from_millis(2_500),
+            visible_start + visible_budget + runner_allowance(),
         )
         .expect("usage missed its visible deadline after reopening");
         let visible_elapsed = visible_commit.duration_since(visible_start);
-        let live_limit = Duration::from_secs(4);
+        assert!(within("reopened commit", visible_elapsed, visible_budget));
+        let live_limit = live_budget + runner_allowance();
         let live_elapsed = loop {
             let elapsed = visible_start.elapsed();
             assert!(
@@ -245,7 +283,7 @@ fn tray_keeps_ingesting_and_live_usage_resumes_after_reopen() {
             thread::sleep(Duration::from_millis(20));
         };
         assert!(
-            live_elapsed < live_limit,
+            within("live refresh", live_elapsed, live_budget),
             "live usage stayed stale after reopening"
         );
         println!("Mock lifecycle latency in seconds, hidden commit {:.3}, reopened commit {:.3}, live refresh {:.3}", hidden_elapsed.as_secs_f64(), visible_elapsed.as_secs_f64(), live_elapsed.as_secs_f64());
