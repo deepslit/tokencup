@@ -1,0 +1,4 @@
+{"type":"session","version":3,"id":"pi-cache","timestamp":"2026-12-15T08:00:00.000Z","cwd":"/home/user/work/demo-app"}
+{"type":"model_change","id":"m1","parentId":null,"timestamp":"2026-12-15T08:00:00.100Z","provider":"demo","modelId":"demo-model"}
+{"type":"message","id":"u1","parentId":"m1","timestamp":"2026-12-15T08:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Explain the demo"}],"timestamp":1797321601000}}
+{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-15T08:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Done."}],"api":"anthropic-messages","provider":"demo","model":"demo-model","usage":{"input":100,"output":20,"cacheRead":300,"cacheWrite":700,"totalTokens":1120,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0},"cacheWrite1h":400},"stopReason":"stop","timestamp":1797321601500,"responseId":"msg_demo_1"}}

@@ -166,3 +166,36 @@ fn usage_replay_reads_only_sessions_that_name_a_tier() {
         .collect();
     assert_eq!(models(&sink), marked);
 }
+
+/// Oh My Pi 19.6 can append one response twice under new entry ids. A later response
+/// with the same id but other usage (a provider with fixed ids) still counts.
+#[test]
+fn a_repeated_response_is_counted_once_across_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.jsonl");
+    let log = include_str!("../../../../fixtures/omp/repeated-response.jsonl");
+    let lines: Vec<&str> = log.lines().collect();
+    // The first copy arrives in one read and the repeat in the next.
+    fs::write(&path, format!("{}\n", lines[..4].join("\n"))).unwrap();
+    let source = OmpSource::new(root.path());
+    let mut sink = MemorySink::default();
+    assert_eq!(source.sync(&mut sink).events_inserted, 1);
+    fs::write(&path, log).unwrap();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!(stats.events_inserted, 1);
+    let mut ids: Vec<_> = sink.events.keys().cloned().collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [
+            "omp:assistant:1797321602000:a1",
+            "omp:assistant:1797321605000:a3"
+        ]
+    );
+    let mut fresh = MemorySink::default();
+    assert_eq!(
+        OmpSource::new(root.path()).sync(&mut fresh).events_inserted,
+        2
+    );
+}
