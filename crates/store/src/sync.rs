@@ -1240,3 +1240,6 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod b78_bench;
+
+#[cfg(test)]
+mod replay_cost_bench;

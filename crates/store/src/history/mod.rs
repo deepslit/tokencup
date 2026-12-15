@@ -66,6 +66,12 @@ impl Affected {
         }
     }
 
+    /// A collector row that was removed, so history claims on it are resolved again.
+    pub(crate) fn collector_removed(&mut self, harness: &str, session: &str, ts: i64) {
+        self.sessions.insert((harness.into(), session.into()));
+        self.time(harness, ts);
+    }
+
     fn time(&mut self, harness: &str, ts: i64) {
         self.times
             .insert((harness.into(), ts.div_euclid(DAY) * DAY));
