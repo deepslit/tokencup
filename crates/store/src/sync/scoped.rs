@@ -80,6 +80,8 @@ struct Progress {
     cpu_ms: u64,
     #[serde(default)]
     files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stalled_since_ms: Option<i64>,
 }
 
 #[derive(Default)]
@@ -229,11 +231,28 @@ fn replay_pass(
                 let stats =
                     tokencup_collector::common::with_replay_scope(scope, || source.sync(&mut sink));
                 changed = stats.files_changed != 0;
+                let complete = !tokencup_collector::common::interrupt_requested();
                 budget = sink.budget.into_inner();
                 budget.pace();
                 progress.parsed = stats.errors.is_empty()
                     && !tokencup_collector::common::has_deferred_reads()
                     && !tokencup_collector::common::interrupt_requested();
+                if progress.parsed {
+                    progress.stalled_since_ms = None;
+                } else if super::replay_stall(
+                    &mut progress.stalled_since_ms,
+                    changed || stats.events_inserted != 0,
+                    complete,
+                    super::epoch_ms(),
+                ) == Some(true)
+                {
+                    log::warn!(
+                        "Parser replay {} {} stopped waiting for inputs that stayed unavailable",
+                        harness.display_name(),
+                        scope.as_str()
+                    );
+                    progress.parsed = true;
+                }
                 progress.files = storage
                     .reader()
                     .conn

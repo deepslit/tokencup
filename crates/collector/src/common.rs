@@ -33,6 +33,11 @@ pub(crate) fn capture_only() -> bool {
     REPLAY_SCOPE.get() == Some(crate::ReplayScope::Capture)
 }
 
+/// A scoped replay pass (usage or capture), which re-reads retained history.
+pub(crate) fn scoped_replay() -> bool {
+    REPLAY_SCOPE.get().is_some()
+}
+
 pub(crate) fn usage_only() -> bool {
     REPLAY_SCOPE.get() == Some(crate::ReplayScope::Usage)
 }
