@@ -158,12 +158,13 @@ impl State {
                 _ => {}
             }
 
-            if let Some(ts) = ts {
-                self.capture_entry(&entry, kind, ts, batch);
-            }
             let repeated = kind == "message"
                 && message["role"] == "assistant"
                 && repeated_response(&mut self.recent_responses, message);
+            // A repeated response is neither a request nor a model call of the turn.
+            if let Some(ts) = ts.filter(|_| !repeated) {
+                self.capture_entry(&entry, kind, ts, batch);
+            }
             let Some(context) = self.context(harness, subagent) else {
                 continue;
             };

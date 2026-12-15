@@ -4,7 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use tokencup_model::MemorySink;
+use tokencup_model::{MemorySink, ModelResult};
 
 use super::*;
 
@@ -198,4 +198,52 @@ fn a_repeated_response_is_counted_once_across_reads() {
         OmpSource::new(root.path()).sync(&mut fresh).events_inserted,
         2
     );
+}
+
+/// A response repeated in the middle of a turn is no extra model call of the turn.
+#[test]
+fn a_repeated_response_is_not_captured_twice() {
+    #[derive(Default)]
+    struct Captures {
+        inner: MemorySink,
+        turns: std::collections::BTreeMap<String, tokencup_model::CapturedTurn>,
+    }
+    impl tokencup_model::UsageSink for Captures {
+        fn get_cursor(&self, key: &str) -> ModelResult<Option<tokencup_model::FileCursor>> {
+            self.inner.get_cursor(key)
+        }
+        fn set_cursor(&mut self, cursor: tokencup_model::FileCursor) -> ModelResult<()> {
+            self.inner.set_cursor(cursor)
+        }
+        fn upsert_session(&mut self, session: tokencup_model::SessionMeta) -> ModelResult<()> {
+            self.inner.upsert_session(session)
+        }
+        fn insert_events(&mut self, events: Vec<tokencup_model::UsageEvent>) -> ModelResult<usize> {
+            self.inner.insert_events(events)
+        }
+        fn record_capture(
+            &mut self,
+            _: Harness,
+            _: &str,
+            _: &str,
+            batch: tokencup_model::CaptureBatch,
+        ) -> ModelResult<()> {
+            for turn in batch.turns {
+                self.turns.insert(turn.id.clone(), turn);
+            }
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    // The repeated response asks for a tool, so the turn goes on.
+    let log = include_str!("../../../../fixtures/omp/repeated-response.jsonl").replace(
+        r#""stopReason":"stop","timestamp":1797321601900"#,
+        r#""stopReason":"toolUse","timestamp":1797321601900"#,
+    );
+    fs::write(root.path().join("session.jsonl"), log).unwrap();
+    let mut sink = Captures::default();
+    let stats = OmpSource::new(root.path()).sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    let calls: Vec<_> = sink.turns.values().map(|turn| turn.model_calls).collect();
+    assert_eq!(calls, [2]);
 }
