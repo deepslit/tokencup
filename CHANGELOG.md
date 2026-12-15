@@ -1,5 +1,13 @@
 # Release notes
 
+## 0.1.3 - 2026-12-16
+
+- macOS and Linux previews. macOS (Apple silicon and Intel) and Linux (AppImage and deb) builds are now part of every release and update themselves, except the deb. They have only been tested on cloud machines so far, so please report anything that looks wrong. On a Mac, the first open needs **Open Anyway** in System Settings → Privacy & Security.
+- Grok Build 2 usage shows up again. Grok moved its sessions to a new folder.
+- Kimi Code shows the real model name instead of an internal alias.
+- Pi's one-hour cache writes are priced correctly, and Oh My Pi replies are no longer counted twice. Records you already have for Kimi Code, Pi and Oh My Pi are corrected in the background after the update.
+- Every command-line tool Tokencup supports is now checked each week against its newest release, so format changes are caught early.
+
 ## 0.1.2 - 2026-12-15
 
 - Rereads after an update now finish even when Tokencup stays in the tray. They keep going slowly in the background with the window closed, using under 1% of one CPU core, and pause while your computer is busy.
