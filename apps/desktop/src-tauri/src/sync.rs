@@ -35,6 +35,8 @@ mod history;
 mod lifecycle_test;
 #[cfg(all(test, windows))]
 mod real_cpu_bench;
+#[cfg(test)]
+mod replay_hidden_test;
 mod route_discovery;
 #[cfg(test)]
 mod startup_test;

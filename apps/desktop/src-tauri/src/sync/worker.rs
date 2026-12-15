@@ -42,6 +42,18 @@ fn several_active(sessions: &[LiveSession], harness: Harness, now: i64) -> bool 
 
 const SOURCE_HEALTH: &str = "sync://health";
 
+/// The pace of a parser-upgrade replay, as a core divisor. A replay keeps running while
+/// no window is visible, at the slowest pace, so it finishes for people who keep Tokencup
+/// in the tray (docs/design/UPGRADE-REPLAY.md, rule 6). The gate's pauses still apply.
+/// This is the only background work that runs while hidden.
+fn replay_pace(gate: Option<u32>, visible: bool) -> Option<u32> {
+    if visible {
+        gate
+    } else {
+        gate.map(|_| replay_gate::BUSY_DIVISOR)
+    }
+}
+
 /// The harness whose replay runs next: among those ready and due, the one that waited
 /// longest since its last turn. Otherwise the earliest time one asked to run again, or
 /// `None` when a due replay only waits for its harness's live pass.
@@ -733,16 +745,13 @@ impl Workers {
             self.stop_replay();
             return;
         }
-        if !state.is_usage_visible() {
-            self.replay_at = None;
-            self.replay_gate = ReplayGate::default();
-            self.stop_replay();
-            return;
-        }
         if self.replay_at.is_some_and(|at| now < at) {
             return;
         }
-        let divisor = self.replay_gate.divisor(state, now, ingesting);
+        let divisor = replay_pace(
+            self.replay_gate.divisor(state, now, ingesting),
+            state.is_usage_visible(),
+        );
         if divisor.is_none() {
             self.stop_replay();
         }
@@ -1156,6 +1165,20 @@ mod tests {
         sessions.push(session("claude", now - 30_000));
         assert!(several_active(&sessions, Harness::Claude, now));
         assert!(!several_active(&sessions, Harness::Codex, now));
+    }
+
+    #[test]
+    fn a_hidden_replay_runs_at_the_slowest_pace_and_still_pauses_on_a_busy_machine() {
+        use replay_gate::BUSY_DIVISOR;
+        // Visible: the gate's pace.
+        assert_eq!(replay_pace(Some(64), true), Some(64));
+        assert_eq!(replay_pace(Some(BUSY_DIVISOR), true), Some(BUSY_DIVISOR));
+        // Hidden: always the slowest pace, about 0.8 % of one core.
+        assert_eq!(replay_pace(Some(64), false), Some(BUSY_DIVISOR));
+        assert_eq!(replay_pace(Some(BUSY_DIVISOR), false), Some(BUSY_DIVISOR));
+        // The gate closes on a busy machine (CPU >= 70 %), hidden or not.
+        assert_eq!(replay_pace(None, false), None);
+        assert_eq!(replay_pace(None, true), None);
     }
 
     #[test]
