@@ -79,6 +79,10 @@ function geminiUsage(e) {
   };
 }
 
+// A main agent turn sends the harness's tool set. Helper calls (titles, routers,
+// summaries) send none or a single structured-output tool.
+const isMain = (body) => Array.isArray(body.tools) && body.tools.length > 1;
+
 const id = (prefix) => `${prefix}${crypto.randomBytes(9).toString("hex")}`;
 
 function sse(res) {
@@ -126,7 +130,8 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
   const respond = (api, path, model, body, main) => {
     n += 1;
     const expect = usageFor(n, api);
-    const entry = { kind: "response", n, api, path, model, main, stream: !!body?.stream, expect };
+    const tools = Array.isArray(body?.tools) ? body.tools.length : 0;
+    const entry = { kind: "response", n, api, path, model, main, tools, stream: !!body?.stream, expect };
     const res = current;
     if (!res) {
       record(entry);
@@ -141,7 +146,7 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
 
   const anthropic = (req, res, body, path) => {
     const model = body.model || "unknown";
-    const main = Array.isArray(body.tools) && body.tools.length > 0;
+    const main = isMain(body);
     const { expect } = respond("anthropic", path, model, body, main);
     const msgId = id("msg_e2e_");
     const usage = anthropicUsage(expect);
@@ -199,7 +204,7 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
 
   const chat = (req, res, body, path) => {
     const model = body.model || "unknown";
-    const main = Array.isArray(body.tools) && body.tools.length > 0;
+    const main = isMain(body);
     const { expect } = respond("chat", path, model, body, main);
     const chatId = id("chatcmpl-e2e");
     const created = Math.floor(Date.now() / 1000);
@@ -248,7 +253,7 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
 
   const responses = (req, res, body, path) => {
     const model = body.model || "unknown";
-    const main = Array.isArray(body.tools) && body.tools.length > 0;
+    const main = isMain(body);
     const { expect } = respond("responses", path, model, body, main);
     const respId = id("resp_e2e_");
     const itemId = id("msg_e2e_");
@@ -312,8 +317,8 @@ export function createServer({ ledger, models = ["e2e-fake-model"], log = () => 
 
   const gemini = (req, res, body, path, model, method, alt) => {
     if (method === "countTokens") return json(res, 200, { totalTokens: 42 });
-    const main = Array.isArray(body.tools) && body.tools.length > 0;
-    const { expect } = respond("gemini", path, model, { stream: method !== "generateContent" }, main);
+    const main = isMain(body);
+    const { expect } = respond("gemini", path, model, { ...body, stream: method !== "generateContent" }, main);
     const mime = body.generationConfig?.responseMimeType || body.generation_config?.response_mime_type;
     const text = mime === "application/json" ? JSON_REPLY : REPLY;
     const payload = {

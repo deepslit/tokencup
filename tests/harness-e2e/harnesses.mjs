@@ -402,18 +402,28 @@ export const harnesses = {
     install: "npm install -g @deepseek-ai/dsh@latest",
     bin: "dsh",
     setup(ctx) {
+      // A patch list over the shipped headless profile: the fake provider on the pi-ai
+      // adapter, made the default model, and DeepSeek's session-log upload turned off.
       ctx.write(
         ".dsh/profiles/headless/cordis.patch.yml",
         [
-          `providers:`,
-          `  fake:`,
-          `    displayName: Fake`,
-          `    apiKeyEnv: FAKE_API_KEY`,
-          `    api: openai-completions`,
-          `    baseURL: ${ctx.url}/v1`,
-          `    models:`,
-          `      - id: ${ctx.model}`,
-          `        contextWindow: 131072`,
+          `- id: llm-pi-ai`,
+          `  config:`,
+          `    providers:`,
+          `      fake:`,
+          `        displayName: Fake`,
+          `        apiKeyEnv: FAKE_API_KEY`,
+          `        api: openai-completions`,
+          `        baseURL: ${ctx.url}/v1`,
+          `        models:`,
+          `          - id: ${ctx.model}`,
+          `            contextWindow: 131072`,
+          `- id: agent-default-model`,
+          `  config:`,
+          `    provider: fake`,
+          `    model: ${ctx.model}`,
+          `- id: session-log-deepseek`,
+          `  disabled: true`,
           ``,
         ].join("\n"),
       );
@@ -425,7 +435,7 @@ export const harnesses = {
     },
     probes: [
       ["dsh", ["--profile", "headless", "--dump-default-config"]],
-      ["dsh", ["--dump-config-schema"]],
+      ["bash", ["-c", "dsh --profile headless --dump-config-schema | head -c 20000"]],
       ["dsh", ["headless", "--help"]],
       ["bash", ["-c", "d=$(npm root -g)/@deepseek-ai/dsh; ls $d; find $d -name README.md -path '*llm*' | head -5 | xargs -r cat | head -200"]],
     ],

@@ -83,7 +83,7 @@ function baseEnv() {
 function run(file, args, env, label) {
   return new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn(file, args, { cwd: project, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(file, args, { cwd: project, env: { ...env, PWD: project }, stdio: ["ignore", "pipe", "pipe"], detached: true });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (d) => (stdout += d));
@@ -198,11 +198,19 @@ function check(stage, dump, ledger, prompts) {
     if (e.cwd !== project) fail(`${prefix} event ${e.id} cwd: expected ${project}, read ${e.cwd}`);
     if (e.isError) fail(`${prefix} event ${e.id} marked as an error`);
   }
+  // A harness that records a request as aborted, with no usage, may have hung up after
+  // the server sent it. Pair such rows with main responses that were not read.
+  let aborted = events.filter((e) => e.isError && KINDS.every((k) => e.tokens[k] === 0)).length;
   for (const r of ledger) {
     if (used.has(r.n)) continue;
+    if (r.main && r.kind !== "aborted" && aborted > 0) {
+      aborted -= 1;
+      note(`${prefix} response #${r.n} was recorded by the harness as an aborted request with no usage`);
+      continue;
+    }
     if (r.kind === "aborted") note(`${prefix} aborted response #${r.n} (${r.api}) not in the session log`);
-    else if (r.main) fail(`${prefix} response #${r.n} (${r.api} ${r.path}, with tools) was not read`);
-    else note(`${prefix} helper response #${r.n} (${r.api} ${r.path}, no tools) not in the session log`);
+    else if (r.main) fail(`${prefix} response #${r.n} (${r.api} ${r.path}, ${r.tools} tools) was not read`);
+    else note(`${prefix} helper response #${r.n} (${r.api} ${r.path}, ${r.tools ?? 0} tools) not in the session log`);
   }
   if (events.length < prompts) fail(`${prefix} read ${events.length} requests for ${prompts} prompts`);
   const sessions = new Set(events.map((e) => e.sessionId));
@@ -320,7 +328,7 @@ try {
   fs.writeFileSync(path.join(out, "files.txt"), listFiles(home).join("\n") + "\n");
   // Keep what the harness wrote (synthetic prompts and fake usage only) for inspection.
   try {
-    execSync(`tar -czf ${JSON.stringify(path.join(out, "home.tgz"))} --exclude=node_modules --exclude=.cache --exclude=.bun -C ${JSON.stringify(root)} home`, {
+    execSync(`tar -czf ${JSON.stringify(path.join(out, "home.tgz"))} --exclude=node_modules --exclude=.cache --exclude=.bun --exclude=.npm --exclude=.grok/runtime --exclude=.builtin-skills -C ${JSON.stringify(root)} home`, {
       stdio: "ignore",
     });
   } catch {}
