@@ -35,14 +35,39 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub struct AntigravityCli {
     binary: Option<PathBuf>,
     home: Option<PathBuf>,
+    /// Passed as `--gemini_dir` when `TOKENCUP_AGY_HOME` moves Antigravity's data.
+    gemini_dir: Option<PathBuf>,
+    /// `<Gemini directory>/config/config.json`, read only for its Enterprise Gateway flag.
+    config: Option<PathBuf>,
+}
+
+/// Who `agy` would run as, from the local identity record only.
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+    Account(String),
+    /// The record exists and says nobody is signed in. `agy` could ask to sign in.
+    SignedOut,
+    /// No record Tokencup can read, such as a keychain entry on macOS or Linux.
+    Unknown,
 }
 
 impl AntigravityCli {
     /// Use the specified Antigravity CLI executable.
     pub fn new(executable: impl Into<PathBuf>) -> Self {
+        Self::with_binary(Some(executable.into()))
+    }
+
+    fn with_binary(binary: Option<PathBuf>) -> Self {
+        let gemini_dir = gemini_dir_override();
+        let config = gemini_dir
+            .clone()
+            .or_else(|| dirs::home_dir().map(|home| home.join(".gemini")))
+            .map(|dir| dir.join("config").join("config.json"));
         Self {
-            binary: Some(executable.into()),
+            binary,
             home: Self::account_home(),
+            gemini_dir,
+            config,
         }
     }
 
@@ -94,12 +119,83 @@ impl AntigravityCli {
         Ok(key)
     }
 
-    fn quota_account_key(&self) -> String {
-        self.home
-            .as_deref()
-            .and_then(|home| Self::account_key(home).ok().flatten())
-            .unwrap_or_else(|| "default".into())
+    fn login(&self) -> Login {
+        let Some(home) = self.home.as_deref() else {
+            return Login::Unknown;
+        };
+        match Self::account_key(home) {
+            Ok(Some(key)) => Login::Account(key),
+            // Application Default Credentials need no sign-in record.
+            Ok(None)
+                if !std::env::var("AGY_ADC_AUTH")
+                    .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+                    && (cfg!(windows)
+                        || Self::account_paths(home).iter().any(|path| path.is_file())) =>
+            {
+                Login::SignedOut
+            }
+            Ok(None) | Err(_) => Login::Unknown,
+        }
     }
+}
+
+/// The Gemini directory `TOKENCUP_AGY_HOME` points at: the directory itself, or its
+/// parent when it names one of Antigravity's homes inside it.
+fn gemini_dir_override() -> Option<PathBuf> {
+    std::env::var_os("TOKENCUP_AGY_HOME")
+        .filter(|value| !value.is_empty())
+        .map(|dir| gemini_dir(PathBuf::from(dir)))
+}
+
+fn gemini_dir(dir: PathBuf) -> PathBuf {
+    let home = dir.file_name().is_some_and(|name| {
+        matches!(
+            name.to_str(),
+            Some(
+                "antigravity-cli"
+                    | "antigravity"
+                    | "antigravity-ide"
+                    | "antigravity-acp"
+                    | "config"
+            )
+        )
+    });
+    match dir
+        .parent()
+        .filter(|parent| home && !parent.as_os_str().is_empty())
+    {
+        Some(parent) => parent.to_owned(),
+        None => dir,
+    }
+}
+
+/// Whether Antigravity is set to use an Enterprise Gateway. `agy` then runs through
+/// the gateway and has no Google quota to report. Only the flag is read; serde skips
+/// every other field of the file.
+fn gateway_enabled(path: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        gateway: Option<Gateway>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Gateway {
+        enabled: Option<bool>,
+    }
+    const MAX_BYTES: u64 = 1 << 20;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.metadata().map_or(true, |meta| meta.len() > MAX_BYTES) {
+        return false;
+    }
+    let mut raw = Vec::new();
+    if io::Read::read_to_end(&mut io::Read::take(file, MAX_BYTES), &mut raw).is_err() {
+        return false;
+    }
+    serde_json::from_slice::<Config>(&raw)
+        .ok()
+        .and_then(|config| config.gateway?.enabled)
+        .unwrap_or(false)
 }
 
 fn account_stamp(path: &Path) -> io::Result<Option<(SystemTime, u64)>> {
@@ -119,10 +215,7 @@ impl Default for AntigravityCli {
                 .map(|dir| dir.join(name))
                 .find(|path| path.is_file())
         });
-        Self {
-            binary,
-            home: Self::account_home(),
-        }
+        Self::with_binary(binary)
     }
 }
 
@@ -158,11 +251,33 @@ impl NetworkQuotaProvider for AntigravityCli {
         else {
             return Vec::new();
         };
-        let key = self.quota_account_key();
+        let login = self.login();
+        let key = match &login {
+            Login::Account(key) => key.clone(),
+            Login::SignedOut | Login::Unknown => "default".to_owned(),
+        };
         if !select(&key) {
             return Vec::new();
         }
+        let unavailable = if self.config.as_deref().is_some_and(gateway_enabled) {
+            Some("quota unavailable while Antigravity's Enterprise Gateway is on")
+        } else if login == Login::SignedOut {
+            // Running `agy` without a login could start an interactive sign-in.
+            Some("not signed in — open Antigravity CLI to sign in")
+        } else {
+            None
+        };
+        if let Some(message) = unavailable {
+            let mut quota = fail(antigravity_snapshot(now_ms()), message);
+            quota.account_key = key;
+            return vec![quota.into()];
+        }
         let mut command = Command::new(binary);
+        if let Some(dir) = &self.gemini_dir {
+            let mut arg = std::ffi::OsString::from("--gemini_dir=");
+            arg.push(dir);
+            command.arg(arg);
+        }
         command
             .args(["usage", "--json"])
             .current_dir(std::env::temp_dir())
@@ -177,8 +292,12 @@ impl NetworkQuotaProvider for AntigravityCli {
             .env("PATH", "");
         let output = run_command(command, TIMEOUT);
         let now = now_ms();
+        let current = match self.login() {
+            Login::Account(key) => key,
+            Login::SignedOut | Login::Unknown => "default".to_owned(),
+        };
         let mut quota = match output {
-            Ok(output) if self.quota_account_key() == key => {
+            Ok(output) if current == key => {
                 parse_usage(&output.stdout, output.status.success(), now)
             }
             Ok(_) => fail(
@@ -451,6 +570,8 @@ mod tests {
         let provider = AntigravityCli {
             binary: Some(dir.path().join("unused")),
             home: Some(dir.path().to_owned()),
+            gemini_dir: None,
+            config: None,
         };
         let select = || {
             let mut key = None;
@@ -466,6 +587,80 @@ mod tests {
             std::fs::write(&account, format!(r#"{{"active":{{"accountId":"{id}"}}}}"#)).unwrap();
             assert!(select() == crate::account_hash(&[id]));
         }
+    }
+
+    fn fetch_error(provider: &AntigravityCli) -> (String, Option<String>) {
+        let mut attempts = provider.fetch_selected(&mut |_| true);
+        assert_eq!(attempts.len(), 1);
+        let quota = attempts.remove(0).snapshot;
+        (quota.account_key, quota.error)
+    }
+
+    #[test]
+    fn agy_does_not_run_without_a_login_or_with_the_enterprise_gateway_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let [account, _] = AntigravityCli::account_paths(dir.path());
+        std::fs::write(&account, r#"{"active":null}"#).unwrap();
+        let config = dir.path().join("config.json");
+        // A missing binary: running it would fail with a different error.
+        let mut provider = AntigravityCli {
+            binary: Some(dir.path().join("missing-agy")),
+            home: Some(dir.path().to_owned()),
+            gemini_dir: None,
+            config: Some(config.clone()),
+        };
+        assert_eq!(
+            fetch_error(&provider),
+            (
+                "default".into(),
+                Some("not signed in — open Antigravity CLI to sign in".into())
+            )
+        );
+
+        std::fs::write(&account, r#"{"active":{"accountId":"fixture-a"}}"#).unwrap();
+        let gateway = "quota unavailable while Antigravity's Enterprise Gateway is on";
+        for (raw, on) in [
+            (
+                r#"{"gateway":{"enabled":true,"apiKey":"fixture-secret"},"models":[]}"#,
+                true,
+            ),
+            (r#"{"gateway":{"enabled":false}}"#, false),
+            (r#"{"gateway":{"enabled":"yes"}}"#, false),
+            ("not json", false),
+        ] {
+            std::fs::write(&config, raw).unwrap();
+            assert_eq!(gateway_enabled(&config), on, "{raw}");
+        }
+        std::fs::write(&config, r#"{"gateway":{"enabled":true}}"#).unwrap();
+        assert_eq!(
+            fetch_error(&provider),
+            (crate::account_hash(&["fixture-a"]), Some(gateway.into()))
+        );
+        provider.config = None;
+        let (_, error) = fetch_error(&provider);
+        assert_ne!(error.as_deref(), Some(gateway));
+    }
+
+    #[test]
+    fn the_home_override_names_the_gemini_directory_for_agy() {
+        let root = PathBuf::from("fixture-root");
+        for home in [
+            "antigravity-cli",
+            "antigravity",
+            "antigravity-ide",
+            "config",
+        ] {
+            assert_eq!(
+                gemini_dir(root.join(".gemini").join(home)),
+                root.join(".gemini")
+            );
+        }
+        assert_eq!(gemini_dir(root.join(".gemini")), root.join(".gemini"));
+        assert_eq!(gemini_dir(root.join("custom")), root.join("custom"));
+        assert_eq!(
+            gemini_dir(PathBuf::from("antigravity-cli")),
+            PathBuf::from("antigravity-cli")
+        );
     }
 
     #[test]
