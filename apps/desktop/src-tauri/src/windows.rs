@@ -301,7 +301,10 @@ pub(crate) fn update_line<R: Runtime>(app: &AppHandle<R>, label: Option<&str>) {
     }
     if let Some(text) = label {
         if let Ok(item) = MenuItem::with_id(app, "updates", text, true, None::<&str>) {
-            let _ = tray.menu.insert(&item, 1);
+            // Below "Open Tokencup", which follows the usage line where there is one.
+            let _ = tray
+                .menu
+                .insert(&item, 1 + usize::from(tray.usage.is_some()));
         }
     }
 }
@@ -310,6 +313,9 @@ struct TrayMenu<R: Runtime> {
     menu: Menu<R>,
     visibility: MenuItem<R>,
     click_through: CheckMenuItem<R>,
+    /// Linux only: today's cost as the first, disabled menu line. Many Linux trays show
+    /// no title next to the icon and none shows a tooltip, but all show the menu.
+    usage: Option<MenuItem<R>>,
 }
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
@@ -1753,10 +1759,30 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let sync = MenuItem::with_id(app, "sync", "Sync now", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[&open, &visibility, &click_through, &sync, &separator, &quit],
-    )?;
+    let usage = if cfg!(target_os = "linux") {
+        Some(MenuItem::with_id(
+            app,
+            "usage",
+            "Today",
+            false,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = Vec::new();
+    if let Some(usage) = &usage {
+        items.push(usage);
+    }
+    items.extend([
+        &open as &dyn tauri::menu::IsMenuItem<tauri::Wry>,
+        &visibility,
+        &click_through,
+        &sync,
+        &separator,
+        &quit,
+    ]);
+    let menu = Menu::with_items(app, &items)?;
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .menu(&menu)
         .tooltip("Tokencup")
@@ -1816,6 +1842,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         menu,
         visibility,
         click_through,
+        usage,
     });
     Ok(())
 }
@@ -1832,13 +1859,25 @@ pub fn tray_text(cost: f64, quota: Option<&TightestQuota>) -> String {
     }
 }
 
+/// Called only when the text changed. macOS shows it next to the icon. Linux shows it there
+/// on desktops whose tray supports a label (KDE, GNOME's AppIndicator extension), and
+/// always as the first menu line. Windows shows it as the tooltip.
 pub fn set_tray_text(app: &AppHandle, text: &str) {
     if let Some(tray) = app.tray_by_id(TRAY) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         let _ = tray.set_title(Some(text));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let _ = tray.set_tooltip(Some(text));
     }
+    if let Some(menu) = app.try_state::<TrayMenu<tauri::Wry>>() {
+        if let Some(usage) = &menu.usage {
+            let _ = usage.set_text(usage_line(text));
+        }
+    }
+}
+
+fn usage_line(text: &str) -> String {
+    format!("Today {text}")
 }
 
 fn poll_cadence(ui: &Widget) -> (bool, bool) {
@@ -2276,6 +2315,7 @@ mod tests {
         quota.used_percent = 106.0;
         assert_eq!(tray_text(2.0, Some(&quota)), "$2.00 · 5h 0%");
         assert_eq!(tray_text(2.0, None), "$2.00");
+        assert_eq!(usage_line(&tray_text(2.0, None)), "Today $2.00");
     }
 
     #[test]
