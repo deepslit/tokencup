@@ -41,6 +41,7 @@
   },
   "bundle": {
     "windows": { "nsis": { "installMode": "currentUser" } },
+    "macOS": { "signingIdentity": "-" },
     "active": true,
     "targets": "all",
     "icon": [
