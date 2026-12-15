@@ -2,17 +2,18 @@ import { spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assemble, bundleSources, check, checkKeyPaths, files, githubDownload, layout, logs, platformNames, releaseBody,
   verifyArtifact, versions } from "./core.mjs";
 import { buildEnvironment, scanPaths } from "./paths.mjs";
+import { makeTemp } from "../lib/temp.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 test("bump a copy of the workspace, preserving every external lock entry", t => {
-  const dir = mkdtempSync(join(tmpdir(), "tokencup-version-test-"));
+  const dir = makeTemp("tokencup-version-test-");
   t.after(() => rmSync(dir, { recursive: true }));
   const { json, crates } = files(root);
   for (const name of [...json, ...crates, "Cargo.toml", "Cargo.lock", ...logs, "scripts/release/index.mjs", "scripts/release/core.mjs", "scripts/release/paths.mjs", "scripts/release/mirror.mjs"]) {

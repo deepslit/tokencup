@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { layout } from "./core.mjs";
 import { folderSizes, update, urls } from "./site.mjs";
+import { makeTemp } from "../lib/temp.mjs";
 
 const data = JSON.parse(readFileSync(fileURLToPath(new URL("../../site/release.json", import.meta.url)), "utf8"));
 
@@ -20,7 +20,7 @@ test("the site offers the files the release workflow makes", () => {
 });
 
 test("a new version fills every file and size, and the check covers every file on both hosts", t => {
-  const dir = mkdtempSync(join(tmpdir(), "tokencup-site-test-"));
+  const dir = makeTemp("tokencup-site-test-");
   t.after(() => rmSync(dir, { recursive: true }));
   const names = ["Tokencup_1.2.3_x64-setup.exe", "Tokencup_1.2.3_universal.dmg", "Tokencup_1.2.3_amd64.AppImage", "Tokencup_1.2.3_amd64.deb"];
   names.forEach((name, i) => writeFileSync(join(dir, name), Buffer.alloc(10 + i)));

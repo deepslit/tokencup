@@ -1,13 +1,13 @@
 // Runs the packaged app through the smoke checks. A failed check never stops the next ones,
 // because one CI run should tell as much as possible.
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { cp } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { differences, readLog, smokeReport, tail, usage } from './checks.mjs';
+import { makeTemp } from '../lib/temp.mjs';
 
 const TIMES = { start: 5000, import: 90000, quiet: 40000, sample: 20000, exit: 30000, retry: 10000 };
 const read = file => existsSync(file) ? readFileSync(file, 'utf8') : '';
@@ -32,7 +32,7 @@ export async function run({ label, command: [program, ...args], out, system, see
   const limit = { ...TIMES, ...times };
   const began = Date.now();
   mkdirSync(out, { recursive: true });
-  const root = mkdtempSync(join(tmpdir(), 'tokencup-'));
+  const root = makeTemp('tokencup-');
   const data = join(root, 'data');
   const db = join(data, 'tokencup.db');
   const appLog = join(data, 'logs', 'tokencup.log');

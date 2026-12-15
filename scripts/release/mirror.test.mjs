@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assemble, layout, platformNames } from "./core.mjs";
 import { localFiles, mirror } from "./mirror.mjs";
+import { makeTemp } from "../lib/temp.mjs";
 
 const token = "test-token-not-real";
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -274,7 +274,7 @@ test("nothing is written for drafts, prereleases and files that fail the checks"
 
 test("local files are checked the same way, and a filling repository is reported", async t => {
   const { state, run, lines } = await fake(t);
-  const root = mkdtempSync(join(tmpdir(), "tokencup-mirror-test-"));
+  const root = makeTemp("tokencup-mirror-test-");
   t.after(() => rmSync(root, { recursive: true }));
   const dir = join(root, "target/release-assets");
   mkdirSync(dir, { recursive: true });
