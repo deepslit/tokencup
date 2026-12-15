@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.1.1 - 2026-12-15
+
+- Antigravity usage is recorded again. 0.1.0 could stop reading it while it reread older conversations; usage missed in that time is filled in after the update.
+- New usage never waits for a reread after an update, for any tool, and every reread finishes.
+- Request speeds are more accurate. Requests whose logs have no first-token time, such as Codex, count only when the reply is long, so the waiting time no longer drags the median down.
+- Tokencup never creates or changes files in other apps' folders when it reads their databases, including when importing history from cc-switch or Token Monitor.
+- OpenCode, ZCode and MCode usage shows up within seconds, not only after the tool has been quiet for a minute.
+- Preparations for macOS and Linux: Mac shortcut symbols, the Linux tray shows today's cost, Linux keeps provider keys in the system keyring, and more.
+
 ## 0.1.0 - 2026-12-14
 
 First public release.
