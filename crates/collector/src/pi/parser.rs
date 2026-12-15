@@ -414,7 +414,6 @@ impl Context<'_> {
                 .as_u64()
                 .unwrap_or_else(|| count("reasoning"))
                 .min(output),
-            ..TokenCounts::default()
         };
         let carrier = carrier.unwrap_or(&Value::Null);
         let is_error = matches!(carrier["stopReason"].as_str(), Some("error" | "aborted"));
