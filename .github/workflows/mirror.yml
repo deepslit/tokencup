@@ -2,6 +2,12 @@ name: Mirror
 on:
   release:
     types: [published]
+  # Repeats the copy of a published release, with the mirror script of the chosen branch.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release to copy, like v1.2.3
+        required: true
 
 permissions:
   contents: read
@@ -25,7 +31,7 @@ jobs:
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           if [ -z "$GITEE_TOKEN" ]; then
             echo "::notice::GITEE_TOKEN is not set. The release was not copied to Gitee."

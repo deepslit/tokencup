@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { compareVersions, requireValid, verifyArtifact } from "./core.mjs";
 
@@ -50,6 +52,36 @@ async function verified(read, tag, pubkey) {
   return { version, name, installer, manifest, signature };
 }
 
+// fetch gives up after 5 minutes without response headers, whatever its signal says, and an upload
+// from a GitHub runner to Gitee can take longer. Uploads go through node:http(s) with their own limit.
+function upload(url, form, headers, timeout) {
+  return new Promise((resolve, reject) => {
+    const boundary = "----tokencup" + createHash("sha256").update(String(Math.random())).digest("hex").slice(0, 24);
+    const parts = [];
+    for (const [key, value] of form) {
+      const file = typeof value !== "string";
+      parts.push(Buffer.from("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + key + "\""
+        + (file ? "; filename=\"" + value.name + "\"\r\nContent-Type: application/octet-stream" : "") + "\r\n\r\n"));
+      parts.push(file ? value.data : Buffer.from(value), Buffer.from("\r\n"));
+    }
+    parts.push(Buffer.from("--" + boundary + "--\r\n"));
+    const body = Buffer.concat(parts);
+    const send = url.startsWith("https:") ? httpsRequest : httpRequest;
+    const request = send(url, { method: "POST", headers: { ...headers, "Content-Type": "multipart/form-data; boundary=" + boundary,
+      "Content-Length": body.length } }, response => {
+      const chunks = [];
+      response.on("data", chunk => chunks.push(chunk));
+      response.on("end", () => resolve({ ok: response.statusCode >= 200 && response.statusCode < 300, status: response.statusCode,
+        text: Buffer.concat(chunks).toString("utf8") }));
+      response.on("error", reject);
+    });
+    const timer = setTimeout(() => request.destroy(Object.assign(new Error("timeout"), { code: "TIMEOUT" })), timeout);
+    request.on("close", () => clearTimeout(timer));
+    request.on("error", error => reject(Object.assign(new Error("upload failed"), { cause: error })));
+    request.end(body);
+  });
+}
+
 function client(base, token) {
   const api = base + "/api/v5/repos/" + repo;
   // The token travels in a header, and in the form body of writes. Redirects
@@ -57,16 +89,19 @@ function client(base, token) {
   return async (method, path, fields, { missing = false, timeout = 60_000 } = {}) => {
     let body;
     if (fields) {
-      body = fields.file ? new FormData() : new URLSearchParams();
+      body = fields.file ? new Map() : new URLSearchParams();
       body.set("access_token", token);
       for (const [key, value] of Object.entries(fields)) body.set(key, value);
     }
     const label = "Gitee " + method + " " + path.split("?")[0];
+    const headers = { Authorization: "Bearer " + token };
     let response, text;
     try {
-      response = await fetch(api + path, { method, body, redirect: "error", signal: AbortSignal.timeout(timeout),
-        headers: { Authorization: "Bearer " + token } });
-      text = await response.text();
+      if (fields?.file) ({ text, ...response } = await upload(api + path, body, headers, timeout));
+      else {
+        response = await fetch(api + path, { method, body, redirect: "error", signal: AbortSignal.timeout(timeout), headers });
+        text = await response.text();
+      }
     } catch (error) {
       throw new Error(label + " failed: " + (error.cause?.code ?? error.name));
     }
@@ -181,7 +216,7 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
       await api("DELETE", "/releases/" + target.id + "/attach_files/" + file.id);
       used -= Number(file.size) || 0;
     }
-    await api("POST", "/releases/" + target.id + "/attach_files", { file: new File([installer], name) }, { timeout: 1_200_000 });
+    await api("POST", "/releases/" + target.id + "/attach_files", { file: { name, data: installer } }, { timeout: 1_200_000 });
     used += installer.length;
     log("Uploaded " + name);
     requireValid(await matches(), "The public Gitee download doesn't match the installer");
