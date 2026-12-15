@@ -129,8 +129,10 @@ impl AntigravityCli {
             Ok(None)
                 if !std::env::var("AGY_ADC_AUTH")
                     .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
-                    && (cfg!(windows)
-                        || Self::account_paths(home).iter().any(|path| path.is_file())) =>
+                    // Only an account file that says nobody is signed in counts. A
+                    // missing Windows credential entry alone could also mean agy moved
+                    // its login, and a false "signed out" would hide a working quota.
+                    && Self::account_paths(home).iter().any(|path| path.is_file()) =>
             {
                 Login::SignedOut
             }
