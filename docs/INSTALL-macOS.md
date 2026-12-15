@@ -36,5 +36,5 @@ Use this only for a copy you downloaded from Tokencup's own release pages.
 
 ## Updates
 
-Tokencup checks for updates and verifies each one with its own signature before installing it, independent of the
-macOS signature. An update installed from inside Tokencup carries no download mark, so macOS does not ask again.
+Tokencup verifies every update with its own signature before installing it, independent of the macOS signature. A new
+version downloaded from the release pages needs **Open Anyway** once again.
