@@ -29,20 +29,20 @@ On a subscription, the number that matters is the limit. Your tools tell you tha
 
 | Feature&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | What you get |
 |:--|:--|
-| 📊 **Usage and cost** | Cost, tokens, requests, cache hits and error rate. Today, 24 hours, 7 or 30 days or any dates, compared with the period before |
-| 📁 **Projects** | Cost, tokens, trend and models for each project, across all your tools. Git worktrees count toward their repository, and you can merge, rename or hide projects |
-| 💬 **Sessions** | Search by title, project or model. See a timeline, the tokens used, and how long the agent worked or waited for you |
-| ⚡ **Live activity** | Output speed, running sessions, context used, time left on the cache, and how much CPU and memory each tool takes |
-| 🏆 **Models** | Compare cost, output speed, time to first token, cache hits and error rate, and see whether a model is slower than last week |
-| ⏳ **Limits and balances** | 5-hour, weekly and per-model limits for several accounts, with reset countdowns, plus API-key plans and balances |
-| 🔔 **Budgets and alerts** | Daily and monthly budgets, and a notification when a limit runs low |
-| 💵 **Prices** | A public price table, checked daily. Set your own prices for relays and private models |
-| 📌 **Widget and tray** | Always on top, three sizes, adjustable opacity, click-through, a hotkey, and it hides over full-screen apps |
-| ⌨️ **Terminal** | Today's cost and limits in Claude Code's status line, tmux or your prompt |
-| 🖥️ **Several computers** | Pair with a 6-digit code. They sync summaries directly over your own network, encrypted, without a server |
-| 📥 **Your earlier history** | Imports records from cc-switch, Token Monitor, TokenTracker, codeburn, magpie and Claude-Code-Usage-Monitor, and counts nothing twice |
-| 🎁 **Recaps** | A summary and share card for any day, week, month, quarter or year |
-| 🎨 **Looks** | Light and dark themes, three palettes, English and Chinese, and `Ctrl+K` to jump anywhere |
+| **Usage and cost** | Cost, tokens, requests, cache hits and error rate. Today, 24 hours, 7 or 30 days or any dates, compared with the period before |
+| **Projects** | Cost, tokens, trend and models for each project, across all your tools. Git worktrees count toward their repository, and you can merge, rename or hide projects |
+| **Sessions** | Search by title, project or model. See a timeline, the tokens used, and how long the agent worked or waited for you |
+| **Live activity** | Output speed, running sessions, context used, time left on the cache, and how much CPU and memory each tool takes |
+| **Models** | Compare cost, output speed, time to first token, cache hits and error rate, and see whether a model is slower than last week |
+| **Limits and balances** | 5-hour, weekly and per-model limits for several accounts, with reset countdowns, plus API-key plans and balances |
+| **Budgets and alerts** | Daily and monthly budgets, and a notification when a limit runs low |
+| **Prices** | A public price table, checked daily. Set your own prices for relays and private models |
+| **Widget and tray** | Always on top, three sizes, adjustable opacity, click-through, a hotkey, and it hides over full-screen apps |
+| **Terminal** | Today's cost and limits in Claude Code's status line, tmux or your prompt |
+| **Several computers** | Pair with a 6-digit code. They sync summaries directly over your own network, encrypted, without a server |
+| **Your earlier history** | Imports records from cc-switch, Token Monitor, TokenTracker, codeburn, magpie and Claude-Code-Usage-Monitor, and counts nothing twice |
+| **Recaps** | A summary and share card for any day, week, month, quarter or year |
+| **Looks** | Light and dark themes, three palettes, English and Chinese, and `Ctrl+K` to jump anywhere |
 
 ## Performance
 
