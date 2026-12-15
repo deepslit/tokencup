@@ -169,7 +169,6 @@ export const harnesses = {
       );
       return { OPENCODE_DISABLE_AUTOUPDATE: "1", OPENCODE_DISABLE_LSP_DOWNLOAD: "1" };
     },
-    probes: [["opencode", ["run", "--help"]]],
     prompts: [
       ["opencode", ["run", "-m", `fake/${MODEL}`, P1]],
       ["opencode", ["run", "-c", "-m", `fake/${MODEL}`, P2]],
@@ -433,16 +432,11 @@ export const harnesses = {
         DSH_TELEMETRY_DISABLED: "1",
       };
     },
-    probes: [
-      ["dsh", ["--profile", "headless", "--dump-default-config"]],
-      ["bash", ["-c", "dsh --profile headless --dump-config-schema | head -c 20000"]],
-      ["dsh", ["headless", "--help"]],
-      ["bash", ["-c", "d=$(npm root -g)/@deepseek-ai/dsh; ls $d; find $d -name README.md -path '*llm*' | head -5 | xargs -r cat | head -200"]],
-    ],
     prompts: [
       ["dsh", ["--profile", "headless", P1]],
       ["dsh", ["--profile", "headless", P2]],
     ],
-    sessions: 2,
+    // dsh has no headless resume: each prompt is its own session.
+    sessions: [1, 2],
   },
 };

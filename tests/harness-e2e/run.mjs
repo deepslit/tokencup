@@ -200,11 +200,13 @@ function check(stage, dump, ledger, prompts) {
   }
   // A harness that records a request as aborted, with no usage, may have hung up after
   // the server sent it. Pair such rows with main responses that were not read.
+  const paired = new Set();
   let aborted = events.filter((e) => e.isError && KINDS.every((k) => e.tokens[k] === 0)).length;
   for (const r of ledger) {
     if (used.has(r.n)) continue;
     if (r.main && r.kind !== "aborted" && aborted > 0) {
       aborted -= 1;
+      paired.add(r.n);
       note(`${prefix} response #${r.n} was recorded by the harness as an aborted request with no usage`);
       continue;
     }
@@ -214,14 +216,15 @@ function check(stage, dump, ledger, prompts) {
   }
   if (events.length < prompts) fail(`${prefix} read ${events.length} requests for ${prompts} prompts`);
   const sessions = new Set(events.map((e) => e.sessionId));
-  const want = h.sessions ?? 1;
+  // Sessions after this many prompts: a number for all stages, or one per stage.
+  const want = Array.isArray(h.sessions) ? h.sessions[prompts - 1] : (h.sessions ?? 1);
   if (sessions.size !== want) fail(`${prefix} read ${sessions.size} sessions, expected ${want}`);
   const known = new Set(dump.fresh.sessions.map((s) => s.sessionId));
   for (const s of sessions) if (!known.has(s)) fail(`${prefix} session ${s} has events but no session row`);
   for (const s of dump.fresh.sessions) {
     if (s.cwd && s.cwd !== project) fail(`${prefix} session ${s.sessionId} cwd: expected ${project}, read ${s.cwd}`);
   }
-  return { events, sessions: sessions.size };
+  return { events, sessions: sessions.size, paired };
 }
 
 function totals(list, pick) {
@@ -316,7 +319,9 @@ try {
     const read = totals(last.events, (e) => e.tokens);
     const matched = new Set(last.events.map((e) => e.tokens.output));
     const expected = totals(
-      last.ledger.filter((r) => r.main || matched.has(r.expect.output)),
+      last.ledger.filter(
+        (r) => matched.has(r.expect.output) || (r.main && r.kind !== "aborted" && !last.paired.has(r.n)),
+      ),
       (r) => r.expect,
     );
     summary = { events: last.events.length, sessions: last.sessions, expected, read };
