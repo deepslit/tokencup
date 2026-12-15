@@ -448,3 +448,191 @@ fn replay_cost_of_the_0_1_4_zcode_bump() {
         cpu * 128.0,
     );
 }
+
+// ---- 0.1.4: Antigravity usage 1 (forked conversations) ----
+
+fn agy_id(session: usize) -> String {
+    format!("{session:08x}-0000-4000-8000-{session:012x}")
+}
+
+fn agy_varint(mut value: u64, out: &mut Vec<u8>) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+fn agy_field(tag: u64, body: &[u8], out: &mut Vec<u8>) {
+    agy_varint(tag << 3 | 2, out);
+    agy_varint(body.len() as u64, out);
+    out.extend_from_slice(body);
+}
+
+/// Native step metadata: times, usage and the conversation its generation came from.
+fn agy_metadata(step: u64, start_s: i64, source: &str) -> Vec<u8> {
+    let time = |seconds: i64| {
+        let mut out = Vec::new();
+        agy_varint(1 << 3, &mut out);
+        agy_varint(seconds as u64, &mut out);
+        out
+    };
+    let mut usage = Vec::new();
+    for (field, value) in [(2, 100 + step), (3, 20), (5, 300)] {
+        agy_varint(field << 3, &mut usage);
+        agy_varint(value, &mut usage);
+    }
+    let mut reference = Vec::new();
+    agy_varint(3 << 3, &mut reference);
+    agy_varint(step, &mut reference);
+    agy_field(4, source.as_bytes(), &mut reference);
+    let mut out = Vec::new();
+    agy_field(1, &time(start_s), &mut out);
+    agy_field(7, &time(start_s + 2), &mut out);
+    agy_field(9, &usage, &mut out);
+    agy_field(20, &reference, &mut out);
+    out
+}
+
+/// One conversation: a transcript and its native database. Every fifth one is a fork
+/// of the conversation before it and starts with the first half of its steps.
+fn agy_conversation(root: &Path, session: usize, turns: usize, start: i64) -> usize {
+    let id = agy_id(session);
+    let parent = (session % 5 == 4).then(|| agy_id(session - 1));
+    let copied = if parent.is_some() { turns / 2 } else { 0 };
+    let mut transcript = String::new();
+    let conn = checked(rusqlite::Connection::open(
+        root.join("conversations").join(format!("{id}.db")),
+    ));
+    checked(conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+         CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+         BEGIN;",
+    ));
+    for turn in 0..turns {
+        let ts = start + turn as i64 * 60_000;
+        let (prompt, reply) = (2 * turn as u64, 2 * turn as u64 + 1);
+        let _ = writeln!(
+            transcript,
+            r#"{{"step_index":{prompt},"type":"USER_INPUT","status":"DONE","created_at":"{}","content":"<USER_REQUEST>{}</USER_REQUEST>"}}"#,
+            iso(ts),
+            filler(turn)
+        );
+        let _ = writeln!(
+            transcript,
+            r#"{{"step_index":{reply},"type":"PLANNER_RESPONSE","status":"DONE","created_at":"{}","model":"gemini-4-neon-high","input_tokens":{},"cache_read_tokens":300,"output_tokens":20,"tool_calls":[{{"id":"call-{turn}","name":"run_command"}}]}}"#,
+            iso(ts + 1_000),
+            100 + turn
+        );
+        let source = match &parent {
+            Some(parent) if turn < copied => parent.as_str(),
+            _ => id.as_str(),
+        };
+        checked(conn.execute(
+            "INSERT INTO steps VALUES (?1, 15, 3, ?2)",
+            rusqlite::params![reply as i64, agy_metadata(reply, ts / 1000, source)],
+        ));
+        let mut response = Vec::new();
+        agy_field(19, b"gemini-4-neon", &mut response);
+        let mut generation = Vec::new();
+        agy_field(1, &response, &mut generation);
+        checked(conn.execute(
+            "INSERT INTO gen_metadata VALUES (?1, ?2)",
+            rusqlite::params![reply as i64, generation],
+        ));
+    }
+    checked(conn.execute_batch("COMMIT;"));
+    drop(conn);
+    let path = root
+        .join("brain")
+        .join(&id)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    checked(std::fs::create_dir_all(path.parent().unwrap_or(root)));
+    checked(std::fs::write(&path, transcript));
+    copied
+}
+
+/// Age every closed conversation database past the quiet period after its writer.
+fn agy_settle(root: &Path) {
+    let old = std::time::SystemTime::now() - Duration::from_secs(60);
+    for entry in checked(std::fs::read_dir(root.join("conversations"))).flatten() {
+        let file = checked(std::fs::File::options().write(true).open(entry.path()));
+        checked(file.set_modified(old));
+    }
+}
+
+#[test]
+#[ignore = "benchmark: writes a few hundred MB of synthetic conversations"]
+fn replay_cost_of_the_0_1_4_antigravity_bump() {
+    use tokencup_collector::antigravity::AntigravitySource;
+
+    let sessions = env("TOKENCUP_REPLAY_SESSIONS", 300);
+    let turns = turns();
+    let work = checked(tempfile::tempdir());
+    let root = work.path().join("antigravity");
+    checked(std::fs::create_dir_all(root.join("conversations")));
+    let start = epoch_ms() - 20 * 86_400_000;
+    let mut copied = 0;
+    for session in 0..sessions {
+        copied += agy_conversation(&root, session, turns, start + session as i64 * 3_600_000);
+    }
+    let source = AntigravitySource::new(&root);
+    let harness = Harness::Antigravity;
+    let mut store = checked(Store::open(work.path().join("antigravity.db")));
+    let versions = tokencup_collector::replay_versions(harness);
+    assert!(checked(prepare_replays(&mut store, harness, versions)).is_empty());
+    // What 0.1.3 stored: the native databases were not consulted for forks. Reading
+    // before they exist publishes every exported step, the copied ones included.
+    let conversations = root.join("conversations");
+    let hidden = work.path().join("conversations-hidden");
+    checked(std::fs::rename(&conversations, &hidden));
+    let stats = source.sync(&mut store);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    checked(std::fs::rename(&hidden, &conversations));
+    agy_settle(&root);
+    checked(store.conn.execute(
+        "DELETE FROM kv WHERE key = ?",
+        ["sync.parser.usage.antigravity"],
+    ));
+    let count = |store: &Store| -> i64 {
+        checked(
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0)),
+        )
+    };
+    let before = count(&store);
+    assert_eq!(before, (sessions * turns) as i64);
+    let jobs = checked(prepare_replays(&mut store, harness, versions));
+    assert_eq!(
+        jobs,
+        [ReplayJob::Scoped(ReplayScope::Usage, versions.usage)]
+    );
+
+    let source = AntigravitySource::new(&root);
+    let started = Instant::now();
+    let cpu_before = replay_budget::thread_cpu_time().unwrap_or_default();
+    let mut passes = 0;
+    loop {
+        passes += 1;
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        if !checked(report).pending {
+            break;
+        }
+        assert!(passes < 1000, "Antigravity replay does not finish");
+    }
+    let cpu = (replay_budget::thread_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
+    let wall = started.elapsed().as_secs_f64();
+    let after = count(&store);
+    assert_eq!(after, before - copied as i64);
+    println!(
+        "harness files MB events_before events_after passes cpu_s wall_s paced_64_s paced_128_s"
+    );
+    println!(
+        "antigravity {sessions} {:.1} {before} {after} {passes} {cpu:.2} {wall:.2} {:.0} {:.0}",
+        dir_bytes(&root) as f64 / 1e6,
+        cpu * 64.0,
+        cpu * 128.0,
+    );
+}

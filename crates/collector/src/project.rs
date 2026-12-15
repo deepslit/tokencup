@@ -92,6 +92,8 @@ impl ProjectResolver {
                 ".kimi-code",
                 ".gemini/antigravity",
                 ".gemini/antigravity-cli",
+                ".gemini/antigravity-ide",
+                ".gemini/antigravity-acp",
             ] {
                 excluded.extend(path_spellings(&format!(
                     "{}/{dir}",

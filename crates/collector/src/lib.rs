@@ -107,6 +107,13 @@ pub fn replay_versions(harness: Harness) -> ReplayVersions {
             usage: 1,
             capture: 0,
         },
+        // Usage 1 (0.1.4): leave out the steps a forked conversation copied from
+        // its parent, and remove the rows already stored for them. Every
+        // conversation is read again.
+        Harness::Antigravity => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
         // Usage 1: mark requests by their served tier or the tier setting. Only
         // sessions that name a tier are parsed again.
         // Usage 2 (0.1.3): split the 1-hour cache write and count a repeated
@@ -128,10 +135,11 @@ pub fn replay_versions(harness: Harness) -> ReplayVersions {
 
 /// Whether a usage replay also removes stored requests of the sessions it read that
 /// the parser no longer produces, such as a repeated response counted twice before.
-/// Only for harnesses with one log file per session, so a session the replay reads
-/// is read completely.
+/// Only for harnesses whose replay reads a session completely before it publishes it:
+/// one log file per session, or Antigravity, which waits for a conversation's native
+/// database read to finish.
 pub fn replay_prunes_usage(harness: Harness) -> bool {
-    harness == Harness::Omp
+    matches!(harness, Harness::Omp | Harness::Antigravity)
 }
 
 /// Whether a finished usage replay removes this tool's session rows that no stored

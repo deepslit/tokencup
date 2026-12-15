@@ -23,11 +23,15 @@ fn captures_exported_tool_arguments_as_metadata_and_both_compaction_markers() {
     assert_eq!(capture.facts.len(), 2);
 }
 use rusqlite::Connection;
-use tokencup_model::MemorySink;
+use tokencup_model::{MemorySink, TokenCounts};
 
 const DESKTOP: &str = include_str!("../../../../fixtures/antigravity/desktop.jsonl");
 const CLI: &str = include_str!("../../../../fixtures/antigravity/cli.jsonl");
 const SUMMARY: &str = include_str!("../../../../fixtures/antigravity/summary.sql");
+const FORK_PARENT: &str = include_str!("../../../../fixtures/antigravity/fork-parent.jsonl");
+const FORK_CHILD: &str = include_str!("../../../../fixtures/antigravity/fork-child.jsonl");
+const PARENT_ID: &str = "4739ab0b-6e95-4e41-9104-07bbbb50549a";
+const FORK_ID: &str = "70cef75b-edce-47b6-8ab2-d9bf3283bed9";
 
 fn write_file(base: &Path, file: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
     let path = base.join(file);
@@ -140,7 +144,15 @@ fn both_layouts_deduplicate_steps_and_recover_native_only_usage() {
     let original = fs::read(&recovered).unwrap();
 
     let source = AntigravitySource::new(tmp.path());
-    assert_eq!(source.watch_roots(), vec![cli.clone(), desktop.clone()]);
+    assert_eq!(
+        source.watch_roots(),
+        vec![
+            cli.clone(),
+            desktop.clone(),
+            tmp.path().join("antigravity-ide"),
+            tmp.path().join("antigravity-acp"),
+        ]
+    );
     let mut sink = MemorySink::default();
     let stats = source.sync(&mut sink);
     assert!(stats.errors.is_empty(), "{stats:?}");
@@ -208,6 +220,151 @@ fn both_layouts_deduplicate_steps_and_recover_native_only_usage() {
     assert!(rewritten.errors.is_empty(), "{rewritten:?}");
     assert_eq!(rewritten.events_inserted, 0);
     assert_eq!(sink.events["antigravity:desktop:1"].tokens.output, 42);
+}
+
+fn input_total(sink: &MemorySink) -> u64 {
+    sink.events.values().map(|event| event.tokens.input).sum()
+}
+
+#[test]
+fn forked_steps_are_skipped_retracted_and_never_return() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = ".system_generated/logs/transcript_full.jsonl";
+    write_file(
+        home.path(),
+        &format!("brain/{PARENT_ID}/{logs}"),
+        FORK_PARENT,
+    );
+    write_file(home.path(), &format!("brain/{FORK_ID}/{logs}"), FORK_CHILD);
+    let event = |session: &str, step: u64| format!("antigravity:{session}:{step}");
+
+    // The transcripts are exported before the native databases exist.
+    let source = AntigravitySource::new(home.path());
+    let mut sink = MemorySink::default();
+    let early = source.sync(&mut sink);
+    assert!(early.errors.is_empty(), "{early:?}");
+    assert_eq!(sink.events.len(), 5);
+    assert_eq!(input_total(&sink), 2 * 1800 + 400);
+
+    // The fork's database says its first two steps came from the parent.
+    let conversations = home.path().join("conversations");
+    fs::create_dir(&conversations).unwrap();
+    let _parent = native::tests::write_steps(
+        &conversations.join(format!("{PARENT_ID}.db")),
+        &[(1, PARENT_ID), (2, PARENT_ID)],
+    );
+    let fork_db = conversations.join(format!("{FORK_ID}.db"));
+    let fork =
+        native::tests::write_steps(&fork_db, &[(1, PARENT_ID), (2, PARENT_ID), (3, FORK_ID)]);
+    let healed = source.sync(&mut sink);
+    assert!(healed.errors.is_empty(), "{healed:?}");
+    for step in [1, 2] {
+        let retracted = &sink.events[&event(FORK_ID, step)];
+        assert_eq!(retracted.tokens, TokenCounts::default());
+        assert_eq!(retracted.model, "gemini-4-neon-xhigh");
+        assert_eq!(
+            sink.events[&event(PARENT_ID, step)].tokens.cache_read,
+            5000 + 1000 * (step - 1)
+        );
+    }
+    assert_eq!(sink.events[&event(FORK_ID, 3)].tokens.input, 400);
+    assert_eq!(input_total(&sink), 1800 + 400);
+    let steady = source.sync(&mut sink);
+    assert_eq!((steady.files_changed, steady.events_inserted), (0, 0));
+
+    // With the databases already there, the copied steps are never published.
+    let mut fresh = MemorySink::default();
+    let first = AntigravitySource::new(home.path()).sync(&mut fresh);
+    assert!(first.errors.is_empty(), "{first:?}");
+    let mut ids: Vec<_> = fresh.events.keys().cloned().collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        [event(PARENT_ID, 1), event(PARENT_ID, 2), event(FORK_ID, 3)]
+    );
+
+    // A fork whose database went away keeps its copied steps out.
+    drop(fork);
+    fs::remove_file(&fork_db).unwrap();
+    let source = AntigravitySource::new(home.path());
+    for sink in [&mut sink, &mut fresh] {
+        let rescanned = source.sync(sink);
+        assert!(rescanned.errors.is_empty(), "{rescanned:?}");
+        assert_eq!(input_total(sink), 1800 + 400);
+    }
+    assert!(!fresh.events.contains_key(&event(FORK_ID, 1)));
+}
+
+#[test]
+fn reads_the_standalone_ide_and_acp_homes_once_per_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let logs = ".system_generated/logs/transcript_full";
+    write_file(
+        tmp.path(),
+        &format!("antigravity-ide/brain/shared/{logs}"),
+        DESKTOP,
+    );
+    write_file(
+        tmp.path(),
+        &format!("antigravity-acp/brain/shared/{logs}"),
+        DESKTOP,
+    );
+    write_file(
+        tmp.path(),
+        &format!("antigravity-acp/brain/acp/{logs}"),
+        CLI,
+    );
+    let source = AntigravitySource::new(tmp.path());
+    let mut sink = MemorySink::default();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{stats:?}");
+    let mut sessions: Vec<_> = sink.sessions.keys().map(|(_, id)| id.as_str()).collect();
+    sessions.sort();
+    assert_eq!(sessions, ["acp", "shared"]);
+    assert_eq!(stats.files_scanned, 2);
+    let first = tmp
+        .path()
+        .join("antigravity-ide")
+        .join("brain")
+        .join("shared")
+        .join(".system_generated/logs")
+        .join("transcript_full");
+    assert_eq!(
+        sink.sessions[&(HARNESS, "shared".into())]
+            .source_path
+            .as_deref(),
+        Some(first.to_string_lossy().as_ref())
+    );
+    assert!(sink.events.contains_key("antigravity:acp:1"));
+}
+
+#[test]
+fn fractional_epoch_seconds_are_accepted_as_creation_times() {
+    let step = |created: serde_json::Value| -> Step {
+        serde_json::from_value(serde_json::json!({
+            "step_index": 1, "type": "PLANNER_RESPONSE", "created_at": created
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        step(serde_json::json!(1780418400.25)).timestamp_ms(),
+        Some(1_780_418_400_250)
+    );
+    assert_eq!(
+        step(serde_json::json!(1780418400250.0)).timestamp_ms(),
+        Some(1_780_418_400_250)
+    );
+    assert_eq!(
+        step(serde_json::json!(1780418400)).timestamp_ms(),
+        Some(1_780_418_400_000)
+    );
+    for invalid in [
+        serde_json::json!(0.5),
+        serde_json::json!(-3.0),
+        serde_json::json!(0),
+    ] {
+        assert_eq!(step(invalid).timestamp_ms(), None);
+    }
 }
 
 #[test]

@@ -32,6 +32,16 @@ use transcript::Step;
 
 const HARNESS: Harness = Harness::Antigravity;
 
+/// Google's Antigravity homes under the Gemini directory: CLI, desktop app,
+/// standalone IDE and standalone ACP runs. A conversation id found in more than one
+/// is read from the first.
+const LAYOUTS: [&str; 4] = [
+    "antigravity-cli",
+    "antigravity",
+    "antigravity-ide",
+    "antigravity-acp",
+];
+
 /// Remove private snapshots left by an interrupted desktop worker.
 pub fn cleanup_snapshots(directory: &Path) {
     database::cleanup_snapshots(directory);
@@ -49,12 +59,12 @@ pub struct AntigravitySource {
 }
 
 impl AntigravitySource {
-    /// Accepts one Antigravity home or the Gemini directory containing both homes.
+    /// Accepts one Antigravity home or the Gemini directory containing the homes.
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
-        let layouts = [root.join("antigravity-cli"), root.join("antigravity")];
+        let layouts: Vec<_> = LAYOUTS.iter().map(|layout| root.join(layout)).collect();
         let roots = if layouts.iter().any(|path| path.is_dir()) {
-            layouts.into()
+            layouts
         } else {
             vec![root]
         };
@@ -75,15 +85,14 @@ impl AntigravitySource {
     }
 
     pub fn detect() -> Option<Self> {
-        // Always keep both default watch roots, including ones created after startup.
+        // Always keep every default watch root, including ones created after startup.
         let roots = dir_from_env_or_home("TOKENCUP_AGY_HOME", ".gemini")?;
         if std::env::var_os("TOKENCUP_AGY_HOME").is_some_and(|value| !value.is_empty()) {
             return Some(Self::new(roots));
         }
-        Some(Self::with_roots(vec![
-            roots.join("antigravity-cli"),
-            roots.join("antigravity"),
-        ]))
+        Some(Self::with_roots(
+            LAYOUTS.iter().map(|layout| roots.join(layout)).collect(),
+        ))
     }
 
     /// Exported transcript files, grouped and ordered by conversation.
@@ -705,6 +714,17 @@ struct State {
     native_source: Option<PathBuf>,
     #[serde(default)]
     native: Option<native::Cursor>,
+    /// Planner steps a fork copied from its parent. Kept when the native database
+    /// goes away, so their exported tokens are never counted again.
+    #[serde(default)]
+    foreign: BTreeSet<u64>,
+    /// The first planner step published before the native database confirmed it
+    /// belongs to this conversation. A later fork finding at or after it is retracted.
+    #[serde(default)]
+    unconfirmed: Option<u64>,
+    /// The last publish held back steps the native read had not reached yet.
+    #[serde(default)]
+    held: bool,
 }
 
 fn sync_conversation(
@@ -722,10 +742,30 @@ fn sync_conversation(
         .or(conversation.db.as_ref())
         .ok_or("missing conversation files")?;
     // A native cursor follows the database when a transcript appears or changes layout.
-    let key = cursor_key(HARNESS, conversation.db.as_deref().unwrap_or(source_path));
-    let mut old = sink
-        .get_cursor(&key)
-        .map_err(|_| "Could not save Antigravity usage")?;
+    let mut key = cursor_key(HARNESS, conversation.db.as_deref().unwrap_or(source_path));
+    let mut old = None;
+    if conversation.db.is_none() {
+        // The state stays under the database's key after the database goes away, so
+        // steps found to be copied by a fork stay excluded.
+        let gone = cursor_key(
+            HARNESS,
+            &root
+                .path
+                .join("conversations")
+                .join(format!("{session_id}.db")),
+        );
+        old = sink
+            .get_cursor(&gone)
+            .map_err(|_| "Could not save Antigravity usage")?;
+        if old.is_some() {
+            key = gone;
+        }
+    }
+    if old.is_none() {
+        old = sink
+            .get_cursor(&key)
+            .map_err(|_| "Could not save Antigravity usage")?;
+    }
     if old.is_none()
         && conversation
             .db
@@ -802,7 +842,15 @@ fn sync_conversation(
     // A DB still inside its cooldown keeps the last committed native cursor. A later
     // pass sees the dirty stamp even if the writer has since gone quiet. The exported
     // transcript carries the tokens, so new usage doesn't wait for the native read.
-    let native_waits = replaying || conversation.logs.is_empty();
+    // A conversation's first native read also waits: a fork's transcript starts
+    // with the parent's steps, and only the native database tells them apart.
+    // So does a cursor saved before forks were recognised.
+    let native_waits = replaying
+        || conversation.logs.is_empty()
+        || state
+            .native
+            .as_ref()
+            .is_none_or(|native| !native.forks_checked());
     let mut native_deferred = false;
     if needs_native_read
         && conversation
@@ -945,10 +993,48 @@ fn sync_conversation(
                 .and_then(|state| state.native)
         };
     }
+    let native = state.native.as_ref();
+    // Steps a fork copied belong to its parent. Retract the ones already published.
+    let mut retract = BTreeSet::new();
+    if let Some(native) = native {
+        for &index in &changed {
+            if native.steps.get(&index).is_some_and(|step| step.foreign)
+                && state.foreign.insert(index)
+                && state.unconfirmed.is_some_and(|from| index >= from)
+            {
+                retract.insert(index);
+            }
+        }
+    }
+    let covered = native.and_then(native::Cursor::frontier);
+    if let (Some(from), Some(covered)) = (state.unconfirmed, covered) {
+        if from <= covered {
+            state.unconfirmed = steps
+                .range(covered + 1..)
+                .find(|(_, step)| step.kind == "PLANNER_RESPONSE")
+                .map(|(&index, _)| index);
+        }
+    }
+    let holding = conversation.db.is_some() && native.is_some_and(|native| native.more);
+    if replaying && holding {
+        // A replay publishes a conversation once, after its native read completes, so
+        // that the rows it does not produce again can be removed. The transcript
+        // stamps stay old, so the pass that completes the read publishes everything.
+        state.native_db = native_db;
+        state.native_source.clone_from(&conversation.db);
+        return save_conversation(sink, cursor, &state, session_id, Default::default());
+    }
+    // Steps held back by an unfinished read that the database turned out not to have.
+    let replay = replay || (state.held && !holding);
     if replay || !changed.is_empty() {
-        let native = state.native.as_ref();
         let empty = BTreeMap::new();
-        let (session, events) = build_usage(
+        let coverage = Coverage {
+            foreign: &state.foreign,
+            retract: &retract,
+            covered,
+            holding,
+        };
+        let (session, events, uncovered) = build_usage(
             session_id,
             source_path,
             &state.summary,
@@ -956,7 +1042,13 @@ fn sync_conversation(
             native.map_or(&empty, |native| &native.steps),
             native.and_then(|native| native.started_ms),
             (!replay).then_some(&changed),
+            &coverage,
         );
+        state.unconfirmed = match (state.unconfirmed, uncovered) {
+            (Some(old), Some(new)) => Some(old.min(new)),
+            (old, new) => old.or(new),
+        };
+        state.held = holding;
         stats.files_changed += 1;
         stats.events_inserted += sink
             .insert_events(events)
@@ -1110,6 +1202,21 @@ fn capture_transcript(
     batch
 }
 
+/// What the native database says about the exported steps.
+struct Coverage<'a> {
+    /// Planner steps copied from another conversation.
+    foreign: &'a BTreeSet<u64>,
+    /// Copied steps published earlier, rewritten with zero usage.
+    retract: &'a BTreeSet<u64>,
+    /// The last native step read, if the database was read.
+    covered: Option<u64>,
+    /// The native read is unfinished. Steps after `covered` wait for it.
+    holding: bool,
+}
+
+/// The session, its requests, and the first planner step published without the
+/// native database confirming it.
+#[allow(clippy::too_many_arguments)]
 fn build_usage(
     session_id: &str,
     source_path: &Path,
@@ -1118,7 +1225,8 @@ fn build_usage(
     native: &BTreeMap<u64, NativeStep>,
     native_start: Option<i64>,
     changed: Option<&BTreeSet<u64>>,
-) -> (Option<SessionMeta>, Vec<UsageEvent>) {
+    coverage: &Coverage<'_>,
+) -> (Option<SessionMeta>, Vec<UsageEvent>, Option<u64>) {
     let project = summary.project.clone().or_else(|| {
         steps.values().find_map(|step| {
             step.workspace_uris
@@ -1140,6 +1248,7 @@ fn build_usage(
     let mut title = summary.title.clone();
     let mut selected = None;
     let mut events = Vec::new();
+    let mut uncovered = None;
     let empty = NativeStep::default();
     for (&index, step) in steps {
         if step.kind == "USER_INPUT" {
@@ -1161,6 +1270,43 @@ fn build_usage(
             Some("ERROR" | "INVALID" | "CANCELLED" | "CANCELED" | "INTERRUPTED")
         );
         let recorded = step.model.as_deref().and_then(transcript::model_id);
+        if data.foreign || coverage.foreign.contains(&index) {
+            // Only a finished step with exported tokens was published without the database.
+            let published = is_error
+                || (step.status.as_deref() == Some("DONE") && step.tokens() != Default::default());
+            if published && coverage.retract.contains(&index) {
+                if let Some(ts_ms) = step.timestamp_ms().or(data.completed_ms) {
+                    events.push(UsageEvent {
+                        id: format!("antigravity:{session_id}:{index}"),
+                        harness: HARNESS,
+                        session_id: session_id.to_owned(),
+                        project_id: None,
+                        cwd: project.clone(),
+                        git_branch: branch.clone(),
+                        model: resolve_model(
+                            recorded.as_deref().or(selected.as_deref()),
+                            &data.generation,
+                        ),
+                        ts_ms,
+                        tokens: Default::default(),
+                        cost_usd: None,
+                        latency_ms: None,
+                        ttft_ms: None,
+                        timing_estimated: false,
+                        tool_calls: 0,
+                        tool_names: Vec::new(),
+                        is_error: false,
+                        capture: tokencup_model::RequestCapture::observed(),
+                        is_subagent: summary.subagent,
+                    });
+                }
+            }
+            continue;
+        }
+        let confirmed = coverage.covered.is_some_and(|covered| index <= covered);
+        if !confirmed && coverage.holding {
+            continue;
+        }
         let (tokens, tools) = if step.status.as_deref() == Some("DONE") || is_error {
             let mut tokens = step.tokens();
             if let Some(native) = data.tokens {
@@ -1192,6 +1338,9 @@ fn build_usage(
             recorded.as_deref().or(selected.as_deref()),
             &data.generation,
         );
+        if !confirmed {
+            uncovered = Some(uncovered.map_or(index, |first: u64| first.min(index)));
+        }
         events.push(UsageEvent {
             id: format!("antigravity:{session_id}:{index}"),
             harness: HARNESS,
@@ -1223,6 +1372,8 @@ fn build_usage(
             .get(index)
             .is_some_and(|step| step.kind == "PLANNER_RESPONSE")
             || changed.is_some_and(|set| !set.contains(index))
+            || data.foreign
+            || coverage.foreign.contains(index)
         {
             continue;
         }
@@ -1275,7 +1426,7 @@ fn build_usage(
             .unwrap_or(started_ms),
         source_path: Some(source_path.to_string_lossy().into_owned()),
     });
-    (session, events)
+    (session, events, uncovered)
 }
 
 fn resolve_model(reported: Option<&str>, generation: &Generation) -> String {

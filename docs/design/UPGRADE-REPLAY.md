@@ -62,3 +62,9 @@ Backend B78.
   cursor also gains a request fingerprint: an older cursor makes the first live sync after the update read the
   database once in full (the same full read 0.1.3 did on every database change), which also writes the parent
   session rows.
+  Antigravity usage 1, every conversation: steps a forked
+  conversation copied from its parent (native step source session ≠ the conversation) are left out, and the rows
+  stored for them are removed (`replay_prunes_usage`; a conversation is published once its native read completes, and
+  a conversation with no rows left is checked too). Synthetic cost, 300 conversations × 40 turns, every fifth a fork
+  copying half of its parent (`replay_cost_bench.rs`, release build): 44.5 MB, 4.3 s CPU, 12 000 → 10 800 rows, about
+  4.6 min paced visible / 9.2 min hidden.

@@ -3,6 +3,8 @@ use crate::antigravity::database::sidecar;
 use std::path::PathBuf;
 
 const SCHEMA: &str = include_str!("../../../../../fixtures/antigravity/native.sql");
+const SESSION: &str = "4739ab0b-6e95-4e41-9104-07bbbb50549a";
+const FORK: &str = "70cef75b-edce-47b6-8ab2-d9bf3283bed9";
 
 fn read_steps(path: &Path, session: &str) -> BTreeMap<u64, NativeStep> {
     let mut cursor = Cursor::default();
@@ -45,7 +47,24 @@ pub(in crate::antigravity) fn write_db(path: &Path, step: i64, session: &str) {
     write_generation(&conn);
 }
 
+/// A database whose planner steps came from the given source sessions, with its
+/// writer still open in WAL mode, so that every read sees it live.
+pub(in crate::antigravity) fn write_steps(path: &Path, steps: &[(i64, &str)]) -> Connection {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    for &(step, source) in steps {
+        insert_step(&conn, step, source);
+    }
+    write_generation(&conn);
+    conn
+}
+
 pub(in crate::antigravity) fn insert_step(conn: &Connection, step: i64, session: &str) {
+    insert_generated_step(conn, step, session, 0);
+}
+
+fn insert_generated_step(conn: &Connection, step: i64, session: &str, generation: u64) {
     let metadata = StepMetadata {
         created: Some(ProtoTime {
             seconds: 1_780_387_201,
@@ -68,7 +87,7 @@ pub(in crate::antigravity) fn insert_step(conn: &Connection, step: i64, session:
             response_output: Some(5),
         }),
         generation: Some(GenerationReference {
-            index: 0,
+            index: generation,
             source_session: session.to_owned(),
         }),
     };
@@ -80,6 +99,10 @@ pub(in crate::antigravity) fn insert_step(conn: &Connection, step: i64, session:
 }
 
 fn write_generation(conn: &Connection) {
+    write_generation_at(conn, 0);
+}
+
+fn write_generation_at(conn: &Connection, index: i64) {
     let data = FixtureEnvelope {
         response: Some(FixtureResponse {
             irrelevant_payload: vec![0x2a; 128 * 1024],
@@ -96,8 +119,11 @@ fn write_generation(conn: &Connection) {
         }),
     }
     .encode_to_vec();
-    conn.execute("INSERT INTO gen_metadata VALUES (0, ?1)", [data])
-        .unwrap();
+    conn.execute(
+        "INSERT INTO gen_metadata VALUES (?1, ?2)",
+        rusqlite::params![index, data],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -125,7 +151,7 @@ fn reads_committed_wal_without_changing_sqlite_files() {
         .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
         .unwrap();
     writer.execute_batch(SCHEMA).unwrap();
-    insert_step(&writer, 12, "test");
+    insert_step(&writer, 12, SESSION);
     write_generation(&writer);
     let files = [path.clone(), sidecar(&path, "-wal"), sidecar(&path, "-shm")];
     let fingerprint = |file: &PathBuf| crate::common::fnv1a64(&std::fs::read(file).unwrap());
@@ -151,7 +177,7 @@ fn wal_reader_process() {
         return;
     };
     let directory = path.with_file_name("snapshots");
-    let rows = database::with_snapshot_directory(&directory, || read_steps(&path, "test"));
+    let rows = database::with_snapshot_directory(&directory, || read_steps(&path, SESSION));
     assert_eq!(rows[&12].tokens.unwrap().output, 8);
     assert_eq!(rows[&12].generation.latency_ms, Some(1000));
     assert_eq!(rows[&12].generation.ttft_ms, Some(125));
@@ -160,7 +186,7 @@ fn wal_reader_process() {
         Some("gemini-4-hydrogen-high")
     );
     assert!(
-        database::with_snapshot_directory(&directory, || read_steps(&path, "fork"))[&12]
+        database::with_snapshot_directory(&directory, || read_steps(&path, FORK))[&12]
             .tokens
             .is_none()
     );
@@ -182,4 +208,105 @@ fn workspace_uris_decode_windows_posix_and_unc_on_any_platform() {
         Some("//example-host/share/Project")
     );
     assert!(workspace_path("https://example.invalid/project").is_none());
+}
+
+fn read_into(path: &Path, session: &str, cursor: &mut Cursor, exported: &[i64]) -> BTreeSet<u64> {
+    planner_steps(
+        path,
+        &AntigravityInterrupt::default(),
+        &mut AntigravityReads::default(),
+        session,
+        cursor,
+        exported.iter().copied().collect(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn only_a_different_uuid_marks_a_step_as_copied_from_another_conversation() {
+    assert!(!is_foreign(SESSION, SESSION));
+    assert!(!is_foreign(SESSION, &SESSION.to_ascii_uppercase()));
+    assert!(!is_foreign(SESSION, &format!("{{{SESSION}}}")));
+    assert!(!is_foreign(SESSION, &SESSION.replace('-', "")));
+    assert!(!is_foreign(SESSION, &format!("urn:uuid:{SESSION}")));
+    assert!(is_foreign(SESSION, FORK));
+    // Not a UUID: local, whatever the conversation id is.
+    for source in [
+        "",
+        "fork",
+        "4739ab0b-6e95-4e41-9104-07bbbb50549",
+        "4739ab0b_6e95_4e41_9104_07bbbb50549a",
+    ] {
+        assert!(!is_foreign(SESSION, source), "{source}");
+    }
+    // A UUID source in a conversation whose id is not one belongs elsewhere.
+    assert!(is_foreign("synthetic", FORK));
+}
+
+#[test]
+fn copied_fork_steps_have_no_usage_and_old_cursors_are_marked_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("fork.db");
+    let mut steps = vec![(1, SESSION), (2, SESSION)];
+    steps.extend((3..=12).map(|step| (step, FORK)));
+    let _writer = write_steps(&path, &steps);
+
+    let mut cursor = Cursor::default();
+    read_into(&path, FORK, &mut cursor, &[1, 2, 3]);
+    assert!(cursor.steps[&1].foreign && cursor.steps[&1].tokens.is_none());
+    assert!(cursor.steps[&1].generation.model.is_none());
+    assert!(!cursor.steps[&3].foreign);
+    assert_eq!(cursor.steps[&3].tokens.unwrap().input, 17);
+
+    // A cursor saved by an earlier version kept the copied steps as local.
+    for step in [1, 2] {
+        cursor.steps.get_mut(&step).unwrap().foreign = false;
+    }
+    cursor.forks_checked = false;
+    assert!(!cursor.forks_checked());
+    let changed = read_into(&path, FORK, &mut cursor, &[1, 2, 3]);
+    assert_eq!(changed, BTreeSet::from([1, 2]));
+    assert!(cursor.steps[&1].foreign && cursor.steps[&2].foreign);
+    assert!(cursor.forks_checked());
+    assert!(read_into(&path, FORK, &mut cursor, &[1, 2, 3]).is_empty());
+}
+
+#[test]
+fn a_late_generation_record_still_names_an_older_finished_step() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("late.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+    conn.execute_batch(SCHEMA).unwrap();
+    insert_generated_step(&conn, 1, SESSION, 7);
+    insert_generated_step(&conn, 2, SESSION, 8);
+    // Push both out of the recent tail that is always read again.
+    for step in 3..=20 {
+        insert_step(&conn, step, SESSION);
+    }
+    write_generation(&conn);
+
+    let mut cursor = Cursor::default();
+    read_into(&path, SESSION, &mut cursor, &[1, 2]);
+    assert!(cursor.steps[&1].generation.model.is_none());
+    assert!(cursor.steps[&1].generation.timing_estimated);
+    assert_eq!(
+        cursor.generation_pending.keys().collect::<Vec<_>>(),
+        [&1, &2]
+    );
+
+    write_generation_at(&conn, 7);
+    let changed = read_into(&path, SESSION, &mut cursor, &[1, 2]);
+    assert!(changed.contains(&1) && !changed.contains(&2));
+    let step = &cursor.steps[&1].generation;
+    assert_eq!(step.model.as_deref(), Some("gemini-4-hydrogen-high"));
+    assert_eq!(step.latency_ms, Some(1000));
+    assert!(!step.timing_estimated);
+    assert_eq!(cursor.generation_pending.keys().collect::<Vec<_>>(), [&2]);
+
+    // A record that never arrives is given up after a few reads.
+    for _ in 0..GENERATION_ATTEMPTS {
+        read_into(&path, SESSION, &mut cursor, &[1, 2]);
+    }
+    assert!(cursor.generation_pending.is_empty());
 }
