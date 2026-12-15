@@ -26,11 +26,33 @@ fn restart_backoff_clock_and_switch() {
 
 #[test]
 fn eligibility_skip_and_throttle() {
-    assert!(!can_install(true, true, true, false));
-    assert!(!can_install(false, true, false, false));
-    assert!(!can_install(false, false, false, false));
-    assert!(can_install(false, true, true, false));
-    assert!(can_install(false, false, false, true));
+    assert!(!can_install(true, true, true, false, false));
+    assert!(!can_install(true, false, false, false, true));
+    assert!(!can_install(false, true, false, false, false));
+    assert!(!can_install(false, false, false, false, false));
+    assert!(can_install(false, true, true, false, false));
+    assert!(can_install(false, false, false, true, false));
+    assert!(can_install(false, false, false, false, true));
+    for (exe, ok) in [
+        ("/Applications/Tokencup.app/Contents/MacOS/tokencup", true),
+        (
+            "/Users/test/Apps/Tokencup.app/Contents/MacOS/tokencup",
+            true,
+        ),
+        (
+            "/private/var/folders/x/AppTranslocation/1234/d/Tokencup.app/Contents/MacOS/tokencup",
+            false,
+        ),
+        ("/usr/local/bin/tokencup", false),
+        ("/Applications/Tokencup/Contents/MacOS/tokencup", false),
+        (
+            "/Applications/Tokencup.app/Contents/Resources/tokencup",
+            false,
+        ),
+        ("tokencup", false),
+    ] {
+        assert_eq!(replaceable_bundle(std::path::Path::new(exe)), ok, "{exe}");
+    }
     assert_eq!(progress(Duration::from_millis(199), 10, Some(20)), None);
     assert_eq!(
         progress(Duration::from_millis(200), 10, Some(20)),
@@ -139,6 +161,8 @@ mod loopback {
         Tampered,
         Stalled,
         Slow,
+        /// A manifest with every platform of a 0.1.3 release.
+        AllPlatforms,
     }
     use Site::*;
 
@@ -248,13 +272,22 @@ mod loopback {
             NotJson => b"<html>sign in to the network</html>".to_vec(),
             Tampered if !manifest => b"bad".to_vec(),
             _ if !manifest => BYTES.to_vec(),
-            _ => json!({
-                "version": if let Offers(version) = site { version } else { VERSION },
-                "notesByLanguage": {"en": "First", "zh-CN": "第一版"},
-                "platforms": {"windows-x86_64": {"url": format!("{url}/test.exe"), "signature": signature()}}
-            })
-            .to_string()
-            .into_bytes(),
+            _ => {
+                let mut platforms = json!({"windows-x86_64": {"url": format!("{url}/test.exe"), "signature": signature()}});
+                if site == AllPlatforms {
+                    // Other platforms' files, which a Windows copy must never fetch.
+                    for key in ["darwin-aarch64", "darwin-x86_64", "linux-x86_64"] {
+                        platforms[key] = json!({"url": format!("{url}/{key}.bin"), "signature": "not for windows"});
+                    }
+                }
+                json!({
+                    "version": if let Offers(version) = site { version } else { VERSION },
+                    "notesByLanguage": {"en": "First", "zh-CN": "第一版"},
+                    "platforms": platforms
+                })
+                .to_string()
+                .into_bytes()
+            }
         };
         let status = match site {
             Status(status) => status,
@@ -421,6 +454,22 @@ mod loopback {
         assert_eq!(run.requests(1).len(), 0);
         // The last site has no speed limit.
         assert_eq!(Run::new(&[Status(500), Slow]).install(TEST), (Ok(GITEE), 2));
+    }
+
+    /// Released 0.1.x builds run this code with this plugin version: a
+    /// manifest that also names macOS and Linux files changes nothing for them.
+    #[test]
+    fn windows_copies_take_their_entry_from_a_manifest_for_every_platform() {
+        let mut run = Run::new(&[AllPlatforms]);
+        let update = run.check().unwrap().unwrap();
+        assert!(update.download_url.as_str().ends_with("/test.exe"));
+        assert_eq!(update.signature, signature());
+        assert_eq!(offer(&update).notes["zh-CN"], "第一版");
+        assert_eq!(run.install(TEST), (Ok(GITHUB), 1));
+        assert_eq!(
+            run.requests(0),
+            ["/latest.json", "/latest.json", "/test.exe"]
+        );
     }
 
     #[test]
