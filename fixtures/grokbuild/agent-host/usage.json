@@ -1,0 +1,30 @@
+{
+  "sessionId": "0f3c9a52-1111-4222-8333-944455556666",
+  "updatedAt": "2026-12-15T08:01:30.123456789+00:00",
+  "session": {
+    "inputTokens": 5500, "outputTokens": 330, "cachedReadTokens": 3000, "cacheCreationTokens": 0,
+    "reasoningTokens": 12, "totalTokens": 5830, "modelCalls": 3, "turnCount": 2, "primaryModelId": "grok-demo"
+  },
+  "turns": [
+    {
+      "turnNumber": 1, "endedAt": "2026-12-15T08:00:10.250000000+00:00", "turnId": "turn-a",
+      "inputTokens": 1500, "outputTokens": 110, "cachedReadTokens": 1000, "cacheCreationTokens": 0,
+      "reasoningTokens": 0, "totalTokens": 1610, "modelCalls": 1, "turnCount": 1, "primaryModelId": "grok-demo",
+      "modelUsage": {
+        "grok-demo": {"inputTokens": 1500, "outputTokens": 110, "cachedReadTokens": 1000, "cacheCreationTokens": 0,
+          "reasoningTokens": 0, "totalTokens": 1610, "modelCalls": 1}
+      }
+    },
+    {
+      "turnNumber": 2, "endedAt": "2026-12-15T08:01:30.123456789+00:00", "turnId": "turn-b",
+      "inputTokens": 4000, "outputTokens": 220, "cachedReadTokens": 2000, "cacheCreationTokens": 0,
+      "reasoningTokens": 12, "totalTokens": 4220, "modelCalls": 2, "turnCount": 1, "primaryModelId": "grok-demo",
+      "modelUsage": {
+        "grok-demo": {"inputTokens": 3000, "outputTokens": 200, "cachedReadTokens": 2000, "cacheCreationTokens": 0,
+          "reasoningTokens": 12, "totalTokens": 3200, "modelCalls": 1},
+        "grok-demo-mini": {"inputTokens": 1000, "outputTokens": 20, "cachedReadTokens": 0, "cacheCreationTokens": 0,
+          "reasoningTokens": 0, "totalTokens": 1020, "modelCalls": 1}
+      }
+    }
+  ]
+}
