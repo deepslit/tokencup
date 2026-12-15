@@ -417,6 +417,14 @@ fn admit_with_interval(path: &Path, revision: Change, interval: Duration) -> boo
         if admitted.contains(path) {
             return None;
         }
+        if pass.parser_replay || super::scoped_replay() {
+            // A replay is paced by its CPU budget and visits a file once per pass. The live
+            // throttle would defer a file that keeps growing in every pass, so a replay with
+            // two active sessions could never finish, and a replay read would postpone the
+            // live read of the same file. New lines are the live parser's either way.
+            admitted.insert(path.to_owned());
+            return None;
+        }
         let due = pass.control.admit(path, revision, Instant::now(), interval);
         if due.is_none() {
             admitted.insert(path.to_owned());

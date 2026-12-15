@@ -184,7 +184,11 @@ pub(super) struct Transcript {
 impl Transcript {
     pub(super) fn update(&mut self, paths: &[PathBuf]) -> io::Result<bool> {
         let result = self.read(paths);
-        self.needs_more = matches!(result, Ok(false));
+        // A deferred or throttled read keeps the progress of a partly read transcript, so the
+        // cache doesn't evict it and start the next read from the beginning again.
+        if let Ok(complete) = result {
+            self.needs_more = !complete;
+        }
         result
     }
 

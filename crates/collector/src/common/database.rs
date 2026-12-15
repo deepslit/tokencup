@@ -20,7 +20,10 @@ use super::{
     FILE_BUDGET,
 };
 
-const IMMUTABLE_AGE: Duration = Duration::from_secs(60);
+// A closed WAL database is read once it has been quiet this long. With no `-wal` or `-shm`
+// no connection is open, and every read is verified against the file afterwards, so a
+// tool that closes its database between writes is read within seconds, not after a minute.
+const CLOSED_QUIET: Duration = Duration::from_secs(2);
 // Tests check what is read, and a busy machine can pause them for longer than 50 ms.
 const WAL_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 50 });
 pub(crate) const RECONCILIATION_INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -230,13 +233,8 @@ pub(crate) fn open<'a>(
         let age = SystemTime::now()
             .duration_since(stamp.0.modified)
             .unwrap_or_default();
-        if age < IMMUTABLE_AGE || stamp.1.is_some() || revision(path)? != stamp {
-            retry_at(
-                Instant::now()
-                    + IMMUTABLE_AGE
-                        .saturating_sub(age)
-                        .max(Duration::from_secs(2)),
-            );
+        if age < CLOSED_QUIET || stamp.1.is_some() || revision(path)? != stamp {
+            retry_at(Instant::now() + CLOSED_QUIET.saturating_sub(age).max(CLOSED_QUIET));
             return Err(ReadError::Deferred);
         }
         Some(stamp)
@@ -282,11 +280,21 @@ const READ_ONLY: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
     .union(OpenFlags::SQLITE_OPEN_URI)
     .union(OpenFlags::SQLITE_OPEN_NOFOLLOW);
 
+/// Open another app's database read-only through the VFS that never creates or deletes a
+/// file. Sidecars are checked before the open, but the app can remove its `-wal` in
+/// between, and SQLite's default VFS would then create an empty one in the app's folder.
+/// With this VFS the open fails instead and is retried.
 fn connect(path: &Path, immutable: bool) -> Result<Connection, ReadError> {
-    Ok(Connection::open_with_flags(
-        read_uri(path, immutable)?.as_str(),
-        READ_ONLY,
-    )?)
+    wal_vfs::register()?;
+    let uri = read_uri(path, immutable)?;
+    Connection::open_with_flags_and_vfs(uri.as_str(), READ_ONLY, wal_vfs::NAME).map_err(|error| {
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen) && path.is_file() {
+            retry_at(Instant::now() + CLOSED_QUIET);
+            ReadError::Deferred
+        } else {
+            error.into()
+        }
+    })
 }
 
 type Registered<'a> = (
@@ -368,6 +376,13 @@ pub(crate) fn read<T>(
     let short_limit = ReadLimit::new(WAL_BUDGET);
     short_limit.check()?;
     let source = snapshot::Source::open(path).map_err(transient_file_error)?;
+    if source.closed() {
+        let result = read_closed(path, &source, interrupt, query);
+        if result.is_ok() {
+            reads.pending.remove(path);
+        }
+        return result;
+    }
     let oversized = source.bytes() > snapshot::MAX_BYTES;
     let reconciled = matches!(pending, Some(Retry::Reconcile(_)));
     let snapshot = !source.wal_mode() || matches!(pending, Some(Retry::Snapshot));
@@ -429,6 +444,35 @@ fn transient_file_error(error: ReadError) -> ReadError {
         }
         error => error,
     }
+}
+
+/// Read a WAL database that no process has open: the writer checkpointed and removed its
+/// `-wal` and `-shm` on close, so the main file holds every commit. SQLite opens it
+/// `immutable`, which takes no locks and creates no sidecars, so the writer is never
+/// blocked and nothing is written next to the source. The result is kept only if the
+/// file is still closed and unchanged afterwards; a writer that opened it meanwhile
+/// leaves a `-wal`/`-shm` or a new revision, and the read is retried once it is quiet.
+fn read_closed<T>(
+    path: &Path,
+    source: &snapshot::Source,
+    interrupt: &AntigravityInterrupt,
+    query: impl FnOnce(&mut Connection, &ReadLimit) -> Result<T, ReadError>,
+) -> Result<T, ReadError> {
+    let age = SystemTime::now()
+        .duration_since(source.modified())
+        .unwrap_or_default();
+    if age < CLOSED_QUIET {
+        // The writer has just closed it, or is about to reopen it for the next step.
+        retry_at(Instant::now() + CLOSED_QUIET.saturating_sub(age));
+        return Err(ReadError::Deferred);
+    }
+    let limit = ReadLimit::new(FILE_BUDGET);
+    let result = connect(path, true).and_then(|conn| run_query(conn, &limit, interrupt, query));
+    if source.verify(path).is_err() {
+        retry_at(Instant::now() + CLOSED_QUIET);
+        return Err(ReadError::Deferred);
+    }
+    result
 }
 
 fn read_direct<T>(
@@ -543,19 +587,142 @@ mod tests {
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified(SystemTime::now() - IMMUTABLE_AGE - Duration::from_secs(5))
+            .set_modified(SystemTime::now() - CLOSED_QUIET - Duration::from_secs(5))
             .unwrap();
         assert!(open(&path, Some(&interrupt)).is_ok());
-        assert!(matches!(
-            read(
-                &path,
-                &interrupt,
-                &mut AntigravityReads::default(),
-                |_, _| -> Result<(), ReadError> { panic!("missing index") }
-            ),
-            Err(ReadError::Deferred)
-        ));
         assert!(!wal.exists() && !shm.exists());
+    }
+
+    #[test]
+    fn closed_wal_database_is_read_in_place_once_quiet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("closed.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE fixture (id INTEGER); INSERT INTO fixture VALUES(7);",
+            )
+            .unwrap();
+        let (wal, shm) = (sidecar(&path, "-wal"), sidecar(&path, "-shm"));
+        assert!(!wal.exists() && !shm.exists());
+        let age = |seconds| {
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        let interrupt = AntigravityInterrupt::default();
+        let mut reads = AntigravityReads::default();
+        let snapshots = tmp.path().join("snapshots");
+        let control = ReadControl::default();
+        let read_id = |reads: &mut AntigravityReads| {
+            control.run(|| {
+                with_snapshot_directory(&snapshots, || {
+                    read(&path, &interrupt, reads, |db, _| {
+                        Ok(db.query_row("SELECT id FROM fixture", [], |row| row.get::<_, i64>(0))?)
+                    })
+                })
+            })
+        };
+
+        // Just closed by its writer: wait for the quiet period, with a retry scheduled.
+        let (fresh, outcome) = read_id(&mut reads);
+        assert!(matches!(fresh, Err(ReadError::Deferred)));
+        assert!(outcome
+            .retry_at
+            .is_some_and(|at| at <= Instant::now() + CLOSED_QUIET));
+
+        age(5);
+        assert_eq!(read_id(&mut reads).0.unwrap(), 7);
+
+        // A writer that opens the file during the read invalidates it.
+        let mut writer = None;
+        let (changed, outcome) = control.run(|| {
+            read(&path, &interrupt, &mut reads, |db, _| {
+                let id: i64 = db.query_row("SELECT id FROM fixture", [], |row| row.get(0))?;
+                let open = Connection::open(&path).unwrap();
+                open.execute_batch("UPDATE fixture SET id=8").unwrap();
+                writer = Some(open);
+                Ok(id)
+            })
+        });
+        assert!(matches!(changed, Err(ReadError::Deferred)));
+        assert!(outcome.retry_at.is_some());
+        drop(writer);
+        age(5);
+        assert_eq!(read_id(&mut reads).0.unwrap(), 8);
+        // Read in place: no copy, and nothing is created next to the source.
+        assert!(!wal.exists() && !shm.exists());
+        assert!(!snapshots.exists());
+    }
+
+    /// Every file in a folder with its bytes.
+    fn folder_bytes(folder: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn opening_another_apps_database_never_changes_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("app");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("app.db");
+        let id = |db: &Connection| {
+            db.query_row("SELECT count(*) FROM fixture", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        };
+
+        // The app has it open in another process: WAL with both sidecars and rows that are
+        // only in the WAL. (A writer in this process would share its `-shm` with the read.)
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                 CREATE TABLE fixture (id INTEGER); INSERT INTO fixture VALUES (1), (2);",
+            )
+            .unwrap();
+        let open_folder = tmp.path().join("open");
+        fs::create_dir(&open_folder).unwrap();
+        for (name, bytes) in folder_bytes(&folder) {
+            fs::write(open_folder.join(name), bytes).unwrap();
+        }
+        let open_path = open_folder.join("app.db");
+        assert!(sidecar(&open_path, "-wal").exists() && sidecar(&open_path, "-shm").exists());
+        let before = folder_bytes(&open_folder);
+        let read = open(&open_path, None).and_then(|db| Ok(id(&db)?));
+        assert!(read.is_err() || read.is_ok_and(|count| count == 2));
+        assert_eq!(folder_bytes(&open_folder), before);
+
+        // The app closed it: no sidecars, read in place once quiet.
+        drop(writer);
+        assert!(!sidecar(&path, "-wal").exists() && !sidecar(&path, "-shm").exists());
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - CLOSED_QUIET - Duration::from_secs(5))
+            .unwrap();
+        let before = folder_bytes(&folder);
+        assert_eq!(id(&open(&path, None).unwrap()).unwrap(), 2);
+        assert_eq!(folder_bytes(&folder), before);
+
+        // The app removed its sidecars between the check and the open: SQLite's default VFS
+        // would create an empty `-wal`. The read fails instead, and nothing is created.
+        let raced = connect(&path, false).and_then(|db| Ok(id(&db)?));
+        assert!(raced.is_err() || raced.is_ok_and(|count| count == 2));
+        assert_eq!(folder_bytes(&folder), before);
     }
 
     #[cfg(unix)]

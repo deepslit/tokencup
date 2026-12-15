@@ -25,7 +25,9 @@ struct CopyBudget {
 }
 
 impl CopyBudget {
-    fn reserve(&mut self, id: FileId, bytes: u64, now: Instant) -> Result<(), Instant> {
+    /// `cap` is the hourly allowance of this caller. A parser replay gets half of it, so new
+    /// usage can always copy the database it needs, however much history is replayed.
+    fn reserve(&mut self, id: FileId, bytes: u64, now: Instant, cap: u64) -> Result<(), Instant> {
         while let Some((at, bytes)) = self.completed.front().copied() {
             if at + HOUR > now {
                 break;
@@ -37,11 +39,11 @@ impl CopyBudget {
         if let Some(due) = self.files.get(&id) {
             return Err(due.unwrap_or(now + FILE_INTERVAL));
         }
-        if self.charged + bytes > HOURLY_BYTES {
+        if self.charged + bytes > cap {
             let mut charged = self.charged;
             for &(at, bytes_freed) in &self.completed {
                 charged -= bytes_freed;
-                if charged + bytes <= HOURLY_BYTES {
+                if charged + bytes <= cap {
                     return Err(at + HOUR);
                 }
             }
@@ -86,10 +88,17 @@ struct CopyCharge {
 impl CopyCharge {
     fn reserve(id: FileId, bytes: u64) -> Result<Self, ReadError> {
         let mut budget = copy_budget().lock().map_err(|_| ReadError::Deferred)?;
-        budget.reserve(id, bytes, Instant::now()).map_err(|due| {
-            retry_at(due);
-            ReadError::Deferred
-        })?;
+        let cap = if crate::common::is_parser_replay() {
+            HOURLY_BYTES / 2
+        } else {
+            HOURLY_BYTES
+        };
+        budget
+            .reserve(id, bytes, Instant::now(), cap)
+            .map_err(|due| {
+                retry_at(due);
+                ReadError::Deferred
+            })?;
         Ok(Self {
             id,
             reserved: bytes,
@@ -273,6 +282,15 @@ impl Source {
 
     pub(super) fn wal_mode(&self) -> bool {
         self.stamp.header[18..20] == [2, 2]
+    }
+
+    /// A WAL database without `-wal` and `-shm`: its last connection checkpointed and closed it.
+    pub(super) fn closed(&self) -> bool {
+        self.wal_mode() && self.wal.is_none() && self.stamp.shm.is_none()
+    }
+
+    pub(super) fn modified(&self) -> std::time::SystemTime {
+        self.stamp.main.modified
     }
 
     pub(super) fn bytes(&self) -> u64 {
@@ -477,18 +495,41 @@ mod tests {
         let mut budget = CopyBudget::default();
         let now = Instant::now();
         for index in 0..4 {
-            budget.reserve((0, index), MAX_BYTES, now).unwrap();
+            budget
+                .reserve((0, index), MAX_BYTES, now, HOURLY_BYTES)
+                .unwrap();
         }
-        assert!(budget.reserve((0, 4), 1, now).is_err());
+        assert!(budget.reserve((0, 4), 1, now, HOURLY_BYTES).is_err());
         for index in 0..4 {
             budget.finish((0, index), MAX_BYTES, MAX_BYTES, now);
         }
-        assert_eq!(budget.reserve((0, 0), 1, now), Err(now + FILE_INTERVAL));
         assert_eq!(
-            budget.reserve((0, 4), 1, now + HOUR - Duration::from_secs(1)),
+            budget.reserve((0, 0), 1, now, HOURLY_BYTES),
+            Err(now + FILE_INTERVAL)
+        );
+        assert_eq!(
+            budget.reserve((0, 4), 1, now + HOUR - Duration::from_secs(1), HOURLY_BYTES),
             Err(now + HOUR)
         );
-        assert!(budget.reserve((0, 4), 1, now + HOUR).is_ok());
+        assert!(budget.reserve((0, 4), 1, now + HOUR, HOURLY_BYTES).is_ok());
+    }
+
+    #[test]
+    fn a_replay_leaves_half_of_the_copy_budget_to_new_usage() {
+        let mut budget = CopyBudget::default();
+        let now = Instant::now();
+        for index in 0..2 {
+            budget
+                .reserve((0, index), MAX_BYTES, now, HOURLY_BYTES / 2)
+                .unwrap();
+            budget.finish((0, index), MAX_BYTES, MAX_BYTES, now);
+        }
+        assert!(budget.reserve((0, 2), 1, now, HOURLY_BYTES / 2).is_err());
+        for index in 2..4 {
+            budget
+                .reserve((0, index), MAX_BYTES, now, HOURLY_BYTES)
+                .unwrap();
+        }
     }
 
     #[test]
