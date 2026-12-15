@@ -1,10 +1,10 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use reqwest::Url;
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use tokencup_model::Harness;
 use toml::Value;
 
@@ -77,58 +77,13 @@ impl CcSwitch {
         }
     }
 
+    /// Reads the WAL too, so a provider cc-switch has not checkpointed yet is listed, without
+    /// creating, writing or deleting any of cc-switch's files (`tokencup_sqlite_ro::open`).
     fn read<T>(&self, query: impl Fn(&Connection) -> rusqlite::Result<T>) -> Option<T> {
-        #[cfg(windows)]
-        if let Some(result) = self.read_live_wal(&query) {
-            return Some(result);
-        }
-        // A regular read-only WAL connection can still create or write sidecars.
-        // The immutable fallback reads the last checkpoint without opening those files for writes.
-        open_read_only(&self.path, "mode=ro&immutable=1")
+        tokencup_sqlite_ro::open(&self.path)
             .and_then(|conn| query(&conn))
             .ok()
     }
-
-    #[cfg(windows)]
-    fn read_live_wal<T>(&self, query: &impl Fn(&Connection) -> rusqlite::Result<T>) -> Option<T> {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        use rusqlite::config::DbConfig;
-
-        // Hold existing sidecars open without FILE_SHARE_DELETE. SQLite's WAL
-        // layer can open them but cannot create replacements during the read.
-        const FILE_SHARE_READ_WRITE: u32 = 0x1 | 0x2;
-        let sidecar = |suffix: &str| {
-            let mut name = self.path.as_os_str().to_owned();
-            name.push(suffix);
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ_WRITE)
-                .open(PathBuf::from(name))
-        };
-        let _wal = sidecar("-wal").ok()?;
-        let _shm = sidecar("-shm").ok()?;
-        let conn = open_read_only(&self.path, "mode=ro&readonly_shm=1").ok()?;
-        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
-            .ok()?;
-        conn.busy_timeout(std::time::Duration::ZERO).ok()?;
-        query(&conn).ok()
-    }
-}
-
-fn open_read_only(path: &Path, parameters: &str) -> rusqlite::Result<Connection> {
-    let uri = std::path::absolute(path)
-        .ok()
-        .and_then(|absolute| Url::from_file_path(absolute).ok())
-        .map(|mut uri| {
-            uri.set_query(Some(parameters));
-            uri
-        })
-        .ok_or(rusqlite::Error::InvalidPath(path.to_owned()))?;
-    Connection::open_with_flags(
-        uri.as_str(),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
 }
 
 // Keep credential projections inside SQLite. Listing sends only presence bits

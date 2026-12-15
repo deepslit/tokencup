@@ -9,7 +9,8 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 mod snapshot;
-mod wal_vfs;
+
+use tokencup_sqlite_ro::wal_vfs;
 
 use rusqlite::{config::DbConfig, Connection, InterruptHandle, OpenFlags};
 use url::Url;

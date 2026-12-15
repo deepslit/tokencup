@@ -266,10 +266,7 @@ fn cc_switch_discovery_leaves_wal_sidecars_untouched() {
     };
     let secrets = MemorySecrets::default();
     let catalog = ProviderCatalog::new(&sources, &secrets, true);
-    assert_eq!(
-        catalog.list(&ProviderData::default()).len(),
-        if cfg!(windows) { 4 } else { 5 }
-    );
+    assert_eq!(catalog.list(&ProviderData::default()).len(), 4);
     assert!(file_hashes(temp.path()) == before);
 }
 

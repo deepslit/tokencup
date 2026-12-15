@@ -5858,6 +5858,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokencup-model",
  "tokencup-paths",
+ "tokencup-sqlite-ro",
  "url",
  "walkdir",
  "yaml-rust2",
@@ -6024,6 +6025,7 @@ dependencies = [
  "tokencup-model",
  "tokencup-net",
  "tokencup-paths",
+ "tokencup-sqlite-ro",
  "tokio",
  "toml",
  "uuid",
@@ -6039,6 +6041,15 @@ dependencies = [
  "sysinfo",
  "tokencup-model",
  "windows",
+]
+
+[[package]]
+name = "tokencup-sqlite-ro"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -6059,6 +6070,7 @@ dependencies = [
  "tokencup-model",
  "tokencup-paths",
  "tokencup-pricing",
+ "tokencup-sqlite-ro",
  "uuid",
 ]
 

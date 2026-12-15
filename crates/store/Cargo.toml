@@ -12,6 +12,7 @@ tokencup-paths.workspace = true
 tokencup-collector.workspace = true
 tokencup-model.workspace = true
 tokencup-pricing.workspace = true
+tokencup-sqlite-ro = { path = "../sqlite-ro" }
 chrono = "0.4.45"
 dirs = "7.0"
 rusqlite = { version = "0.43.0", features = ["backup", "bundled", "fallible_uint", "functions"] }

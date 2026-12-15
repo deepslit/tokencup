@@ -3,9 +3,8 @@ use std::sync::OnceLock;
 
 use rusqlite::ffi;
 
-use super::ReadError;
-
-pub(super) const NAME: &str = "tokencup-wal-read";
+/// The VFS name for `Connection::open_with_flags_and_vfs`.
+pub const NAME: &str = "tokencup-wal-read";
 
 type Open = unsafe extern "C" fn(
     *mut ffi::sqlite3_vfs,
@@ -17,7 +16,10 @@ type Open = unsafe extern "C" fn(
 
 static BASE_OPEN: OnceLock<Open> = OnceLock::new();
 
-pub(super) fn register() -> Result<(), ReadError> {
+/// Registers, once per process, a VFS that opens only an existing main database and its
+/// existing WAL, both read-only, and refuses deletes. Every other file (journals, temp
+/// files) fails to open. SQLite never creates or removes a file through it.
+pub fn register() -> rusqlite::Result<()> {
     static RESULT: OnceLock<c_int> = OnceLock::new();
     let code = *RESULT.get_or_init(|| {
         // SAFETY: SQLite initializes the default VFS on lookup. Its callbacks
@@ -48,7 +50,7 @@ pub(super) fn register() -> Result<(), ReadError> {
     if code == ffi::SQLITE_OK {
         Ok(())
     } else {
-        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into())
+        Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None))
     }
 }
 

@@ -1,0 +1,13 @@
+[package]
+name = "tokencup-sqlite-ro"
+description = "Read-only access to other apps' SQLite databases, WAL included, without touching their files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
