@@ -270,6 +270,8 @@ jobs:
         run: |
           {
             image=("$PWD"/target/release-assets/Tokencup_*_amd64.AppImage)
+            # Copying into release-assets drops the executable bit; downloads lose it too.
+            chmod +x "${image[0]}"
             (cd "$RUNNER_TEMP" && "${image[0]}" --appimage-extract > /dev/null)
             # An AppImage copy installs updates by itself.
             grep -aq __TAURI_BUNDLE_TYPE_VAR_APP "$RUNNER_TEMP/squashfs-root/usr/bin/tokencup" ||
