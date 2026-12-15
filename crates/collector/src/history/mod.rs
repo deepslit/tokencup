@@ -12,6 +12,8 @@ mod cc_switch;
 mod codeburn;
 mod magpie;
 mod monitor;
+#[cfg(test)]
+mod sqlite_tests;
 mod token_monitor;
 mod tokentracker;
 
@@ -823,16 +825,11 @@ fn bucket(
     }
 }
 
+/// Other trackers' databases are read without creating, writing or deleting any of their
+/// files (`tokencup_sqlite_ro::open`). A WAL-mode connection keeps one snapshot while it
+/// lives, so paged readers open one per page.
 fn open_read_only(path: &Path) -> Result<rusqlite::Connection, Error> {
-    let absolute = std::path::absolute(path)?;
-    let mut uri = url::Url::from_file_path(absolute).map_err(|_| Error::Read)?;
-    uri.set_query(Some("mode=ro"));
-    let connection = rusqlite::Connection::open_with_flags(
-        uri.as_str(),
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
-    )?;
-    connection.busy_timeout(std::time::Duration::from_millis(250))?;
-    Ok(connection)
+    Ok(tokencup_sqlite_ro::open(path)?)
 }
 
 fn has_columns(conn: &rusqlite::Connection, table: &str, names: &[&str]) -> Result<bool, Error> {

@@ -94,6 +94,11 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
         if has_message { "message_id" } else { "NULL" },
     );
     let has_archive = has_archive(&conn)?;
+    // One snapshot per page: a connection kept for the whole import would hold cc-switch's
+    // WAL open. Rows cc-switch adds meanwhile get higher rowids than `last` and wait for the
+    // next pass, which resumes from the saved position.
+    drop(conn);
+    let path = path.to_owned();
     let mut detail_complete = false;
     let mut archive = None;
     let mut failed = false;
@@ -107,7 +112,7 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
             }
             let pages = match &mut archive {
                 Some(pages) => pages,
-                slot => match archive_pages(source, &conn) {
+                slot => match open_read_only(&path).and_then(|conn| archive_pages(source, &conn)) {
                     Ok(pages) => slot.insert(pages),
                     Err(err) => {
                         failed = true;
@@ -124,7 +129,8 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
             });
         }
         let mut read = || -> Result<Page, Error> {
-            let mut statement = conn.prepare_cached(&sql)?;
+            let conn = open_read_only(&path)?;
+            let mut statement = conn.prepare(&sql)?;
             let mut records = statement.query(params![
                 position.as_ref().map_or(i64::MIN, |p| p.rowid),
                 last,
