@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "site",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["scripts/release/site.mjs", "serve", "4173"],
+      "port": 4173
+    }
+  ]
+}
