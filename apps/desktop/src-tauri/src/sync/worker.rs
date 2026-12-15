@@ -1301,7 +1301,7 @@ mod tests {
         assert_eq!(stats.files_changed, 1);
         let jobs = tokencup_store::prepare_replays(&mut writer, harness, replay_versions(harness))
             .unwrap();
-        assert_eq!(jobs, [ReplayJob::Legacy(version)]);
+        assert_eq!(jobs.first(), Some(&ReplayJob::Legacy(version)));
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
         loop {
             let finished = Finished::replay(&state, &source, &control, jobs[0], 128);

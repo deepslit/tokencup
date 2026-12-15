@@ -53,3 +53,9 @@ Backend B78.
   split the 1-hour cache write (42.5 MB, 1.3 s CPU, 1.3 / 2.7 min). Oh My Pi usage 2, every session, the 1-hour split
   plus a repeated response counted once, with stored rows the log no longer produces removed (42.5 MB, 0.9 s CPU,
   1 / 2 min).
+- **0.1.4** (usage scope only; capture not replayed). Antigravity usage 1, every conversation: steps a forked
+  conversation copied from its parent (native step source session ≠ the conversation) are left out, and the rows
+  stored for them are removed (`replay_prunes_usage`; a conversation is published once its native read completes, and
+  a conversation with no rows left is checked too). Synthetic cost, 300 conversations × 40 turns, every fifth a fork
+  copying half of its parent (`replay_cost_bench.rs`, release build): 44.5 MB, 4.3 s CPU, 12 000 → 10 800 rows, about
+  4.6 min paced visible / 9.2 min hidden.

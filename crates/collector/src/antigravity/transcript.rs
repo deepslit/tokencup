@@ -107,12 +107,17 @@ impl Step {
     pub fn timestamp_ms(&self) -> Option<i64> {
         let time = self.created_at.as_ref()?;
         time.as_str().and_then(timestamp).or_else(|| {
-            let n = time.as_i64()?;
-            match n {
-                1..1_000_000_000_000 => n.checked_mul(1000),
-                1_000_000_000_000.. => Some(n),
-                _ => None,
+            if let Some(n) = time.as_i64() {
+                return match n {
+                    1..1_000_000_000_000 => n.checked_mul(1000),
+                    1_000_000_000_000.. => Some(n),
+                    _ => None,
+                };
             }
+            // Fractional epoch seconds (or milliseconds), with the same cut-over.
+            let n = time.as_f64().filter(|n| n.is_finite() && *n >= 1.0)?;
+            let ms = if n < 1e12 { n * 1000.0 } else { n };
+            (ms < i64::MAX as f64).then(|| ms.round() as i64)
         })
     }
 

@@ -570,7 +570,18 @@ impl<S: SyncStorage> UsageSink for ScopedSink<'_, S> {
         self.save(cursor, Some((harness, session, source, batch)))
     }
 
-    fn upsert_session(&mut self, _session: SessionMeta) -> ModelResult<()> {
+    fn upsert_session(&mut self, session: SessionMeta) -> ModelResult<()> {
+        // A session the replay read but produced no rows for is checked as well: all
+        // of its stored rows are ones the parser no longer produces.
+        if let Some(marks) = self.marks.as_deref() {
+            self.storage.write(|store| -> StoreResult<()> {
+                store
+                    .conn
+                    .prepare_cached("INSERT OR IGNORE INTO kv (key, value) VALUES (?, '')")?
+                    .execute([format!("{marks}{}{MARK_SEPARATOR}", session.session_id)])?;
+                Ok(())
+            })?;
+        }
         Ok(())
     }
 

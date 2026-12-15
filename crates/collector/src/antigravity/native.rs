@@ -306,15 +306,30 @@ pub(super) struct NativeStep {
     pub completed_ms: Option<i64>,
     pub tokens: Option<TokenCounts>,
     pub generation: Generation,
+    /// Copied from another conversation when this one was forked. Its usage
+    /// belongs to the conversation it came from.
+    #[serde(default)]
+    pub foreign: bool,
 }
 
 const RECENT_STEPS: usize = 8;
+/// Native reads that look again for a finished step's missing generation record.
+const GENERATION_ATTEMPTS: u8 = 8;
+/// Finished steps still waiting for their generation record, at most.
+const GENERATION_PENDING: usize = 64;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Cursor {
     recent: VecDeque<i64>,
     unfinished: BTreeSet<i64>,
     exported: BTreeSet<i64>,
+    /// Finished steps whose generation record (model, timing) was missing, with the
+    /// number of reads that looked for it.
+    #[serde(default)]
+    generation_pending: BTreeMap<i64, u8>,
+    /// Whether the steps read before forks were recognised have been checked for them.
+    #[serde(default)]
+    forks_checked: bool,
     pub steps: BTreeMap<u64, NativeStep>,
     pub started_ms: Option<i64>,
     pub more: bool,
@@ -324,6 +339,47 @@ impl Cursor {
     pub(super) fn has_new_exports(&self, exported: &BTreeSet<i64>) -> bool {
         !exported.is_subset(&self.exported)
     }
+
+    /// Whether copied fork steps are known to be marked in this cursor.
+    pub(super) fn forks_checked(&self) -> bool {
+        self.forks_checked || self.recent.is_empty()
+    }
+
+    /// The last native step read, if any.
+    pub(super) fn frontier(&self) -> Option<u64> {
+        self.recent.back().and_then(|&idx| u64::try_from(idx).ok())
+    }
+}
+
+/// A step from another conversation: its source session is a UUID other than this
+/// conversation's. Anything that is not a UUID counts as local.
+pub(super) fn is_foreign(session: &str, source: &str) -> bool {
+    uuid(source).is_some_and(|origin| uuid(session) != Some(origin))
+}
+
+/// Parses a UUID in the forms Antigravity and the `uuid` crate accept: hyphenated,
+/// simple, braced or `urn:uuid:`.
+fn uuid(text: &str) -> Option<u128> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("urn:uuid:")
+        .or_else(|| text.strip_prefix('{')?.strip_suffix('}'))
+        .unwrap_or(text);
+    let hex: Vec<u8> = match text.len() {
+        32 => text.bytes().collect(),
+        36 => {
+            let bytes = text.as_bytes();
+            if [8, 13, 18, 23].iter().any(|&at| bytes[at] != b'-') {
+                return None;
+            }
+            bytes.iter().copied().filter(|&byte| byte != b'-').collect()
+        }
+        _ => return None,
+    };
+    if hex.len() != 32 || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u128::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()
 }
 
 pub(super) fn planner_steps(
@@ -378,11 +434,17 @@ impl Planner<'_> {
             *cursor = Cursor::default();
             frontier = -1;
         }
+        if !cursor.forks_checked {
+            self.check_forks(cursor, frontier, &mut changed)?;
+            cursor.forks_checked = true;
+        }
 
-        // Native steps have no revision time. Revisit unfinished steps and the
-        // recent tail for in-place completion and late generation metadata.
+        // Native steps have no revision time. Revisit unfinished steps, the recent
+        // tail and finished steps without a generation record for in-place
+        // completion and late generation metadata.
         let mut revisit = cursor.unfinished.clone();
         revisit.extend(cursor.recent.iter().copied());
+        revisit.extend(cursor.generation_pending.keys().copied());
         revisit.extend(
             self.exported
                 .difference(&cursor.exported)
@@ -400,6 +462,7 @@ impl Planner<'_> {
                     Some(row) => self.capture(row, idx, cursor, &mut changed)?,
                     None => {
                         cursor.unfinished.remove(&idx);
+                        cursor.generation_pending.remove(&idx);
                         if cursor.steps.remove(&(idx as u64)).is_some() {
                             changed.insert(idx as u64);
                         }
@@ -425,6 +488,51 @@ impl Planner<'_> {
         }
         cursor.more = frontier < last;
         Ok(changed)
+    }
+
+    /// Cursors saved before forks were recognised kept a fork's copied steps as
+    /// local. Mark them once, from the small step metadata only.
+    fn check_forks(
+        &self,
+        cursor: &mut Cursor,
+        frontier: i64,
+        changed: &mut BTreeSet<u64>,
+    ) -> Result<(), ReadError> {
+        if frontier < 0 || cursor.steps.is_empty() {
+            return Ok(());
+        }
+        let mut query = self
+            .db
+            .prepare("SELECT idx, metadata FROM steps WHERE step_type=15 AND idx<=?1")?;
+        let mut rows = query.query([frontier])?;
+        while let Some(row) = rows.next()? {
+            self.limit.check()?;
+            let idx: i64 = row.get(0)?;
+            let Some(step) = u64::try_from(idx)
+                .ok()
+                .and_then(|index| cursor.steps.get_mut(&index))
+                .filter(|step| !step.foreign)
+            else {
+                continue;
+            };
+            let foreign = match row.get_ref(1)? {
+                ValueRef::Blob(data) => StepMetadata::decode(data)
+                    .ok()
+                    .and_then(|metadata| metadata.generation)
+                    .is_some_and(|reference| is_foreign(self.session, &reference.source_session)),
+                _ => false,
+            };
+            if foreign {
+                *step = NativeStep {
+                    foreign: true,
+                    tokens: None,
+                    generation: Generation::default(),
+                    ..step.clone()
+                };
+                changed.insert(idx as u64);
+            }
+        }
+        Ok(())
     }
 
     fn capture(
@@ -456,14 +564,30 @@ impl Planner<'_> {
         {
             cursor.started_ms = Some(cursor.started_ms.map_or(start, |old| old.min(start)));
         }
+        let mut awaiting_generation = false;
         let data = if let Some(metadata) =
             metadata.filter(|meta| exported || (status == 3 && meta.usage.is_some()))
         {
-            let step = self.decode(metadata, status)?;
+            let (step, missing) = self.decode(metadata, status)?;
+            awaiting_generation = missing && status == 3;
             (step.tokens.is_some() || exported).then_some(step)
         } else {
             None
         };
+        // A generation record can be written after its step finished. Look again on
+        // later reads, a bounded number of times.
+        if awaiting_generation && data.is_some() {
+            let attempts = cursor.generation_pending.entry(idx).or_default();
+            *attempts += 1;
+            if *attempts >= GENERATION_ATTEMPTS {
+                cursor.generation_pending.remove(&idx);
+            }
+            while cursor.generation_pending.len() > GENERATION_PENDING {
+                cursor.generation_pending.pop_first();
+            }
+        } else {
+            cursor.generation_pending.remove(&idx);
+        }
         if data.as_ref() != cursor.steps.get(&index) {
             changed.insert(index);
             if let Some(data) = data {
@@ -475,15 +599,20 @@ impl Planner<'_> {
         Ok(())
     }
 
-    fn decode(&self, metadata: StepMetadata, status: i64) -> Result<NativeStep, ReadError> {
+    /// The step, and whether its generation record was expected but not found.
+    fn decode(&self, metadata: StepMetadata, status: i64) -> Result<(NativeStep, bool), ReadError> {
         let reference = metadata.generation;
-        let local = reference.as_ref().is_none_or(|reference| {
-            reference.source_session.is_empty()
-                || reference.source_session.eq_ignore_ascii_case(self.session)
-        });
-        let mut generation = match reference.filter(|_| local) {
-            Some(reference) => generation_at(self.db, reference.index, self.limit)?,
-            None => Generation::default(),
+        let foreign = reference
+            .as_ref()
+            .is_some_and(|reference| is_foreign(self.session, &reference.source_session));
+        let local = !foreign;
+        let (mut generation, missing) = match reference.filter(|_| local) {
+            Some(reference) => {
+                let generation = generation_at(self.db, reference.index, self.limit)?;
+                let missing = generation.model.is_none();
+                (generation, missing)
+            }
+            None => (Generation::default(), false),
         };
         let created_ms = metadata
             .created
@@ -524,12 +653,16 @@ impl Planner<'_> {
                     ..TokenCounts::default()
                 }
             });
-        Ok(NativeStep {
-            created_ms,
-            completed_ms,
-            tokens,
-            generation,
-        })
+        Ok((
+            NativeStep {
+                created_ms,
+                completed_ms,
+                tokens,
+                generation,
+                foreign,
+            },
+            missing,
+        ))
     }
 }
 
