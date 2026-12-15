@@ -112,3 +112,69 @@ fn oversized_tool_payload_does_not_block_following_turns() {
     assert_eq!(inserted, 5);
     assert_eq!(source.sync(&mut sink).files_changed, 0);
 }
+
+const HOST_META: &str = include_str!("../../../../fixtures/grokbuild/agent-host/meta.json");
+const HOST_USAGE: &str = include_str!("../../../../fixtures/grokbuild/agent-host/usage.json");
+const HOST_HEAD: &str = include_str!("../../../../fixtures/grokbuild/agent-host/last-head.json");
+
+/// Grok Build 2 keeps sessions under `agent-host/` and rewrites `usage.json` per turn.
+#[test]
+fn reads_agent_host_turns_per_model_and_rewrites_without_double_counting() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "0f3c9a52-1111-4222-8333-944455556666";
+    let dir = root.path().join("agent-host/sessions").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(root.path().join("agent-host/last-heads")).unwrap();
+    fs::write(dir.join("meta.json"), HOST_META).unwrap();
+    fs::write(
+        root.path().join(format!("agent-host/last-heads/{id}.json")),
+        HOST_HEAD,
+    )
+    .unwrap();
+    // First only turn 1 has ended.
+    let mut usage: serde_json::Value = serde_json::from_str(HOST_USAGE).unwrap();
+    let all_turns = usage["turns"].clone();
+    usage["turns"] = serde_json::json!([all_turns[0].clone()]);
+    fs::write(dir.join("usage.json"), usage.to_string()).unwrap();
+
+    let source = GrokBuildSource::new(root.path());
+    let mut sink = MemorySink::default();
+    let stats = source.sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!(stats.events_inserted, 1);
+    let first = &sink.events[&format!("grokbuild:{id}:turn-a:grok-demo")];
+    assert_eq!(
+        (
+            first.tokens.input,
+            first.tokens.output,
+            first.tokens.cache_read
+        ),
+        (500, 110, 1000)
+    );
+    assert_eq!(first.cwd.as_deref(), Some("/home/user/work/demo-app"));
+    assert_eq!(first.git_branch.as_deref(), Some("main"));
+    assert_eq!(first.ts_ms % 1000, 250);
+    assert_eq!(source.sync(&mut sink).events_inserted, 0);
+
+    // The CLI rewrites the file with both turns: only the new rows are added.
+    fs::write(dir.join("usage.json"), HOST_USAGE).unwrap();
+    assert_eq!(source.sync(&mut sink).events_inserted, 2);
+    assert_eq!(sink.events.len(), 3);
+    let main = &sink.events[&format!("grokbuild:{id}:turn-b:grok-demo")];
+    assert_eq!(
+        (
+            main.tokens.input,
+            main.tokens.cache_read,
+            main.tokens.reasoning
+        ),
+        (1000, 2000, 12)
+    );
+    assert_eq!(main.latency_ms, None);
+    let mini = &sink.events[&format!("grokbuild:{id}:turn-b:grok-demo-mini")];
+    assert_eq!((mini.tokens.input, mini.tokens.output), (1000, 20));
+    let session = &sink.sessions[&(Harness::Grokbuild, id.to_owned())];
+    assert_eq!(session.title.as_deref(), Some("Fix the demo build"));
+    assert_eq!(session.cwd.as_deref(), Some("/home/user/work/demo-app"));
+    assert_eq!(session.started_ms, 1797300000000);
+    assert_eq!(source.sync(&mut sink).events_inserted, 0);
+}

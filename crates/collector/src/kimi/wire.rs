@@ -25,6 +25,20 @@ pub(super) struct Parser {
     // A projection and its step can be separated by an append or be replayed on a fork.
     // Keep only usage and request metadata for joining them across incremental reads.
     messages: BTreeMap<String, Message>,
+    /// Requests of the open turn by `<turn>.<step>`, with their message key, until
+    /// `turn.ended` names the model each step used.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    turn_steps: BTreeMap<String, Pending>,
+    #[serde(skip)]
+    completed_step: Option<String>,
+}
+
+/// A request of the open turn: its message key, or the event itself when it has no
+/// native message id to rebuild it from.
+#[derive(Serialize, Deserialize)]
+enum Pending {
+    Message(String),
+    Event(Box<UsageEvent>),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -202,6 +216,13 @@ impl Parser {
                 }
                 Some("turn.prompt") => {
                     self.set_title(&record["input"]);
+                    self.turn_steps.clear();
+                    None
+                }
+                Some("turn.ended") => {
+                    let project = project.map(str::to_owned).or_else(|| self.project.clone());
+                    let ids = (session, agent, project.as_deref(), branch);
+                    self.turn_ended(&record, ids, &mut events);
                     None
                 }
                 Some("context.append_message") if record["message"]["role"] == "user" => {
@@ -259,6 +280,11 @@ impl Parser {
             } else {
                 message.projection = info;
             }
+            let completed_step = if from_step {
+                self.completed_step.take()
+            } else {
+                None
+            };
             if let Some(event) = message.event(
                 format!("kimi:{session}:{agent}:{key}"),
                 session,
@@ -266,10 +292,73 @@ impl Parser {
                 project.or(self.project.as_deref()),
                 branch,
             ) {
+                if let Some(step) = completed_step {
+                    let pending = if matches!(identity, Identity::Message(_)) {
+                        Pending::Message(key.clone())
+                    } else {
+                        Pending::Event(Box::new(event.clone()))
+                    };
+                    self.turn_steps.insert(step, pending);
+                }
                 events.insert(event.id.clone(), event);
             }
         }
         events.into_values().collect()
+    }
+
+    /// Kimi Code 2.x names the alias in `usage.record` (`__kimi_env_model__` for the
+    /// environment provider, or a config alias) and the provider model only in
+    /// `turn.ended.modelSteps`. Re-emit the turn's requests with that model.
+    fn turn_ended(
+        &mut self,
+        record: &Value,
+        (session, agent, project, branch): (&str, &str, Option<&str>, Option<&str>),
+        events: &mut BTreeMap<String, UsageEvent>,
+    ) {
+        let turn = record["turnId"]
+            .as_u64()
+            .map(|turn| turn.to_string())
+            .or_else(|| nonempty(&record["turnId"]).map(str::to_owned));
+        let Some(turn) = turn else {
+            return;
+        };
+        for step in record["modelSteps"].as_array().into_iter().flatten() {
+            if step["role"].as_str().is_some_and(|role| role != "step") {
+                continue;
+            }
+            let (Some(model), Some(number)) = (model_name(&step["model"]), step["step"].as_u64())
+            else {
+                continue;
+            };
+            let event = match self.turn_steps.remove(&format!("{turn}.{number}")) {
+                Some(Pending::Message(key)) => {
+                    let Some(message) = self.messages.get_mut(&key) else {
+                        continue;
+                    };
+                    if message.step.model.as_deref() == Some(model.as_str()) {
+                        continue;
+                    }
+                    message.step.model = Some(model);
+                    message.event(
+                        format!("kimi:{session}:{agent}:{key}"),
+                        session,
+                        agent,
+                        project,
+                        branch,
+                    )
+                }
+                Some(Pending::Event(mut event)) if event.model != model => {
+                    event.model = model;
+                    Some(*event)
+                }
+                _ => None,
+            };
+            if let Some(event) = event {
+                events.insert(event.id.clone(), event);
+            }
+        }
+        let prefix = format!("{turn}.");
+        self.turn_steps.retain(|step, _| !step.starts_with(&prefix));
     }
 
     fn set_title(&mut self, value: &Value) {
@@ -442,6 +531,7 @@ impl Parser {
             Step::default()
         };
         let tokens = usage(&event["usage"]);
+        self.completed_step = step.turn_step.clone();
         let model = step
             .model
             .or_else(|| {

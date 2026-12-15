@@ -35,7 +35,19 @@ impl ReplayJob {
         let prefix = self.prefix();
         (format!("{prefix}{start}"), format!("{prefix}{end}"))
     }
+
+    /// `kv` keys under which a usage replay marks the rows it produced:
+    /// prefix + session id + `MARK_SEPARATOR` + event id.
+    fn marks(self, harness: Harness) -> (String, String) {
+        let prefix = format!("{}seen.{}", self.prefix(), harness.as_str());
+        (format!("{prefix}."), format!("{prefix}/"))
+    }
 }
+
+/// Sorts below every character of a session id.
+const MARK_SEPARATOR: char = '\u{1f}';
+/// Just above `MARK_SEPARATOR`: the end of one session's marks.
+const MARK_SESSION_END: char = '\u{20}';
 
 impl Store {
     /// Whether retained usage of this tool still waits for its parser replay,
@@ -82,6 +94,15 @@ struct Progress {
     files: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stalled_since_ms: Option<i64>,
+    /// When this version was prepared. Rows from then on may come from live reads.
+    #[serde(default)]
+    started_ms: i64,
+    /// Rows the replay did not produce again have been removed.
+    #[serde(default)]
+    pruned: bool,
+    /// The last session checked for such rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pruned_through: Option<String>,
 }
 
 #[derive(Default)]
@@ -146,12 +167,29 @@ pub fn prepare_replays(
         let key = progress_key(harness, scope);
         let mut progress: Progress = storage.reader().kv_get(&key)?.unwrap_or_default();
         if progress.version < version {
+            let previous = ReplayJob::Scoped(scope, progress.version);
             progress = Progress {
                 version,
                 pending: has_history(storage.reader(), harness)?,
+                started_ms: super::epoch_ms(),
                 ..Progress::default()
             };
-            storage.write(|store| store.kv_set(&key, &progress))?;
+            storage.write(|store| -> StoreResult<()> {
+                let tx = store
+                    .conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if previous != ReplayJob::Scoped(scope, 0) {
+                    // An unfinished older version is replaced by this one.
+                    let (start, end) = previous.bounds(harness);
+                    tx.prepare_cached("DELETE FROM cursors WHERE key >= ? AND key < ?")?
+                        .execute([start, end])?;
+                    let (start, end) = previous.marks(harness);
+                    tx.prepare_cached("DELETE FROM kv WHERE key >= ? AND key < ?")?
+                        .execute([start, end])?;
+                }
+                crate::write_kv(&tx, &key, &progress)?;
+                Ok(tx.commit()?)
+            })?;
         }
         if progress.version == version && progress.pending {
             jobs.push(ReplayJob::Scoped(scope, version));
@@ -221,11 +259,16 @@ fn replay_pass(
             let mut budget = budget;
             let (start, end) = job.bounds(harness);
             let mut changed = false;
+            let prune = scope == ReplayScope::Usage
+                && tokencup_collector::replay_prunes_usage(harness)
+                && progress.started_ms > 0;
+            let (marks_start, marks_end) = job.marks(harness);
             if !progress.parsed {
                 let mut sink = ScopedSink {
                     storage,
                     scope,
                     prefix: job.prefix(),
+                    marks: prune.then(|| marks_start.clone()),
                     budget: RefCell::new(budget),
                 };
                 let stats =
@@ -263,23 +306,54 @@ fn replay_pass(
                     storage.write(|store| store.kv_set(&metrics_key, &progress))?;
                 }
             }
-            if progress.parsed {
+            if progress.parsed && !progress.pruned {
+                if prune {
+                    changed |= prune_unproduced(
+                        storage,
+                        harness,
+                        &mut progress,
+                        &marks_start,
+                        &marks_end,
+                        &mut budget,
+                    )?;
+                } else {
+                    progress.pruned = true;
+                }
+                if progress.pruned {
+                    // Commit the phase before dropping any marks.
+                    storage.write(|store| store.kv_set(&metrics_key, &progress))?;
+                }
+            }
+            if progress.parsed && progress.pruned {
+                let ranges = [
+                    ("cursors", &start, &end, CURSOR_CHUNK_ROWS),
+                    ("kv", &marks_start, &marks_end, EVENT_CHUNK_ROWS),
+                ];
                 while !tokencup_collector::common::interrupt_requested() {
                     let removed = storage.write(|store| -> StoreResult<_> {
-                        Ok(store
-                            .conn
-                            .prepare_cached(
-                                "DELETE FROM cursors WHERE key IN (
-                               SELECT key FROM cursors WHERE key >= ? AND key < ? LIMIT ?
-                             )",
-                            )?
-                            .execute(params![start, end, CURSOR_CHUNK_ROWS])?)
+                        let mut removed = 0;
+                        for (table, start, end, rows) in ranges {
+                            removed += store
+                                .conn
+                                .prepare_cached(&format!(
+                                    "DELETE FROM {table} WHERE key IN (
+                                       SELECT key FROM {table} WHERE key >= ? AND key < ? LIMIT ?
+                                     )"
+                                ))?
+                                .execute(params![start, end, rows])?;
+                        }
+                        Ok(removed)
                     })?;
                     budget.checkpoint();
                     if removed == 0 {
                         progress.pending = false;
                         break;
                     }
+                }
+                if !progress.pending && scope == ReplayScope::Usage {
+                    storage.write(|store| {
+                        crate::wrapped::advance_usage_replay_revision(&store.conn)
+                    })?;
                 }
                 budget.pace();
             }
@@ -302,10 +376,54 @@ fn replay_pass(
     })
 }
 
+/// Remove, session by session, rows of the sessions this replay produced rows for that
+/// it did not produce again. Returns whether any were removed. Sets `progress.pruned`
+/// when every session was checked.
+fn prune_unproduced(
+    storage: &mut impl SyncStorage,
+    harness: Harness,
+    progress: &mut Progress,
+    marks_start: &str,
+    marks_end: &str,
+    budget: &mut ReplayBudget,
+) -> StoreResult<bool> {
+    let mut changed = false;
+    while !tokencup_collector::common::interrupt_requested() {
+        let from = match &progress.pruned_through {
+            Some(session) => format!("{marks_start}{session}{MARK_SESSION_END}"),
+            None => marks_start.to_owned(),
+        };
+        let next: Option<String> = storage
+            .reader()
+            .conn
+            .prepare_cached("SELECT key FROM kv WHERE key >= ? AND key < ? ORDER BY key LIMIT 1")?
+            .query_row([&from, &marks_end.to_owned()], |row| row.get(0))
+            .optional()?;
+        let Some(session) = next.as_deref().and_then(|key| {
+            key.strip_prefix(marks_start)?
+                .split_once(MARK_SEPARATOR)
+                .map(|(session, _)| session.to_owned())
+        }) else {
+            progress.pruned = true;
+            break;
+        };
+        let marks = format!("{marks_start}{session}{MARK_SEPARATOR}");
+        let removed = storage.write(|store| {
+            store.prune_unproduced_events(harness, &session, &marks, progress.started_ms)
+        })?;
+        changed |= removed != 0;
+        progress.pruned_through = Some(session);
+        budget.checkpoint();
+    }
+    Ok(changed)
+}
+
 struct ScopedSink<'a, S> {
     storage: &'a mut S,
     scope: ReplayScope,
     prefix: String,
+    /// Where to mark produced rows, for a replay that removes the rest.
+    marks: Option<String>,
     budget: RefCell<ReplayBudget>,
 }
 
@@ -463,7 +581,7 @@ impl<S: SyncStorage> UsageSink for ScopedSink<'_, S> {
         let mut events = events.into_iter();
         let mut inserted = 0;
         while events.len() != 0 {
-            let mut retained = {
+            let retained = {
                 // Repair rows with retained detail, even if the parser moves
                 // their timestamp earlier. Leave pruned rollups intact.
                 let mut retained = Vec::new();
@@ -494,8 +612,28 @@ impl<S: SyncStorage> UsageSink for ScopedSink<'_, S> {
                         retained.push(event);
                     }
                 }
-                retained.into_iter()
+                retained
             };
+            if let Some(marks) = self.marks.as_deref().filter(|_| !retained.is_empty()) {
+                self.storage.write(|store| -> StoreResult<()> {
+                    let tx = store
+                        .conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    {
+                        let mut mark = tx.prepare_cached(
+                            "INSERT OR IGNORE INTO kv (key, value) VALUES (?, '')",
+                        )?;
+                        for event in &retained {
+                            mark.execute([format!(
+                                "{marks}{}{MARK_SEPARATOR}{}",
+                                event.session_id, event.id
+                            )])?;
+                        }
+                    }
+                    Ok(tx.commit()?)
+                })?;
+            }
+            let mut retained = retained.into_iter();
             while retained.len() != 0 {
                 if tokencup_collector::common::interrupt_requested() {
                     return Err(ModelError::Io("parser replay paused".into()));
@@ -866,7 +1004,10 @@ mod tests {
         )?;
         assert_eq!(models(&store)?, ["gpt-demo", "gpt-demo"]);
         let jobs = prepare_replays(&mut store, Harness::Omp, versions)?;
-        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+        assert_eq!(
+            jobs,
+            [ReplayJob::Scoped(ReplayScope::Usage, versions.usage)]
+        );
         let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
         assert!(!report?.pending);
         assert_eq!(models(&store)?, expected);
@@ -876,6 +1017,220 @@ mod tests {
         std::fs::write(&path, format!("{text}{next}\n"))?;
         assert!(sync_live_source(&mut store, &source)?.errors.is_empty());
         assert_eq!(models(&store)?[2], "gpt-demo [Fast?]");
+        Ok(())
+    }
+
+    /// Model, requests and tokens.
+    type ModelTotals = Vec<(String, i64, i64)>;
+
+    /// Totals by model from the detail rows and from the rollups.
+    fn totals(store: &Store) -> StoreResult<(ModelTotals, ModelTotals)> {
+        let read = |sql: &str| -> StoreResult<ModelTotals> {
+            Ok(store
+                .conn
+                .prepare(sql)?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        Ok((
+            read("SELECT model, COUNT(*), SUM(input + output) FROM events GROUP BY model ORDER BY model")?,
+            read(
+                "SELECT model, SUM(requests), SUM(input + output) FROM daily_rollups
+                 GROUP BY model ORDER BY model",
+            )?,
+        ))
+    }
+
+    fn leftovers(store: &Store) -> StoreResult<i64> {
+        Ok(store.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM cursors WHERE key GLOB 'sync.replay.*')
+                  + (SELECT COUNT(*) FROM kv WHERE key GLOB 'sync.replay.*')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// 0.1.2 stored an Oh My Pi response that the log repeats twice. The 0.1.3 replay
+    /// removes the second row, keeps rows of sessions it did not read and rows that
+    /// arrived after the update, and resumes after an interruption.
+    #[test]
+    fn usage_replay_removes_a_repeated_oh_my_pi_response_already_stored() -> StoreResult<()> {
+        use tokencup_collector::omp::OmpSource;
+        const LOG: &str = include_str!("../../../../fixtures/omp/repeated-response.jsonl");
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("session.jsonl"), LOG)?;
+        let source = OmpSource::new(root.path());
+        let mut store = Store::open_in_memory()?;
+        let versions = tokencup_collector::replay_versions(Harness::Omp);
+        assert!(prepare_replays(&mut store, Harness::Omp, versions)?.is_empty());
+        assert!(sync_live_source(&mut store, &source)?.errors.is_empty());
+        let expected = totals(&store)?;
+        assert_eq!(expected.0, [("demo-model".to_owned(), 2, 260)]);
+        assert_eq!(expected.0, expected.1);
+
+        // What 0.1.2 stored: the repeat as its own row, and a session whose log is gone.
+        let first =
+            store
+                .conn
+                .query_row("SELECT id FROM events ORDER BY ts_ms LIMIT 1", [], |row| {
+                    row.get::<_, String>(0)
+                })?;
+        let mut repeat = None;
+        let mut gone = None;
+        struct Capture<'a>(
+            &'a mut Option<UsageEvent>,
+            &'a mut Option<UsageEvent>,
+            &'a str,
+        );
+        impl UsageSink for Capture<'_> {
+            fn get_cursor(&self, _: &str) -> ModelResult<Option<FileCursor>> {
+                Ok(None)
+            }
+            fn set_cursor(&mut self, _: FileCursor) -> ModelResult<()> {
+                Ok(())
+            }
+            fn upsert_session(&mut self, _: SessionMeta) -> ModelResult<()> {
+                Ok(())
+            }
+            fn insert_events(&mut self, events: Vec<UsageEvent>) -> ModelResult<usize> {
+                if let Some(event) = events.into_iter().find(|event| event.id == self.2) {
+                    let mut copy = event.clone();
+                    copy.id = event.id.replace(":a1", ":a2");
+                    copy.ts_ms += 7;
+                    *self.0 = Some(copy);
+                    let mut other = event;
+                    other.id = "omp:assistant:1:gone".into();
+                    other.session_id = "omp-gone".into();
+                    *self.1 = Some(other);
+                }
+                Ok(0)
+            }
+        }
+        assert!(source
+            .sync(&mut Capture(&mut repeat, &mut gone, &first))
+            .errors
+            .is_empty());
+        let (Some(repeat), Some(gone)) = (repeat, gone) else {
+            panic!("no first response");
+        };
+        let mut late = repeat.clone();
+        late.id = "omp:assistant:late:a9".into();
+        late.ts_ms = super::super::epoch_ms() + 3_600_000;
+        assert_eq!(store.insert_events(vec![repeat, gone, late]).ok(), Some(3));
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = 'sync.parser.usage.omp'", [])?;
+        let stored = totals(&store)?;
+        assert_eq!(stored.0, [("demo-model".to_owned(), 5, 620)]);
+        assert_eq!(stored.0, stored.1);
+
+        let jobs = prepare_replays(&mut store, Harness::Omp, versions)?;
+        assert_eq!(
+            jobs,
+            [ReplayJob::Scoped(ReplayScope::Usage, versions.usage)]
+        );
+        // Interrupted after reading the log: the next pass reads nothing again and
+        // still knows which rows the log produced.
+        struct InterruptAfter<'a>(&'a OmpSource, ReadControl);
+        impl UsageSource for InterruptAfter<'_> {
+            fn harness(&self) -> Harness {
+                Harness::Omp
+            }
+            fn watch_roots(&self) -> Vec<PathBuf> {
+                self.0.watch_roots()
+            }
+            fn sync(&self, sink: &mut dyn UsageSink) -> SyncStats {
+                let stats = self.0.sync(sink);
+                self.1.interrupt();
+                stats
+            }
+        }
+        let control = ReadControl::default();
+        let interrupted = InterruptAfter(&source, control.clone());
+        let (report, _) = control.run(|| run_replay(&mut store, &interrupted, jobs[0]));
+        assert!(report?.pending);
+        assert_eq!(totals(&store)?.0, stored.0);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        assert!(!report?.pending);
+        // Counted once: the repeat is gone; the other session and the late row stay.
+        let after = totals(&store)?;
+        assert_eq!(after.0, [("demo-model".to_owned(), 4, 500)]);
+        assert_eq!(after.0, after.1);
+        let ids: BTreeSet<String> = store
+            .conn
+            .prepare("SELECT id FROM events")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        assert!(!ids.iter().any(|id| id.ends_with(":a2")), "{ids:?}");
+        assert!(ids.contains("omp:assistant:1:gone") && ids.contains("omp:assistant:late:a9"));
+        assert_eq!(leftovers(&store)?, 0);
+        Ok(())
+    }
+
+    /// 0.1.2 stored Kimi Code requests under the model alias. The replay moves them, and
+    /// their rollups, to the provider model.
+    #[test]
+    fn usage_replay_gives_stored_kimi_requests_the_provider_model() -> StoreResult<()> {
+        use tokencup_collector::kimi::KimiSource;
+        let home = tempfile::tempdir()?;
+        let wire = home.path().join("sessions/ws/steps/agents/main/wire.jsonl");
+        std::fs::create_dir_all(wire.parent().unwrap_or(home.path()))?;
+        std::fs::write(
+            &wire,
+            include_str!("../../../../fixtures/kimi/model-steps.jsonl"),
+        )?;
+        let source = KimiSource::new(home.path());
+        let mut store = Store::open_in_memory()?;
+        let versions = tokencup_collector::replay_versions(Harness::Kimi);
+        assert!(prepare_replays(&mut store, Harness::Kimi, versions)?.is_empty());
+
+        // The rows of a build that kept the alias.
+        struct Aliased<'a>(&'a mut Store);
+        impl UsageSink for Aliased<'_> {
+            fn get_cursor(&self, key: &str) -> ModelResult<Option<FileCursor>> {
+                self.0.get_cursor(key)
+            }
+            fn set_cursor(&mut self, cursor: FileCursor) -> ModelResult<()> {
+                self.0.set_cursor(cursor)
+            }
+            fn upsert_session(&mut self, session: SessionMeta) -> ModelResult<()> {
+                self.0.upsert_session(session)
+            }
+            fn insert_events(&mut self, mut events: Vec<UsageEvent>) -> ModelResult<usize> {
+                for event in &mut events {
+                    event.model = "__kimi_env_model__".into();
+                }
+                self.0.insert_events(events)
+            }
+        }
+        assert!(source.sync(&mut Aliased(&mut store)).errors.is_empty());
+        store
+            .conn
+            .execute("DELETE FROM kv WHERE key = 'sync.parser.usage.kimi'", [])?;
+        let stored = totals(&store)?;
+        assert_eq!(stored.0.len(), 1);
+        assert_eq!(stored.0[0].0, "__kimi_env_model__");
+        assert_eq!(stored.0, stored.1);
+
+        let jobs = prepare_replays(&mut store, Harness::Kimi, versions)?;
+        assert_eq!(jobs, [ReplayJob::Scoped(ReplayScope::Usage, 1)]);
+        assert_eq!(store.wrapped_usage_replay_revision()?, 0);
+        let (report, _) = ReadControl::default().run(|| run_replay(&mut store, &source, jobs[0]));
+        let report = report?;
+        assert!(!report.pending && report.changed);
+        let after = totals(&store)?;
+        assert_eq!(
+            after.0,
+            [(
+                "demo-provider-model".to_owned(),
+                stored.0[0].1,
+                stored.0[0].2
+            )]
+        );
+        assert_eq!(after.0, after.1);
+        assert_eq!(leftovers(&store)?, 0);
+        // The year in review is built again.
+        assert_eq!(store.wrapped_usage_replay_revision()?, 1);
         Ok(())
     }
 }

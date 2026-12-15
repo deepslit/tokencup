@@ -195,3 +195,53 @@ fn legacy_entries_keep_the_same_id_across_json_key_reordering() {
     let result = source.sync(&mut sink);
     assert_eq!((result.files_changed, result.events_inserted), (1, 0));
 }
+
+/// Pi 1.x keeps the whole Anthropic cache write in `cacheWrite` and its 1-hour part in
+/// `cacheWrite1h`.
+#[test]
+fn splits_the_one_hour_cache_write() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("session.jsonl"),
+        include_str!("../../../../fixtures/pi/cache-write-1h.jsonl"),
+    )
+    .unwrap();
+    let mut sink = MemorySink::default();
+    let stats = PiSource::new(root.path()).sync(&mut sink);
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    let event = &sink.events["pi:assistant:1797321602000:a1"];
+    assert_eq!(
+        (
+            event.tokens.input,
+            event.tokens.cache_read,
+            event.tokens.cache_write,
+            event.tokens.cache_write_1h
+        ),
+        (100, 300, 300, 400)
+    );
+}
+
+/// Pi's usage replay 1 parses only sessions with a 1-hour cache write.
+#[test]
+fn usage_replay_reads_only_sessions_with_a_one_hour_cache_write() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("cache.jsonl"),
+        include_str!("../../../../fixtures/pi/cache-write-1h.jsonl"),
+    )
+    .unwrap();
+    fs::write(root.path().join("plain.jsonl"), CARRIERS).unwrap();
+    let source = PiSource::new(root.path());
+    let mut sink = MemorySink::default();
+    let stats =
+        crate::common::with_replay_scope(crate::ReplayScope::Usage, || source.sync(&mut sink));
+    assert!(stats.errors.is_empty(), "{:?}", stats.errors);
+    assert_eq!((stats.files_scanned, stats.files_changed), (2, 1));
+    assert_eq!(sink.events.len(), 1);
+    assert_eq!(
+        sink.events["pi:assistant:1797321602000:a1"]
+            .tokens
+            .cache_write_1h,
+        400
+    );
+}

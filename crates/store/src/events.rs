@@ -837,6 +837,62 @@ impl Store {
         Ok(inserted)
     }
 
+    /// Remove the collector rows of one session that a usage replay read again but did
+    /// not produce again, such as a response counted twice by an older parser. The
+    /// replay marks each row it produced in `kv` as `marks` + event id. Rows from
+    /// `before_ms` on may come from live reads during the replay and are kept.
+    /// Rollups, the request index and history claims follow. Returns rows removed.
+    pub(crate) fn prune_unproduced_events(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        marks: &str,
+        before_ms: i64,
+    ) -> StoreResult<usize> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = tx
+            .prepare_cached(&format!(
+                "SELECT {PREVIOUS_COLUMNS}, rowid FROM events e INDEXED BY events_session
+                 WHERE harness = ?1 AND session_id = ?2 AND ts_ms < ?3 AND imported = 0
+                   AND NOT EXISTS (SELECT 1 FROM kv WHERE key = ?4 || e.id)"
+            ))?
+            .query_map(
+                params![harness.as_str(), session_id, before_ms, marks],
+                |row| Ok((read_previous(row)?, row.get::<_, i64>(18)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let has_history = crate::history::has_candidates(&tx)?;
+        let mut affected = crate::history::Affected::default();
+        {
+            let mut rollups = RollupWriter::new(&tx)?;
+            let mut delete = tx.prepare_cached("DELETE FROM events WHERE rowid = ?")?;
+            for ((contribution, ts, ..), rowid) in &rows {
+                affected.collector_removed(harness.as_str(), session_id, *ts);
+                rollups.remove(contribution)?;
+                delete.execute([rowid])?;
+            }
+        }
+        let history_changed = has_history
+            && crate::history::reconcile(
+                &tx,
+                &mut self.resolver,
+                self.pricer.as_deref(),
+                affected,
+            )?
+            .changed();
+        crate::heavy_reads::refresh(&tx)?;
+        tx.commit()?;
+        if history_changed {
+            self.collected_history_revision = self.collected_history_revision.wrapping_add(1);
+        }
+        Ok(rows.len())
+    }
+
     /// Drop detail older than the given number of 24-hour days. Returns rows removed.
     pub fn prune_events_older_than(&mut self, days: u32) -> StoreResult<usize> {
         let cutoff = Utc::now().timestamp_millis() - i64::from(days) * 86_400_000;

@@ -1,7 +1,7 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -32,7 +32,13 @@ pub(super) struct State {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tiers: Option<TierSettings>,
+    /// Recent assistant responses by response id and usage. Oh My Pi can append the
+    /// same response twice under new entry ids (seen in 19.6 after a compaction).
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    recent_responses: VecDeque<String>,
 }
+
+const RECENT_RESPONSES: usize = 32;
 
 /// Oh My Pi's speed setting for each vendor family. It shows what was asked
 /// for, not what the server used.
@@ -152,7 +158,11 @@ impl State {
                 _ => {}
             }
 
-            if let Some(ts) = ts {
+            let repeated = kind == "message"
+                && message["role"] == "assistant"
+                && repeated_response(&mut self.recent_responses, message);
+            // A repeated response is neither a request nor a model call of the turn.
+            if let Some(ts) = ts.filter(|_| !repeated) {
                 self.capture_entry(&entry, kind, ts, batch);
             }
             let Some(context) = self.context(harness, subagent) else {
@@ -160,6 +170,7 @@ impl State {
             };
             let ts_ms = ts.unwrap_or(self.started_ms.unwrap_or(read.cursor.mtime_ms));
             let event = match kind {
+                "message" if repeated => None,
                 "message" if message["role"] == "assistant" => context.event(
                     entry_key(&entry, "assistant"),
                     ts_ms,
@@ -391,16 +402,19 @@ impl Context<'_> {
     ) -> Option<UsageEvent> {
         let count = |key| usage[key].as_u64().unwrap_or_default();
         let output = count("output");
+        // Pi 1.x reports the 1-hour part of an Anthropic cache write inside `cacheWrite`.
+        let cache_write = count("cacheWrite");
+        let cache_write_1h = count("cacheWrite1h").min(cache_write);
         let tokens = TokenCounts {
             input: count("input"),
             output,
             cache_read: count("cacheRead"),
-            cache_write: count("cacheWrite"),
+            cache_write: cache_write - cache_write_1h,
+            cache_write_1h,
             reasoning: usage["reasoningTokens"]
                 .as_u64()
                 .unwrap_or_else(|| count("reasoning"))
                 .min(output),
-            ..TokenCounts::default()
         };
         let carrier = carrier.unwrap_or(&Value::Null);
         let is_error = matches!(carrier["stopReason"].as_str(), Some("error" | "aborted"));
@@ -498,6 +512,26 @@ fn official_subagent_events(
             ));
         }
     }
+}
+
+/// True when this assistant message repeats a recent one: same response id and usage.
+fn repeated_response(recent: &mut VecDeque<String>, message: &Value) -> bool {
+    let Some(response) = label(&message["responseId"]).filter(|id| id.len() <= 256) else {
+        return false;
+    };
+    let usage = &message["usage"];
+    let key = format!(
+        "{response}:{}:{}:{}:{}",
+        usage["input"], usage["output"], usage["cacheRead"], usage["cacheWrite"]
+    );
+    if recent.contains(&key) {
+        return true;
+    }
+    if recent.len() == RECENT_RESPONSES {
+        recent.pop_front();
+    }
+    recent.push_back(key);
+    false
 }
 
 fn entry_key(entry: &Value, kind: &str) -> String {

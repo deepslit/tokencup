@@ -1,7 +1,9 @@
-//! Finds the sessions a service-tier usage replay has to parse again.
+//! Finds the sessions a usage replay has to parse again.
 //!
-//! Only a tier setting or receipt changes a stored request, and most sessions
-//! have none. Searching the raw bytes costs far less than parsing.
+//! Codex: only a tier setting or receipt changes a stored request, and most
+//! sessions have none. Pi: only a 1-hour cache write (`cacheWrite1h`) does.
+//! Kimi Code: only the model steps of a finished turn (`modelSteps`) do.
+//! Searching the raw bytes costs far less than parsing.
 
 use std::fs::File;
 use std::io::{Seek, SeekFrom};
@@ -78,7 +80,12 @@ pub(crate) fn needs_parse(
         }
     }
     let mut at = progress.map_or(0, |progress| progress.tier_scan);
-    let finders = ["service_tier\"", "serviceTier\""].map(Finder::new);
+    let needles: &[&str] = match harness {
+        Harness::Pi => &["cacheWrite1h\""],
+        Harness::Kimi => &["modelSteps\""],
+        _ => &["service_tier\"", "serviceTier\""],
+    };
+    let finders: Vec<Finder<'_>> = needles.iter().map(Finder::new).collect();
     let mut buffer = vec![0; CHUNK + OVERLAP];
     loop {
         let stop = len.min(at + STEP);
@@ -89,10 +96,7 @@ pub(crate) fn needs_parse(
             let bytes = &mut buffer[..(end - start) as usize];
             file.seek(SeekFrom::Start(start)).map_err(io)?;
             read_transcript_bytes(&mut file, bytes).map_err(io)?;
-            if finders
-                .iter()
-                .any(|finder| names_tier(harness, bytes, finder))
-            {
+            if finders.iter().any(|finder| matches(harness, bytes, finder)) {
                 return Ok(true);
             }
             at = end;
@@ -129,6 +133,18 @@ fn tail_hash(file: &mut File, end: u64) -> std::io::Result<u64> {
     file.seek(SeekFrom::Start(start))?;
     read_transcript_bytes(file, bytes)?;
     Ok(fnv1a64(bytes))
+}
+
+fn matches(harness: Harness, bytes: &[u8], finder: &Finder<'_>) -> bool {
+    if matches!(harness, Harness::Pi | Harness::Kimi) {
+        // A key, not text: followed by a colon.
+        return finder.find_iter(bytes).any(|at| {
+            bytes[at + finder.needle().len()..]
+                .trim_ascii_start()
+                .starts_with(b":")
+        });
+    }
+    names_tier(harness, bytes, finder)
 }
 
 /// JSON quoted inside a prompt or tool output has escaped quotes, so it does

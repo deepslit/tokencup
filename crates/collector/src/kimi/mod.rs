@@ -228,7 +228,14 @@ fn sync_wire(
     stats: &mut SyncStats,
 ) -> Result<(), String> {
     let key = cursor_key(HARNESS, path);
-    let previous = sink.get_cursor(&key).map_err(|error| error.to_string())?;
+    let mut previous = sink.get_cursor(&key).map_err(|error| error.to_string())?;
+    // Usage replay 1 changes only wires with model steps.
+    if crate::common::usage_only()
+        && !crate::common::tier_scan::needs_parse(HARNESS, path, &mut previous, sink)
+            .map_err(|error| error.to_string())?
+    {
+        return Ok(());
+    }
     let backfill = agent == "main" && crate::live::Timeline::needs_backfill(previous.as_ref());
     let mut context: Option<CursorState> = previous
         .as_ref()

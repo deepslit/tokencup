@@ -2,7 +2,8 @@
 //!
 //! | Default data directory | Override |
 //! | --- | --- |
-//! | ~/.grok/{sessions,archived_sessions} | GrokBuildSource::new (cc-switch uses its own grokConfigDir setting) |
+//! | ~/.grok/{sessions,archived_sessions} (Grok Build 1) | GrokBuildSource::new (cc-switch uses its own grokConfigDir setting) |
+//! | ~/.grok/agent-host/sessions/<id>/usage.json (Grok Build 2, see `host`) | GrokBuildSource::new |
 //!
 //! Event IDs use the session directory ID, prompt ID and model, so archived
 //! copies and rewinds converge on the same rows. Legacy turns without a prompt
@@ -11,6 +12,7 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
+mod host;
 mod parser;
 
 use std::path::{Path, PathBuf};
@@ -124,12 +126,24 @@ impl UsageSource for GrokBuildSource {
         vec![
             self.root.join("sessions"),
             self.root.join("archived_sessions"),
+            self.root.join("agent-host").join("sessions"),
         ]
     }
 
     fn sync(&self, sink: &mut dyn UsageSink) -> SyncStats {
         let mut stats = SyncStats::default();
-        for root in self.watch_roots().into_iter().rev() {
+        for path in files(
+            &self.root.join("agent-host").join("sessions"),
+            2,
+            |path, depth| depth == 2 && path.file_name().is_some_and(|name| name == "usage.json"),
+            &mut stats,
+        ) {
+            stats.files_scanned += 1;
+            if let Err(error) = host::sync_session(&path, sink, &mut stats) {
+                stats.errors.push(format!("{}: {error}", path.display()));
+            }
+        }
+        for root in self.watch_roots().into_iter().take(2).rev() {
             for path in files(
                 &root,
                 17,

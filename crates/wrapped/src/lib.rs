@@ -56,6 +56,9 @@ struct Fingerprint {
     subscriptions: u64,
     #[serde(default)]
     cursors: (u64, Option<i64>, i64),
+    /// Finished usage replays, which can rename models or remove past requests.
+    #[serde(default)]
+    usage_replays: u64,
 }
 
 impl Fingerprint {
@@ -76,6 +79,7 @@ impl Fingerprint {
             capture_revision: store.wrapped_capture_revision()?,
             subscriptions: settings.finish(),
             cursors: store.wrapped_cursor_stamp()?,
+            usage_replays: store.wrapped_usage_replay_revision()?,
         })
     }
 }

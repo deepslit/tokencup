@@ -1,0 +1,78 @@
+# Runs the real, current release of every harness CLI that can work headless against
+# a custom endpoint, pointed at a local fake model server with a dummy key, and checks
+# that Tokencup's collector reads exactly the usage the server reported.
+# No accounts, no credentials, no repository secrets, no paid API calls.
+# See tests/harness-e2e/README.md.
+name: Harness E2E
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    branches: ["task/harness-e2e*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  collector:
+    name: Build the collector reader
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: harness-e2e
+      - run: cargo build --release --locked -p tokencup-collector --example e2e_dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-dump
+          path: target/release/examples/e2e_dump
+          retention-days: 3
+
+  harness:
+    name: ${{ matrix.harness }}
+    needs: collector
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        harness: [claude, codex, gemini, opencode, opencode2, kimi, copilot, grokbuild, codebuddy, pi, omp, mcode, dsh]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: matrix.harness == 'omp'
+        uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-dump
+          path: ${{ runner.temp }}/bin
+      - run: chmod +x "$RUNNER_TEMP/bin/e2e_dump"
+      - name: Install ${{ matrix.harness }} (latest release)
+        run: |
+          node tests/harness-e2e/run.mjs install ${{ matrix.harness }}
+          # Installers that put the binary under the runner's home.
+          for d in "$HOME/.local/bin" "$HOME/.grok/bin" "$HOME/.bun/bin"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH"
+          done
+          true
+      - name: Run and check
+        run: >
+          node tests/harness-e2e/run.mjs run ${{ matrix.harness }}
+          --dump "$RUNNER_TEMP/bin/e2e_dump"
+          --out "$RUNNER_TEMP/e2e-out"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.harness }}
+          path: ${{ runner.temp }}/e2e-out
+          retention-days: 14

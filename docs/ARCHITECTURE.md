@@ -78,7 +78,7 @@ retried.
 | DeepSeek Harness | `~/.dsh/sessions` (zstd or v4 JSONL) | `DSH_HOME` |
 | CodeBuddy Code | `~/.codebuddy/projects/**` | `CODEBUDDY_CONFIG_DIR` (parent of `projects`) |
 | CodeBuddy IDE | Win `~/AppData/Local/CodeBuddyExtension/Data`, macOS `~/Library/Application Support/CodeBuddyExtension/Data`, else `~/.local/share/CodeBuddyExtension/Data` | — |
-| Grok Build | `~/.grok/{sessions,archived_sessions}` | `GrokBuildSource::new(root)` |
+| Grok Build | `~/.grok/{sessions,archived_sessions}`; Grok Build 2: `~/.grok/agent-host/sessions/<id>/{usage.json,meta.json}` and `~/.grok/agent-host/last-heads/<id>.json` | `GrokBuildSource::new(root)` |
 | Qoder | `~/.qoder/projects/**` (Global), `~/.qoder-cn/projects/**` (China) | `QODER_CONFIG_DIR` / `QODERCN_CONFIG_DIR` |
 
 ### Login identity sources (read-only; docs/design/ACCOUNTS.md)

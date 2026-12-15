@@ -94,14 +94,37 @@ pub fn replay_versions(harness: Harness) -> ReplayVersions {
             usage: 1,
             capture: 0,
         },
+        // Usage 1 (0.1.3): take the provider model from turn.ended model steps
+        // instead of the alias in usage.record (Kimi Code 2.x). Only wires with
+        // model steps are parsed again.
+        Harness::Kimi => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
+        // Usage 1 (0.1.3): split the 1-hour cache write out of cacheWrite. Only
+        // sessions that contain one are parsed again.
+        Harness::Pi => ReplayVersions {
+            usage: 1,
+            capture: 0,
+        },
         // Usage 1: mark requests by their served tier or the tier setting. Only
         // sessions that name a tier are parsed again.
+        // Usage 2 (0.1.3): split the 1-hour cache write and count a repeated
+        // response once. Every session is parsed again.
         Harness::Omp => ReplayVersions {
-            usage: 1,
+            usage: 2,
             capture: 0,
         },
         _ => ReplayVersions::default(),
     }
+}
+
+/// Whether a usage replay also removes stored requests of the sessions it read that
+/// the parser no longer produces, such as a repeated response counted twice before.
+/// Only for harnesses with one log file per session, so a session the replay reads
+/// is read completely.
+pub fn replay_prunes_usage(harness: Harness) -> bool {
+    harness == Harness::Omp
 }
 
 fn add<S: UsageSource + 'static>(sources: &mut Vec<Box<dyn UsageSource>>, source: Option<S>) {

@@ -52,9 +52,26 @@ pub(crate) fn advance_capture_revision(conn: &Connection) -> StoreResult<()> {
     Ok(())
 }
 
+const USAGE_REPLAY_REVISION: &str = "wrapped.usage_replay_revision";
+
+/// A finished usage replay can rename models or remove requests of past days
+/// without a newer request or a cursor change.
+pub(crate) fn advance_usage_replay_revision(conn: &Connection) -> StoreResult<()> {
+    conn.prepare_cached(
+        "INSERT INTO kv (key, value) VALUES (?, '1')
+         ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+    )?
+    .execute([USAGE_REPLAY_REVISION])?;
+    Ok(())
+}
+
 impl Store {
     pub fn wrapped_capture_revision(&self) -> StoreResult<u64> {
         Ok(self.kv_get(CAPTURE_REVISION)?.unwrap_or_default())
+    }
+
+    pub fn wrapped_usage_replay_revision(&self) -> StoreResult<u64> {
+        Ok(self.kv_get(USAGE_REPLAY_REVISION)?.unwrap_or_default())
     }
 
     /// Detect committed file changes, including cursors that produced no requests.
