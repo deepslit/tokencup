@@ -51,9 +51,14 @@
 - Data dir: `tokencup_store::default_data_dir()` — `$TOKENCUP_DATA_DIR` if set (every `cargo` run in this repo sets it to `.dev/data`), else the OS data dir + `dev.tokencup.app` (same as Tauri `app_data_dir()`). It holds `tokencup.db`, the price cache, webview data and logs; the desktop app and CLI share it. Folder layout: `docs/DEV-ENVIRONMENT.md`.
 
 ## Harness data locations (override with env vars for tests)
+Other apps' SQLite databases are opened only through `tokencup_sqlite_ro::open` (or the Antigravity reader in
+`collector/common/database`): nothing in their folders is created, written or deleted, and rows still in their WAL are
+read.
+
 | Harness | Path | Env override |
 |---|---|---|
 | cc-switch (read-only) | `~/.cc-switch/cc-switch.db` tables `providers` and `proxy_request_logs` (usage backfill, `docs/design/CCSWITCH-HISTORY.md`) | `TOKENCUP_CC_SWITCH_DB` |
+| Device type (read-only, Linux) | World-readable hardware info only: `/sys/class/dmi/id/chassis_type` and `type`/`scope` of `/sys/class/power_supply/*`. macOS asks IOKit whether a smart battery exists; Windows asks for the power status | — |
 | Other trackers' usage stores (read-only, history import) | magpie `~/.config/magpie/usage.jsonl`; Token Monitor `<app data>/Token Monitor/`; TokenTracker `~/.tokentracker/tracker/`; codeburn `~/.cache/codeburn/`; Claude-Code-Usage-Monitor `~/.claude-monitor/warehouse/` (docs/design/HISTORY-SOURCES.md) | `TOKENCUP_SRC_<ID>` |
 | Git (opt-in, read-only, per project; off by default) | project roots, through the `git` program only: `log --numstat`, `rev-list`, `for-each-ref`, `rev-parse`, `config --get user.email` (docs/design/GIT.md) | — |
 | Claude | `~/.claude/projects/<encoded>/<session>.jsonl` (+ `<session>/subagents/**`); live state only: `~/.claude/sessions/<pid>.json` (keys `pid`, `procStart`, `sessionId`, `status`, `statusUpdatedAt`, `name`, `updatedAt`) | `CLAUDE_CONFIG_DIR` |
