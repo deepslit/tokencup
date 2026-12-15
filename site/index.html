@@ -301,30 +301,60 @@
         <p class="plat-note"><span lang="zh-CN">安装包还没有代码签名，Windows SmartScreen 会弹出提醒，点“更多信息 → 仍要运行”即可。</span><span lang="en">The installer isn't code-signed yet, so Windows SmartScreen will warn you: choose “More info → Run anyway”.</span></p>
       </div>
 
+      <!-- Shown as "coming soon" until release.json has a file for it, then as a preview download. -->
       <div class="plat glass soon" data-os="macos">
         <div class="plat-head">
           <svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5V16H4zM6 6v8h12V6zM2 17h20l-1 2.2a1.5 1.5 0 0 1-1.4.8H4.4a1.5 1.5 0 0 1-1.4-.8z"/></svg>
-          <div><h3>macOS</h3><p class="plat-meta"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p></div>
-          <span class="badge"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
+          <div>
+            <h3>macOS</h3>
+            <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
+            <p class="plat-meta when-ready"><span lang="zh-CN">Apple 芯片和 Intel 通用</span><span lang="en">Apple silicon and Intel</span> · <span data-size></span> · <span data-ver>v0.1.2</span></p>
+          </div>
+          <span class="badge when-soon"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
+          <span class="badge preview when-ready"><span lang="zh-CN">预览版</span><span lang="en">Preview</span></span>
         </div>
-        <p class="plat-note"><span lang="zh-CN">自动测试会在 macOS 上打包、启动并导入示例数据，但还没有人日常使用过。有人实际测过后就会发布安装包。</span><span lang="en">Automated tests build the app, start it and import sample data on macOS, but nobody has used it there day to day yet. The installer follows once it has been tested for real.</span></p>
-        <div class="plat-btns">
+        <p class="plat-note when-soon"><span lang="zh-CN">自动测试会在 macOS 上打包、启动并导入示例数据，但还没有人日常使用过。有人实际测过后就会发布安装包。</span><span lang="en">Automated tests build the app, start it and import sample data on macOS, but nobody has used it there day to day yet. The installer follows once it has been tested for real.</span></p>
+        <div class="plat-btns when-soon">
           <a class="btn btn-glass" href="https://github.com/deepslit/tokencup/releases" rel="noopener"><span lang="zh-CN">关注新版本</span><span lang="en">Watch for releases</span></a>
           <a class="btn btn-ghost" href="https://github.com/deepslit/tokencup/blob/main/docs/PLATFORMS.md" rel="noopener"><span lang="zh-CN">测试范围和已知问题</span><span lang="en">What is tested</span></a>
         </div>
+        <div class="plat-btns when-ready">
+          <a class="btn btn-dark btn-gitee" data-dl="gitee" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">
+            <span lang="zh-CN">国内下载（Gitee）</span><span lang="en">Gitee mirror (China)</span>
+          </a>
+          <a class="btn btn-glass btn-gh" data-dl="github" href="https://github.com/deepslit/tokencup/releases" rel="noopener">
+            <span lang="zh-CN">GitHub 下载</span><span lang="en">Download from GitHub</span>
+          </a>
+        </div>
+        <p class="plat-note when-ready"><span lang="zh-CN">预览版，还没有人日常用过。因为没有付费购买 Apple 的签名，第一次打开会被 macOS 拦下：把 Tokencup 拖进“应用程序”并打开一次，再到“系统设置 → 隐私与安全性”点“仍要打开”。macOS 15 起，右键“打开”已经不能跳过这一步。之后的更新在应用里一键安装。</span><span lang="en">Preview: nobody has used it day to day yet. We don't pay for Apple's signing, so macOS blocks the first open: drag Tokencup to Applications and open it once, then choose “Open Anyway” in System Settings → Privacy &amp; Security. Since macOS 15, right-click → Open no longer skips this. Later updates install from inside the app.</span> <a href="https://github.com/deepslit/tokencup/blob/main/docs/INSTALL-macOS.md" rel="noopener"><span lang="zh-CN">安装说明</span><span lang="en">Install guide</span></a></p>
       </div>
 
+      <!-- Shown as "coming soon" until release.json has a file for it, then as a preview download. -->
       <div class="plat glass soon" data-os="linux">
         <div class="plat-head">
           <svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v12h16V6zm2.3 2.3 3.4 3.2-3.4 3.2-1.1-1.1 2.2-2.1-2.2-2.1zM11 14h6v1.5h-6z"/></svg>
-          <div><h3>Linux</h3><p class="plat-meta"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p></div>
-          <span class="badge"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
+          <div>
+            <h3>Linux</h3>
+            <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
+            <p class="plat-meta when-ready">x86_64 · AppImage · <span data-size></span> · <span data-ver>v0.1.2</span></p>
+          </div>
+          <span class="badge when-soon"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
+          <span class="badge preview when-ready"><span lang="zh-CN">预览版</span><span lang="en">Preview</span></span>
         </div>
-        <p class="plat-note"><span lang="zh-CN">自动测试会在 Linux 上打包、启动并导入示例数据，但还没有人日常使用过。有人实际测过后就会发布安装包。</span><span lang="en">Automated tests build the app, start it and import sample data on Linux, but nobody has used it there day to day yet. The installer follows once it has been tested for real.</span></p>
-        <div class="plat-btns">
+        <p class="plat-note when-soon"><span lang="zh-CN">自动测试会在 Linux 上打包、启动并导入示例数据，但还没有人日常使用过。有人实际测过后就会发布安装包。</span><span lang="en">Automated tests build the app, start it and import sample data on Linux, but nobody has used it there day to day yet. The installer follows once it has been tested for real.</span></p>
+        <div class="plat-btns when-soon">
           <a class="btn btn-glass" href="https://github.com/deepslit/tokencup/releases" rel="noopener"><span lang="zh-CN">关注新版本</span><span lang="en">Watch for releases</span></a>
           <a class="btn btn-ghost" href="https://github.com/deepslit/tokencup/blob/main/docs/PLATFORMS.md" rel="noopener"><span lang="zh-CN">测试范围和已知问题</span><span lang="en">What is tested</span></a>
         </div>
+        <div class="plat-btns when-ready">
+          <a class="btn btn-dark btn-gitee" data-dl="gitee" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">
+            <span lang="zh-CN">国内下载（Gitee）</span><span lang="en">Gitee mirror (China)</span>
+          </a>
+          <a class="btn btn-glass btn-gh" data-dl="github" href="https://github.com/deepslit/tokencup/releases" rel="noopener">
+            <span lang="zh-CN">GitHub 下载</span><span lang="en">Download from GitHub</span>
+          </a>
+        </div>
+        <p class="plat-note when-ready"><span lang="zh-CN">预览版，还没有人日常用过。AppImage 在 Ubuntu 22.04 及更新的系统上需要先装 <code>libfuse2</code>（Ubuntu 24.04 起叫 <code>libfuse2t64</code>），之后在应用里一键更新。也有 .deb 安装包（<a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · <a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>），但它不会自动更新，有新版本时会打开下载页。</span><span lang="en">Preview: nobody has used it day to day yet. On Ubuntu 22.04 and later the AppImage needs <code>libfuse2</code> (<code>libfuse2t64</code> from Ubuntu 24.04), and then updates from inside the app. There is also a .deb package (<a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · <a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>), but it doesn't update itself: for a new version it opens the download page.</span> <a href="https://github.com/deepslit/tokencup/blob/main/docs/INSTALL-linux.md" rel="noopener"><span lang="zh-CN">安装说明</span><span lang="en">Install guide</span></a></p>
       </div>
     </div>
 

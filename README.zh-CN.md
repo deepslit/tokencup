@@ -127,7 +127,11 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 **Windows 10 / 11（x64）：** 从 [Releases](https://github.com/deepslit/tokencup/releases) 下载安装包，国内用户也可以从 [Gitee](https://gitee.com/deepslit/tokencup/releases) 下载。安装包还没有代码签名，Windows SmartScreen 会弹出提醒。如果页面上还没有版本，请先从源码构建。
 
-**macOS 和 Linux：** 暂时没有安装包。自动测试会在这两个系统上打包、启动并导入示例数据，但还没有人在上面日常使用过。欢迎从源码构建，并[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
+**macOS（Apple 芯片和 Intel），预览版：** 从 [Releases](https://github.com/deepslit/tokencup/releases) 或 [Gitee](https://gitee.com/deepslit/tokencup/releases) 下载 `.dmg`。它没有 Apple 的签名，第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”。见[在 macOS 上安装](docs/INSTALL-macOS.md)（英文）。
+
+**Linux（x86_64），预览版：** 下载 AppImage，Debian 和 Ubuntu 也可以用 `.deb`。AppImage 需要 `libfuse2`，能自动更新；deb 不能。见[在 Linux 上安装](docs/INSTALL-linux.md)（英文）。
+
+预览版的意思是：自动测试在这两个系统上都通过了，但还没有人在上面日常使用过。欢迎[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
 
 <details>
 <summary><b>从源码构建</b></summary>

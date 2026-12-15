@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +9,7 @@ import {
 } from './checks.mjs';
 import { layout, seed } from './fixtures.mjs';
 import { run } from './runner.mjs';
+import { makeTemp } from '../lib/temp.mjs';
 
 test('all collectors have distinct relative inputs and native IDE roots', () => {
   for (const [platform, root] of [
@@ -26,7 +26,7 @@ test('all collectors have distinct relative inputs and native IDE roots', () => 
 });
 
 test('every fixture can be written to a home folder', async t => {
-  const home = mkdtempSync(join(tmpdir(), 'tokencup-seed-'));
+  const home = makeTemp('tokencup-seed-');
   t.after(() => rmSync(home, { recursive: true, force: true }));
   await seed(home);
   for (const path of Object.values(layout(process.platform))) assert.ok(readFileSync(join(home, path)).length, path);
@@ -119,7 +119,7 @@ test('failed workflow steps are named with the end of their log', () => {
 
 // The whole sequence against fake-app.mjs, with short waits.
 async function smoke(t, fault, system = {}) {
-  const out = mkdtempSync(join(tmpdir(), 'tokencup-out-'));
+  const out = makeTemp('tokencup-out-');
   t.after(() => rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const outcome = await run({
     label: fault ?? 'good', out,

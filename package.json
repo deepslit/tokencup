@@ -10,7 +10,7 @@
     "release:key": "node scripts/release/index.mjs key",
     "release:build": "node scripts/release/index.mjs build",
     "release:mirror": "node scripts/release/index.mjs mirror",
-    "test:release": "node --test scripts/release/core.test.mjs scripts/release/mirror.test.mjs",
+    "test:release": "node --test scripts/release/core.test.mjs scripts/release/mirror.test.mjs scripts/release/site.test.mjs",
     "dev": "pnpm --filter @tokencup/desktop dev",
     "tauri": "pnpm --filter @tokencup/desktop tauri",
     "app": "pnpm --filter @tokencup/desktop tauri dev --no-watch",

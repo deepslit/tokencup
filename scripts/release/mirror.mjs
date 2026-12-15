@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
-import { compareVersions, requireValid, verifyArtifact } from "./core.mjs";
+import { compareVersions, githubDownload, layout, repo, requireValid, verifyArtifact } from "./core.mjs";
 
 const MB = 1024 * 1024;
-const repo = "deepslit/tokencup";
-const platform = "windows-x86_64";
+// Gitee's limits for a free repository: files up to 100 MB, 1 GB for all release files together.
+export const limits = { file: 100 * MB, total: 1024 * MB, warn: 800 * MB };
 export const hosts = { github: "https://github.com", githubApi: "https://api.github.com", gitee: "https://gitee.com" };
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
@@ -32,24 +32,41 @@ async function published(tag, host, githubToken) {
   };
 }
 
-// Returns the checked installer and its manifest, or throws. Nothing is uploaded before this succeeds.
+// Returns the checked release files and manifest, or throws. Nothing is uploaded before this succeeds.
+// A release holds Windows and, from 0.1.3 on, macOS and Linux; each platform with all of its files.
 async function verified(read, tag, pubkey) {
   const manifestBytes = await read("latest.json");
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const { version } = manifest;
   compareVersions(version, version);
   requireValid(!tag || tag === "v" + version, "latest.json is for another version");
-  const name = "Tokencup_" + version + "_x64-setup.exe";
-  const signature = manifest.platforms?.[platform]?.signature;
-  requireValid(signature && Object.keys(manifest.platforms).length === 1, "Unexpected platforms in latest.json");
-  const files = new Map([[name, await read(name)], [name + ".sig", await read(name + ".sig")], ["latest.json", manifestBytes]]);
+  const keys = Object.keys(manifest.platforms ?? {});
+  const shipped = Object.entries(layout(version)).filter(([, entry]) => entry.keys.some(key => keys.includes(key)))
+    .map(([platform, entry]) => ({ platform, ...entry }));
+  requireValid(shipped[0]?.platform === "windows" && shipped.every(entry => entry.keys.every(key => keys.includes(key)))
+    && keys.length === shipped.reduce((sum, entry) => sum + entry.keys.length, 0), "Unexpected platforms in latest.json");
+  const files = new Map();
+  for (const entry of shipped) {
+    for (const name of [entry.updater, entry.updater + ".sig", ...entry.extra]) files.set(name, await read(name));
+  }
+  files.set("latest.json", manifestBytes);
   const sums = (await read("SHA256SUMS")).toString("utf8").trim().split(/\r?\n/).sort();
   const expected = Array.from(files, ([file, data]) => sha256(data) + "  " + file).sort();
   requireValid(sums.join("\n") === expected.join("\n"), "SHA256SUMS does not match the release files");
-  requireValid(files.get(name + ".sig").toString("utf8").trim() === signature, "latest.json has another signature");
-  const installer = files.get(name);
-  verifyArtifact(pubkey, signature, installer, version);
-  return { version, name, installer, manifest, signature };
+  for (const entry of shipped) {
+    entry.signature = files.get(entry.updater + ".sig").toString("utf8").trim();
+    for (const key of entry.keys) {
+      requireValid(manifest.platforms[key].signature === entry.signature, "latest.json has another signature");
+      requireValid(manifest.platforms[key].url === githubDownload(version, entry.updater), "latest.json names another file");
+    }
+    verifyArtifact(pubkey, entry.signature, files.get(entry.updater), version);
+  }
+  return { version, manifest, files, shipped };
+}
+
+// The mirror's checks on a local folder of release files.
+export function localFiles(dir, pubkey) {
+  return verified(async name => readFileSync(join(dir, name)), undefined, pubkey);
 }
 
 // fetch gives up after 5 minutes without response headers, whatever its signal says, and an upload
@@ -150,27 +167,28 @@ export const readme = version => `# Tokencup
 
 这里是 Tokencup 的下载镜像，给访问 GitHub 不方便的用户使用。安装包与 GitHub 上的完全相同。
 
-- [下载最新版本 ${version}（Windows 10 / 11，x64）](https://gitee.com/${repo}/releases/tag/v${version})
+- [下载最新版本 ${version}](https://gitee.com/${repo}/releases/tag/v${version})：Windows 10 / 11（x64）；macOS 和 Linux 是预览版
 - [源码、说明和问题反馈](https://github.com/${repo})
 
-Download mirror for users who can't reach GitHub. The installer is the same file as on
-[GitHub](https://github.com/${repo}), where the source code and issues are.
+Download mirror for users who can't reach GitHub. The files are the same as on
+[GitHub](https://github.com/${repo}), where the source code and issues are. macOS and Linux are previews.
 `;
 
 /**
  * Copies one verified release to Gitee. Each step first looks at what is there, so an interrupted
- * run can be repeated. latest.json comes after the public download was checked: clients never see
- * a version whose installer is missing.
+ * run can be repeated. latest.json comes after the public downloads were checked: clients never see
+ * a version whose installer is missing. A file Gitee can't hold (too large, or no room left) stays on
+ * GitHub only, with a warning, and Gitee's latest.json names its GitHub address. A later run, after old
+ * files were deleted there, copies it and switches the address.
  */
-export async function mirror({ root, tag, local = false, pubkey, token, githubToken, host = hosts, log = console.log }) {
+export async function mirror({ root, tag, local = false, pubkey, token, githubToken, host = hosts, log = console.log, limit = limits }) {
   requireValid(token?.trim(), "Set GITEE_TOKEN in the environment");
   requireValid(pubkey, "Configure the updater public key first");
   requireValid(!tag || /^v\d+\.\d+\.\d+$/.test(tag), "Expected a tag like v1.2.3");
   const read = local ? async name => readFileSync(join(root, "target/release-assets", name)) : await published(tag, host, githubToken);
-  const { version, name, installer, manifest, signature } = await verified(read, tag, pubkey);
+  const { version, manifest, files, shipped } = await verified(read, tag, pubkey);
   const release = "v" + version;
-  log("Verified " + name + " (" + installer.length + " bytes)");
-  requireValid(installer.length <= 100 * MB, "Gitee accepts files up to 100 MB");
+  log("Verified " + shipped.map(entry => entry.platform).join(", ") + " of " + release);
 
   const api = client(host.gitee, token.trim());
   const offered = async () => {
@@ -179,8 +197,9 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
     const current = JSON.parse(file.text);
     const order = compareVersions(current.version, version);
     requireValid(order <= 0, "Gitee already offers a newer version");
-    requireValid(order < 0 || current.platforms?.[platform]?.signature === signature,
-      "Gitee already offers this version with another installer");
+    const changed = order === 0 && shipped.some(entry => entry.keys.some(key =>
+      current.platforms?.[key] && current.platforms[key].signature !== entry.signature));
+    requireValid(!changed, "Gitee already offers this version with another installer");
   };
   await offered();
 
@@ -189,9 +208,9 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
   let attached = [];
   let used = 0;
   for (const item of releases) {
-    const files = await pages(api, "/releases/" + item.id + "/attach_files");
-    if (item === target) attached = files;
-    used += files.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    const list = await pages(api, "/releases/" + item.id + "/attach_files");
+    if (item === target) attached = list;
+    used += list.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
   }
   if (!target) {
     const notes = manifest.notesByLanguage;
@@ -201,33 +220,52 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
     log("Created Gitee release " + release);
   }
 
-  const url = "https://gitee.com/" + repo + "/releases/download/" + release + "/" + encodeURIComponent(name);
-  const wanted = sha256(installer);
+  const giteeUrl = name => "https://gitee.com/" + repo + "/releases/download/" + release + "/" + encodeURIComponent(name);
   // Anonymous on purpose: this is the request an installed copy makes.
-  const matches = async () => {
-    const response = await fetch(url.replace(hosts.gitee, host.gitee), { signal: AbortSignal.timeout(600_000) });
-    requireValid(response.ok, "The public Gitee download failed (HTTP " + response.status + "). Run this again");
-    return sha256(await bytes(response)) === wanted;
+  const matches = async (name, data) => {
+    const response = await fetch(giteeUrl(name).replace(hosts.gitee, host.gitee), { signal: AbortSignal.timeout(600_000) });
+    requireValid(response.ok, "The public Gitee download of " + name + " failed (HTTP " + response.status + "). Run this again");
+    return sha256(await bytes(response)) === sha256(data);
   };
-  const existing = attached.filter(file => file.name === name);
-  // Replace a file only when it was read and is wrong, never because the network failed.
-  if (existing.length !== 1 || !await matches()) {
+  // Updates first, so that when room runs out the in-app updates are still served from Gitee.
+  const order = [...shipped.map(entry => entry.updater), ...shipped.flatMap(entry => entry.extra)];
+  const mirrored = new Set();
+  for (const name of order) {
+    const data = files.get(name);
+    const existing = attached.filter(file => file.name === name);
+    // Replace a file only when it was read and is wrong, never because the network failed.
+    if (existing.length === 1 && await matches(name, data)) {
+      mirrored.add(name);
+      continue;
+    }
+    const freed = existing.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
+    if (data.length > limit.file || used - freed + data.length > limit.total) {
+      log("Warning: " + name + " (" + Math.round(data.length / MB) + " MB) " + (data.length > limit.file
+        ? "is larger than Gitee's 100 MB limit" : "does not fit into Gitee's 1 GB, delete old installers there and run this again")
+        + ". Gitee names its GitHub address.");
+      continue;
+    }
     for (const file of existing) {
       await api("DELETE", "/releases/" + target.id + "/attach_files/" + file.id);
       used -= Number(file.size) || 0;
     }
-    await api("POST", "/releases/" + target.id + "/attach_files", { file: { name, data: installer } }, { timeout: 1_200_000 });
-    used += installer.length;
+    await api("POST", "/releases/" + target.id + "/attach_files", { file: { name, data } }, { timeout: 1_200_000 });
+    used += data.length;
     log("Uploaded " + name);
-    requireValid(await matches(), "The public Gitee download doesn't match the installer");
+    requireValid(await matches(name, data), "The public Gitee download of " + name + " doesn't match the release file");
+    mirrored.add(name);
   }
-  log("Checked the public Gitee download");
-  if (used >= 800 * MB) log("Warning: Gitee releases use " + Math.round(used / MB) + " MB of 1024 MB. Delete old installers there.");
+  log("Checked the public Gitee downloads");
+  if (used >= limit.warn) log("Warning: Gitee releases use " + Math.round(used / MB) + " MB of 1024 MB. Delete old installers there.");
 
   // Another run may have finished during the upload.
   await offered();
-  const mirrored = { ...manifest, platforms: { [platform]: { url, signature } } };
-  await write(api, "latest.json", JSON.stringify(mirrored, null, 2) + "\n", "Release " + release);
+  const platforms = {};
+  for (const entry of shipped) {
+    const url = mirrored.has(entry.updater) ? giteeUrl(entry.updater) : githubDownload(version, entry.updater);
+    for (const key of entry.keys) platforms[key] = { url, signature: entry.signature };
+  }
+  await write(api, "latest.json", JSON.stringify({ ...manifest, platforms }, null, 2) + "\n", "Release " + release);
   await write(api, "README.md", readme(version), "Release " + release);
   log("Gitee offers " + release);
   return version;

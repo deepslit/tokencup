@@ -2,6 +2,10 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Dry run: builds, tests and signs every platform exactly like a release and keeps the files as the
+  # workflow artifact `tokencup-release`. It never creates a release. Start it on any branch:
+  #   gh workflow run release.yml --ref <branch>
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,8 +14,15 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Release files, with names that never change (scripts/release/core.mjs `layout`):
+#   Windows  Tokencup_<v>_x64-setup.exe (+ .sig)                  installer and update
+#   macOS    Tokencup_<v>_universal.dmg                            download, Apple silicon and Intel in one
+#            Tokencup_<v>_universal.app.tar.gz (+ .sig)            update
+#   Linux    Tokencup_<v>_amd64.AppImage (+ .sig)                  download and update
+#            Tokencup_<v>_amd64.deb                                download, opens the download page for updates
+# plus latest.json and SHA256SUMS, made from all of them in the `assemble` job.
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Require a commit on main
+        if: github.event_name == 'push'
         run: git merge-base --is-ancestor HEAD origin/main
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,6 +43,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm release:check --tag "$env:GITHUB_REF_NAME"
+        if: github.event_name == 'push'
+      - run: pnpm release:check
+        if: github.event_name != 'push'
       - run: pnpm test:release
       - run: pnpm typecheck
       - run: pnpm --filter @tokencup/desktop test
@@ -51,16 +66,288 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # One universal build: one download for every Mac, and one update file under both darwin keys.
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        # With -e and pipefail, so a command before `| tee` still fails its step.
+        shell: bash
+    env:
+      BUNDLE: target/universal-apple-darwin/release/bundle
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-universal
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p diagnostics
+      - name: Build and sign the universal app
+        id: build
+        # Signs ad hoc (bundle.macOS.signingIdentity "-"), without an Apple certificate or notarization.
+        # Its output stays out of the diagnostics files: only the console masks secrets.
+        run: pnpm release:build
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Check the app and the update
+        id: app
+        timeout-minutes: 20
+        run: |
+          {
+            app="$BUNDLE/macos/Tokencup.app"
+            exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+            lipo -archs "$exe" | tee "$RUNNER_TEMP/archs.txt"
+            grep -qw arm64 "$RUNNER_TEMP/archs.txt" && grep -qw x86_64 "$RUNNER_TEMP/archs.txt" ||
+              { echo "The program is not universal"; exit 1; }
+            otool -L "$exe"
+            # An ad hoc signature over the whole bundle: Gatekeeper then offers "Open Anyway"
+            # for a downloaded copy instead of calling it damaged.
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+            grep -q 'Signature=adhoc' "$RUNNER_TEMP/codesign.txt" || { echo "The app is not signed ad hoc"; exit 1; }
+            # The update replaces the whole bundle with the one in the archive, so check that one too.
+            update=(target/release-assets/Tokencup_*_universal.app.tar.gz)
+            mkdir -p "$RUNNER_TEMP/update"
+            tar -xzf "${update[0]}" -C "$RUNNER_TEMP/update"
+            codesign --verify --deep --strict "$RUNNER_TEMP/update/Tokencup.app"
+            cmp "$exe" "$RUNNER_TEMP/update/Tokencup.app/Contents/MacOS/$(basename "$exe")"
+            node scripts/ci/smoke.mjs app "$exe"
+          } 2>&1 | tee diagnostics/app.log
+      - name: Check the disk image
+        id: dmg
+        timeout-minutes: 20
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          {
+            image=(target/release-assets/Tokencup_*_universal.dmg)
+            hdiutil verify "${image[0]}"
+            mkdir -p "$RUNNER_TEMP/dmg"
+            hdiutil attach "${image[0]}" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+            ls -la "$RUNNER_TEMP/dmg"
+            codesign --verify --deep --strict "$RUNNER_TEMP/dmg/Tokencup.app"
+            hdiutil detach "$RUNNER_TEMP/dmg" || true
+          } 2>&1 | tee diagnostics/dmg.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Name the failed steps in the summary
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: node scripts/ci/report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-diagnostics-macos
+          path: diagnostics/
+          retention-days: 7
+
+  # The Intel half of the universal app, started from the disk image on an Intel Mac.
+  macos-intel:
+    needs: macos
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: assets
+      - run: mkdir -p diagnostics
+      - name: Start the app from the disk image
+        id: intel
+        timeout-minutes: 20
+        run: |
+          {
+            image=(assets/Tokencup_*_universal.dmg)
+            mkdir -p "$RUNNER_TEMP/dmg"
+            hdiutil attach "${image[0]}" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg"
+            cp -R "$RUNNER_TEMP/dmg/Tokencup.app" "$RUNNER_TEMP/Tokencup.app"
+            hdiutil detach "$RUNNER_TEMP/dmg" || true
+            app="$RUNNER_TEMP/Tokencup.app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+            uname -m
+            node scripts/ci/smoke.mjs intel "$exe"
+          } 2>&1 | tee diagnostics/intel.log
+      - name: Name the failed steps in the summary
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: node scripts/ci/report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-diagnostics-macos-intel
+          path: diagnostics/
+          retention-days: 7
+
+  # The oldest Ubuntu we support, for the oldest glibc.
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUNDLE: target/x86_64-unknown-linux-gnu/release/bundle
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Linux libraries and test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl file wget libssl-dev libdbus-1-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
+            xvfb xauth x11-utils openbox dbus-x11 imagemagick procps
+      - run: pnpm install --frozen-lockfile
+      - run: mkdir -p diagnostics
+      - name: Build and sign the AppImage and the deb package
+        id: build
+        run: pnpm release:build
+        env:
+          # The strip tool inside linuxdeploy can't read newer libraries. Our program is stripped already.
+          NO_STRIP: 'true'
+          # The desktop's own display libraries, not the build machine's: older copies of these inside the
+          # AppImage are known to crash newer Wayland desktops.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: 'libwayland-*.so*;libXcursor.so*;libxkbcommon.so*'
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Test the deb package
+        id: deb
+        timeout-minutes: 20
+        run: |
+          {
+            package=(target/release-assets/Tokencup_*_amd64.deb)
+            dpkg-deb -I "${package[0]}"
+            # The tray library is loaded at run time, and without it the app stops at start.
+            dpkg-deb -f "${package[0]}" Depends | grep appindicator ||
+              { echo "The deb package does not depend on the tray library"; exit 1; }
+            sudo apt-get install -y "./${package[0]}"
+            if ldd /usr/bin/tokencup | grep 'not found'; then echo "Libraries are missing"; exit 1; fi
+            # The app knows its package type from this mark: a deb copy opens the download page for updates.
+            grep -aq __TAURI_BUNDLE_TYPE_VAR_DEB /usr/bin/tokencup || { echo "The program is not marked as deb"; exit 1; }
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- \
+              bash -c 'openbox > diagnostics/openbox.log 2>&1 & node scripts/ci/smoke.mjs deb /usr/bin/tokencup'
+          } 2>&1 | tee diagnostics/deb.log
+      - name: Test the AppImage, unpacked because runners have no FUSE
+        id: appimage
+        timeout-minutes: 20
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          {
+            image=("$PWD"/target/release-assets/Tokencup_*_amd64.AppImage)
+            # Copying into release-assets drops the executable bit; downloads lose it too.
+            chmod +x "${image[0]}"
+            (cd "$RUNNER_TEMP" && "${image[0]}" --appimage-extract > /dev/null)
+            # An AppImage copy installs updates by itself.
+            grep -aq __TAURI_BUNDLE_TYPE_VAR_APP "$RUNNER_TEMP/squashfs-root/usr/bin/tokencup" ||
+              { echo "The program is not marked as AppImage"; exit 1; }
+            xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- \
+              bash -c 'openbox > diagnostics/openbox.log 2>&1 & node scripts/ci/smoke.mjs appimage "$1"' smoke "$RUNNER_TEMP/squashfs-root/AppRun"
+          } 2>&1 | tee diagnostics/appimage.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: target/release-assets/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Name the failed steps in the summary
+        if: always()
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: node scripts/ci/report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-diagnostics-linux
+          path: diagnostics/
+          retention-days: 7
+
+  # latest.json and SHA256SUMS over the files of all platforms, every signature checked again, and the
+  # checks the Gitee mirror makes. No write access: a dry run ends here.
+  assemble:
+    needs: [windows, macos, macos-intel, linux]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '*-release'
+          path: release/assets
+          merge-multiple: true
+      - name: Make and check latest.json and SHA256SUMS
+        run: |
+          set -euo pipefail
+          node scripts/release/index.mjs assemble release/assets
+          node scripts/release/index.mjs verify release/assets
+          node scripts/release/index.mjs notes release/assets > release/notes.md
+          {
+            echo '### Release files'
+            echo '```'
+            (cd release/assets && ls -l && cat SHA256SUMS)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tokencup-release
+          path: |
+            release/assets/
+            release/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
   draft:
-    needs: build
+    needs: assemble
+    if: github.event_name == 'push'
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: windows-release
-          path: assets
+          name: tokencup-release
+          path: release
+      # A normal release, never a prerelease: prereleases don't reach the update feeds. macOS and Linux are
+      # marked as previews in the notes.
       - name: Create or refresh draft
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,19 +355,18 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          jq -r '.notesByLanguage.en, "", .notesByLanguage["zh-CN"]' assets/latest.json > notes.md
           gh release list --limit 1000 --json tagName,isDraft > releases.json
           state=$(jq -r --arg tag "$tag" '.[] | select(.tagName == $tag) | .isDraft' releases.json)
           case "$state" in
-            "") gh release create "$tag" --verify-tag --draft --title "Tokencup $tag" --notes-file notes.md assets/* ;;
+            "") gh release create "$tag" --verify-tag --draft --title "Tokencup $tag" --notes-file release/notes.md release/assets/* ;;
             true)
               gh release view "$tag" --json isDraft,assets > draft.json
               jq -e '.isDraft' draft.json
               while IFS= read -r name; do
                 gh release delete-asset "$tag" "$name" --yes
               done < <(jq -r '.assets[].name' draft.json)
-              gh release edit "$tag" --notes-file notes.md
-              gh release upload "$tag" assets/*
+              gh release edit "$tag" --notes-file release/notes.md
+              gh release upload "$tag" release/assets/*
               ;;
             *) echo "Refusing to replace a published release" >&2; exit 1 ;;
           esac

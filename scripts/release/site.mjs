@@ -1,17 +1,23 @@
 // Keeps the download site (site/) in step with a release.
 //
-//   node scripts/release/site.mjs v0.1.2 [--date 2026-12-16] [--installer path/to/setup.exe] [--size 9109322] [--check]
+//   node scripts/release/site.mjs v0.1.3 [--date 2026-12-16] [--assets dir] [--installer setup.exe] [--size [name=]bytes]... [--check]
 //       Rewrites site/release.json for that tag and copies changed screenshots from docs/images/ to site/img/.
-//       --installer or --size records the Windows installer size; without them the size is dropped on a new version.
-//       --check asks GitHub and Gitee (HEAD) whether every listed installer exists and fails if one is missing.
+//       --assets takes the size of every listed file from a folder holding the release files
+//       (e.g. `gh release download v0.1.3 -D dir`). --installer or --size 9109322 records the Windows installer
+//       size, --size macos=24000000 another platform's. A size that isn't given is dropped on a new version.
+//       --check asks GitHub and Gitee (HEAD) whether every listed file exists and fails if one is missing.
 //   node scripts/release/site.mjs check
 //       Only the HEAD check, for the version already in site/release.json.
 //   node scripts/release/site.mjs serve [port]
 //       Serves site/ on http://127.0.0.1:<port> (default 4173) for a local preview.
 //
-// A platform stays hidden ("coming soon") until its entry in release.json gets a pattern, e.g.
-//   "macos": { "pattern": "Tokencup_{version}_aarch64.dmg" }
-
+// A platform stays hidden ("coming soon") until its entry in release.json has a pattern and this script has
+// filled in its file. Entry fields, all kept across versions:
+//   "pattern": "Tokencup_{version}_universal.dmg"   the download, named like the release files
+//   "preview": true                                   shows the card as a preview
+//   "more": [{ "id": "deb", "pattern": "..." }]       other files, linked with data-more="<id>" in index.html
+//   "gitee": false                                    the file is on GitHub only (the mirror said it couldn't
+//                                                     take it); both links and the check use GitHub
 import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve, sep } from "node:path";
@@ -27,17 +33,23 @@ function fail(message) {
 }
 
 // Pure: the new release.json for a tag. Exported shape is what site/main.js reads.
+// `sizes` maps a platform name, or a file name, to its size in bytes.
 export function update(data, tag, { date, sizes = {} } = {}) {
   const match = /^v?(\d+\.\d+\.\d+)$/.exec(tag ?? "");
   if (!match) throw new Error("Expected a tag like v0.1.2, got " + JSON.stringify(tag));
   const version = match[1];
   if (date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("Expected --date YYYY-MM-DD");
+  const fill = (entry, ...keys) => {
+    const { pattern, file: oldFile, size: oldSize, ...rest } = entry;
+    const file = pattern.replaceAll("{version}", version);
+    const size = keys.map(key => sizes[key]).find(Boolean) ?? sizes[file] ?? (oldFile === file ? oldSize : undefined);
+    return { pattern, ...rest, file, ...(size ? { size } : {}) };
+  };
   const platforms = {};
   for (const [name, entry] of Object.entries(data.platforms ?? {})) {
     if (!entry?.pattern) { platforms[name] = null; continue; }
-    const file = entry.pattern.replaceAll("{version}", version);
-    const size = sizes[name] ?? (entry.file === file ? entry.size : undefined);
-    platforms[name] = { pattern: entry.pattern, file, ...(size ? { size } : {}) };
+    platforms[name] = fill(entry, name);
+    if (entry.more) platforms[name].more = entry.more.map(item => fill(item));
   }
   return {
     ...data,
@@ -51,10 +63,13 @@ export function update(data, tag, { date, sizes = {} } = {}) {
 export function urls(data) {
   const out = [];
   for (const [name, entry] of Object.entries(data.platforms ?? {})) {
-    if (!entry?.file) continue;
-    for (const [host, repo] of Object.entries(data.repo)) {
-      const base = host === "gitee" ? "https://gitee.com/" : "https://github.com/";
-      out.push({ name, host, url: base + repo + "/releases/download/" + data.tag + "/" + encodeURIComponent(entry.file) });
+    for (const item of entry?.file ? [entry, ...(entry.more ?? [])] : []) {
+      for (const [host, repo] of Object.entries(data.repo)) {
+        if (host === "gitee" && item.gitee === false) continue;
+        const base = host === "gitee" ? "https://gitee.com/" : "https://github.com/";
+        out.push({ name: item === entry ? name : name + " " + item.id, host,
+          url: base + repo + "/releases/download/" + data.tag + "/" + encodeURIComponent(item.file) });
+      }
     }
   }
   return out;
@@ -74,7 +89,7 @@ async function check(data) {
     if (!ok) missing++;
     console.log((ok ? "ok      " : "MISSING ") + name + " " + host + " " + status + " " + url);
   }
-  if (missing) fail(missing + " installer link(s) do not work yet");
+  if (missing) fail(missing + " download link(s) do not work yet");
 }
 
 function syncImages() {
@@ -117,26 +132,49 @@ function option(args, name) {
   return value;
 }
 
+function options(args, name) {
+  const values = [];
+  for (let value; (value = option(args, name)) !== undefined;) values.push(value);
+  return values;
+}
+
+// The sizes of every file release.json lists, from a folder of release files.
+export function folderSizes(data, version, dir) {
+  const sizes = {};
+  for (const entry of Object.values(data.platforms ?? {})) {
+    for (const item of entry?.pattern ? [entry, ...(entry.more ?? [])] : []) {
+      const file = item.pattern.replaceAll("{version}", version);
+      if (!existsSync(join(dir, file))) throw new Error("No " + file + " in " + dir);
+      sizes[file] = statSync(join(dir, file)).size;
+    }
+  }
+  return sizes;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const command = args.shift();
   const read = () => JSON.parse(readFileSync(dataPath, "utf8"));
-  if (!command) fail("Usage: site.mjs <tag> [--date YYYY-MM-DD] [--installer file] [--size bytes] [--check] | check | serve [port]");
+  if (!command) fail("Usage: site.mjs <tag> [--date YYYY-MM-DD] [--assets dir] [--installer file] [--size [name=]bytes] [--check] | check | serve [port]");
   if (command === "serve") return serve(Number(args[0] ?? 4173));
   if (command === "check") return check(read());
 
   const date = option(args, "--date");
   const installer = option(args, "--installer");
-  const sizeArg = option(args, "--size");
+  const assets = option(args, "--assets");
+  const sizeArgs = options(args, "--size");
   const doCheck = args.includes("--check");
   const sizes = {};
-  if (installer) sizes.windows = statSync(installer).size;
-  if (sizeArg) {
-    if (!/^\d+$/.test(sizeArg)) fail("--size takes a byte count");
-    sizes.windows = Number(sizeArg);
-  }
   let next;
   try {
+    const version = update(read(), command).version;
+    if (assets) Object.assign(sizes, folderSizes(read(), version, assets));
+    if (installer) sizes.windows = statSync(installer).size;
+    for (const arg of sizeArgs) {
+      const [, name = "windows", bytes] = /^(?:([a-z]+)=)?(\d+)$/.exec(arg) ?? [];
+      if (!bytes) throw new Error("--size takes a byte count, or platform=bytes");
+      sizes[name] = Number(bytes);
+    }
     next = update(read(), command, { date, sizes });
   } catch (error) {
     fail(error.message);

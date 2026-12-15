@@ -215,8 +215,31 @@ const LIMITS: Limits = Limits {
     newer,
 };
 
-fn can_install(debug: bool, windows_x64: bool, uninstaller: bool, appimage: bool) -> bool {
-    !debug && (windows_x64 && uninstaller || appimage)
+fn can_install(
+    debug: bool,
+    windows_x64: bool,
+    uninstaller: bool,
+    appimage: bool,
+    mac_app: bool,
+) -> bool {
+    !debug && (windows_x64 && uninstaller || appimage || mac_app)
+}
+
+/// A macOS app bundle the updater can replace: the program is in
+/// `<name>.app/Contents/MacOS`, and macOS hasn't moved the app to a read-only
+/// copy (App Translocation, for a downloaded app opened where it was saved).
+/// A bundle on a read-only disk image fails before anything is moved.
+fn replaceable_bundle(exe: &std::path::Path) -> bool {
+    let mut parents = exe.ancestors().skip(1);
+    let (Some(macos), Some(contents), Some(bundle)) =
+        (parents.next(), parents.next(), parents.next())
+    else {
+        return false;
+    };
+    macos.file_name() == Some("MacOS".as_ref())
+        && contents.file_name() == Some("Contents".as_ref())
+        && bundle.extension() == Some("app".as_ref())
+        && !exe.iter().any(|part| part == "AppTranslocation")
 }
 
 fn installed() -> bool {
@@ -229,6 +252,7 @@ fn installed() -> bool {
         cfg!(target_os = "linux")
             && matches!(kind, Some(BundleType::AppImage))
             && std::env::var_os("APPIMAGE").is_some_and(|p| std::path::Path::new(&p).is_file()),
+        cfg!(target_os = "macos") && std::env::current_exe().is_ok_and(|e| replaceable_bundle(&e)),
     )
 }
 
@@ -543,7 +567,9 @@ async fn manifest<R: Runtime>(
         .version_comparator(move |_, release| (limits.newer)(&release.version.to_string()))
         .restart_after_install(true)
         .on_before_exit(move || crate::prepare_install(&app_exit));
-    // Until other packages ship, use the Windows entry for release notes only.
+    // A copy that can't install (a deb package, a development build) still
+    // shows what's new: every manifest has the Windows entry. Installable
+    // copies look up their own platform (`darwin-*`, `linux-x86_64`).
     let builder = if cfg!(all(windows, target_arch = "x86_64")) || installed() {
         builder
     } else {

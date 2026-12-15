@@ -12,7 +12,19 @@
       "file": "Tokencup_0.1.2_x64-setup.exe",
       "size": 9109797
     },
-    "macos": null,
-    "linux": null
+    "macos": {
+      "pattern": "Tokencup_{version}_universal.dmg",
+      "preview": true
+    },
+    "linux": {
+      "pattern": "Tokencup_{version}_amd64.AppImage",
+      "preview": true,
+      "more": [
+        {
+          "id": "deb",
+          "pattern": "Tokencup_{version}_amd64.deb"
+        }
+      ]
+    }
   }
 }
