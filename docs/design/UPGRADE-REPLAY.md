@@ -45,3 +45,11 @@ Backend B78.
    notes saying what is replayed and what it costs.
 5. **Measured.** Each replay logs its scope, files, wall time and CPU. Every change that bumps a version reports these
    numbers measured on the real-data copy.
+
+## Bumps by release
+- **0.1.3** (usage scope only; capture not replayed). Synthetic cost, 300 sessions × 40 turns per harness
+  (`replay_cost_bench.rs`, release build): Kimi Code usage 1, wires with `modelSteps` only, take the provider model
+  (52.8 MB, 4.6 s CPU, about 5 min paced visible / 10 min hidden). Pi usage 1, sessions with `cacheWrite1h` only,
+  split the 1-hour cache write (42.5 MB, 1.3 s CPU, 1.3 / 2.7 min). Oh My Pi usage 2, every session, the 1-hour split
+  plus a repeated response counted once, with stored rows the log no longer produces removed (42.5 MB, 0.9 s CPU,
+  1 / 2 min).
