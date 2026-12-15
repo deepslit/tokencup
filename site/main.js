@@ -64,7 +64,8 @@
       card.classList.add("primary");
       box.insertBefore(card, box.firstChild);
     }
-    var available = release ? !!(release.platforms && release.platforms[target]) : target === "windows";
+    var entry = release && release.platforms && release.platforms[target];
+    var available = release ? !!(entry && entry.file) : target === "windows";
     var hint = $("#dl-hint");
     var cta = $("#hero-cta-text");
     if (os === "mobile") {
@@ -72,9 +73,14 @@
         "Tokencup is a desktop app. Open tokencup.seekseed.site on your computer to download it.");
       if (cta) cta.innerHTML = t("查看下载", "See downloads");
     } else if (available) {
-      if (cta) cta.innerHTML = t("下载 " + names[target] + " 版", "Download for " + names[target]);
+      var preview = !!(entry && entry.preview);
+      if (cta) cta.innerHTML = t("下载 " + names[target] + (preview ? " 预览版" : " 版"),
+        "Download for " + names[target] + (preview ? " (preview)" : ""));
       if (hint) hint.innerHTML = t("已为你识别出 " + names[target] + "，其他系统在下方。",
         "We picked " + names[target] + " for you. Other systems are listed below.");
+      // The button's icon is the Windows logo.
+      var logo = $("#hero-cta .os-ico");
+      if (logo && target !== "windows") logo.style.display = "none";
     } else {
       if (cta) cta.innerHTML = t(names[target] + " 版即将推出", names[target] + " version coming soon");
       if (hint) hint.innerHTML = t(names[target] + " 版还在测试中。可以先关注新版本，Windows 版现在就能下载。",
@@ -96,22 +102,17 @@
       var card = $('.plat[data-os="' + name + '"]');
       if (!card) return;
       if (!entry || !entry.file) return; // stays "coming soon"
-      if (card.classList.contains("soon")) {
-        // A platform shipped: turn its card into a download card.
-        card.classList.remove("soon");
-        var badge = $(".badge", card);
-        if (badge) { badge.className = "badge ok"; badge.innerHTML = t("可下载", "Available"); }
-        var meta = $(".plat-meta", card);
-        if (meta) meta.innerHTML = '<span data-size></span> · <span data-ver>' + tag + "</span>";
-        var note = $(".plat-note", card);
-        if (note) note.remove();
-        var btns = $(".plat-btns", card);
-        if (btns) btns.innerHTML =
-          '<a class="btn btn-dark btn-gitee" data-dl="gitee" rel="noopener">' + t("国内下载（Gitee）", "Gitee mirror (China)") + "</a>" +
-          '<a class="btn btn-glass btn-gh" data-dl="github" rel="noopener">' + t("GitHub 下载", "Download from GitHub") + "</a>";
-      }
-      $$('[data-dl="gitee"]', card).forEach(function (a) { a.href = fileUrl("gitee", ge, tag, entry.file); });
-      $$('[data-dl="github"]', card).forEach(function (a) { a.href = fileUrl("github", gh, tag, entry.file); });
+      // A platform shipped: its card shows the download part of its markup.
+      card.classList.remove("soon");
+      // Links with data-more point to another file of the platform, such as the Linux deb.
+      $$("[data-dl]", card).forEach(function (a) {
+        var more = a.getAttribute("data-more");
+        var file = more ? (entry.more || []).filter(function (m) { return m.id === more; })[0] : entry;
+        if (!file || !file.file) return; // keeps the link to the releases page
+        // A file Gitee couldn't take ("gitee": false) is offered from GitHub on both links.
+        var host = file.gitee === false ? "github" : a.getAttribute("data-dl");
+        a.href = fileUrl(host, host === "gitee" ? ge : gh, tag, file.file);
+      });
       $$("[data-size]", card).forEach(function (el) {
         if (entry.size) el.textContent = mb(entry.size); else el.remove();
       });
