@@ -1,4 +1,4 @@
-import type { ModelStats } from "@tokencup/contract";
+import type { ModelStats, TimeRange } from "@tokencup/contract";
 import { useScope } from "@/lib/subscriptionView";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,29 +8,31 @@ import { cn } from "@/lib/cn";
 import { useModelStats } from "@/data/queries";
 import { shortModel } from "@/lib/format";
 import { groupModels } from "@/lib/modelFamily";
-import { useHour } from "@/hooks";
 import { BillingModel } from "@/components/ui/BillingModel";
-import { DAY, HOUR } from "@/lib/range";
+import { DAY } from "@/lib/range";
 
 const ROWS = 8;
-/** fewer timed requests than this in the last 24 h: too noisy to compare, listed apart in grey */
+/** fewer timed requests than this in the selected range: too noisy to compare, listed apart in grey */
 const MIN_SAMPLES = 5;
 
+/** The baseline ("平时"): the time right before the selected range, as long as the range and at least 7 days. */
+export function usualRange(range: TimeRange): TimeRange {
+  const length = Math.max(range.toMs - range.fromMs, 7 * DAY);
+  return { fromMs: range.fromMs - length, toMs: range.fromMs };
+}
+
 /**
- * "比平时快还是慢": per model family, output tok/s over the last 24 h (rolling, so it works just after
- * midnight) against the 7 days before that. Two get_model_stats calls, no new data. The page's vendor /
- * harness filter applies (`keep`). Families with fewer than MIN_SAMPLES requests in the 24 h are listed
- * apart as "样本太少"; a model without speed is left out; no baseline → "之前 7 天没有数据".
+ * "比平时快还是慢": per model family, output tok/s over the page's selected range against the time right before
+ * it (usualRange). Two get_model_stats calls, no new data; the selected range's call is the page's own. The page's
+ * vendor / harness filter applies (`keep`). Families with fewer than MIN_SAMPLES requests in the range are listed
+ * apart; a model without speed is left out.
  * (`requests` stands in for the sample count: ModelStats has no separate count of timed requests.)
  */
-export function SpeedVsUsual({ keep }: { keep: (m: ModelStats) => boolean }) {
+export function SpeedVsUsual({ range, keep }: { range: TimeRange; keep: (m: ModelStats) => boolean }) {
   const { t } = useTranslation();
-  // hour-stable keys: one fetch per hour per range, not per render
-  const hour = useHour();
-  const { recent, usual } = useMemo(() => {
-    const end = hour + HOUR;
-    return { recent: { fromMs: end - DAY, toMs: end }, usual: { fromMs: end - 8 * DAY, toMs: end - DAY } };
-  }, [hour]);
+  const recent = range;
+  const usual = useMemo(() => usualRange(range), [range]);
+  const days = Math.round((usual.toMs - usual.fromMs) / DAY);
   const scope = useScope();
   const now = useModelStats(recent, scope).data;
   const base = useModelStats(usual, scope).data;
@@ -98,7 +100,7 @@ export function SpeedVsUsual({ keep }: { keep: (m: ModelStats) => boolean }) {
                 )}
                 <span className="absolute top-[-4px] bottom-[-4px] left-1/2 w-px bg-[color-mix(in_oklab,var(--ink)_28%,transparent)]" />
               </span>
-              <span className="num text-right" title={t("models.vsUsual", { today: Math.round(tps), usual: was != null ? Math.round(was) : "—" })}>
+              <span className="num text-right" title={t("models.vsUsual", { today: Math.round(tps), usual: was != null ? Math.round(was) : "—", days })}>
                 {delta == null ? (
                   <span className="text-[11.5px] text-ink-4">{t("models.noBaseline")}</span>
                 ) : (
@@ -119,12 +121,11 @@ export function SpeedVsUsual({ keep }: { keep: (m: ModelStats) => boolean }) {
         })}
       </ul>
       {rows.few.length > 0 && (
-        <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-4" title={t("models.fewSamplesHint", { n: MIN_SAMPLES })}>
-          {t("models.fewSamples", { n: MIN_SAMPLES })}
+        <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-ink-4">
+          {t("models.fewSamples")}
           {rows.few.map((g) => `${shortModel(g.key)} ${g.stats.requests}`).join(" · ")}
         </p>
       )}
-      <p className="mt-auto pt-3 text-[11.5px] text-ink-4">{t("models.speedHint")}</p>
     </div>
   );
 }

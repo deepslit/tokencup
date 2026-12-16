@@ -1,5 +1,5 @@
 import type { Harness, ModelStats, TimeRange } from "@tokencup/contract";
-import { autoBucket, type RangeKey } from "@/lib/range";
+import { autoBucket, DAY, type RangeKey } from "@/lib/range";
 import { useScope } from "@/lib/subscriptionView";
 import type { QuotaShare } from "@tokencup/contract";
 import { ShareChips, ShareHead, sharesOf, useShareView, type ShareView } from "@/components/quota/QuotaShare";
@@ -24,7 +24,7 @@ import { cn } from "@/lib/cn";
 import { int, pct, shortModel, usd } from "@/lib/format";
 import { HARNESS, modelColor } from "@/lib/harness";
 import { groupModels, VENDOR_NAME, VENDORS, vendorOf, type ModelGroup, type Vendor } from "@/lib/modelFamily";
-import { SpeedVsUsual } from "./SpeedVsUsual";
+import { SpeedVsUsual, usualRange } from "./SpeedVsUsual";
 import { CostByModel } from "./CostByModel";
 import { countModels } from "@/lib/modelTier";
 import { bestCache, pricedPerM, rankCompare } from "@/lib/modelRank";
@@ -167,11 +167,11 @@ export function ModelsPage() {
       <div className="grid grid-cols-12 gap-4">
         <Card eager index={0} className="col-span-12 xl:col-span-8" glow={[{ tone: "violet", className: "-top-28 left-1/3", size: 360 }]}>
           <CardHeader
-            hud={t(`models.charts.${chart}.hud`, { range: rangeLabel(t, rs.key, rs.range), by: t(`beta.by.${autoBucket(rs.range)}`) })}
+            hud={t(`models.charts.${chart}.hud`, { range: rangeLabel(t, rs.key, rs.range), by: t(`beta.by.${autoBucket(rs.range)}`), days: Math.round((usualRange(rs.range).toMs - usualRange(rs.range).fromMs) / DAY) })}
             title={t(`models.charts.${chart}.title`)}
             extra={<Segmented size="sm" value={chart} onChange={setChart} options={CHARTS.map((c) => ({ value: c, label: t(`models.charts.${c}.tab`) }))} />}
           />
-          {chart === "speed" ? <SpeedVsUsual keep={keep} /> : <><CostByModel range={rs.range} />{(vendors.size > 0 || harness != null) && <p className="mt-2 text-[12px] text-ink-3">{t("tier.allUsage")}</p>}</>}
+          {chart === "speed" ? <SpeedVsUsual range={rs.range} keep={keep} /> : <><CostByModel range={rs.range} />{(vendors.size > 0 || harness != null) && <p className="mt-2 text-[12px] text-ink-3">{t("tier.allUsage")}</p>}</>}
         </Card>
 
         <div className="col-span-12 grid grid-cols-2 gap-4 xl:col-span-4 xl:grid-cols-1">
