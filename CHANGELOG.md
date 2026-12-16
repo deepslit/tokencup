@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.1.4 - 2026-12-16
+
+- Antigravity: a conversation copied from another one (a fork) no longer counts the original's usage a second time, and new long conversations show up within seconds instead of many minutes later. Tokencup also checks you are signed in before asking Antigravity for your quota, and says so when the Enterprise Gateway is on, instead of waiting on it.
+- WorkBuddy's international edition (WorkBuddy AI Global) is now read, next to the China edition.
+- ZCode subagent usage is added to the session that started it, instead of showing up as many small sessions. Records you already have are corrected in the background after the update.
+- Model quota weights: a vendor ending a quota window early no longer throws off the estimate (this is why some models suddenly showed too little data), and hidden accounts no longer show up there. Two accounts with the same name are told apart.
+- "Faster or slower than usual" now follows the time range you pick: it compares that range with the same length of time just before it.
+- Shorter, plainer text across the app. Explanations written for testing are gone or moved into hover hints.
+
 ## 0.1.3 - 2026-12-16
 
 - macOS and Linux previews. macOS (Apple silicon and Intel) and Linux (AppImage and deb) builds are now part of every release and update themselves, except the deb. They have only been tested on cloud machines so far, so please report anything that looks wrong. On a Mac, the first open needs **Open Anyway** in System Settings → Privacy & Security.
