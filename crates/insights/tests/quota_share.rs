@@ -1309,6 +1309,38 @@ fn stale_and_same_window_antigravity_revisions_are_not_rises() {
 }
 
 #[test]
+fn a_window_restarted_early_counts_from_its_own_start() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    let restart = START + 8 * HOUR;
+    let later = START + DAY;
+    weekly(&mut fixture, START, 2.0, START + 5 * DAY);
+    // Spending in the old window that no reading saw rise.
+    usage(
+        &mut fixture,
+        "old",
+        Harness::Codex,
+        "gpt-fixture",
+        START + HOUR,
+        50.0,
+    );
+    usage(
+        &mut fixture,
+        "new",
+        Harness::Codex,
+        "gpt-fixture",
+        restart + HOUR,
+        10.0,
+    );
+    // The vendor restarted the week before its deadline; usage still went up.
+    weekly(&mut fixture, restart + 2 * HOUR, 5.0, restart + WEEK);
+    drain(&fixture, later, 8);
+    let share = read(&fixture, range(START, later), QuotaShareGroup::Total, None);
+    // The whole 5 % belongs to the new window, not a 3 % rise over both.
+    assert_eq!(share.pools[0].rate.evidence_percent, 5.0);
+}
+
+#[test]
 fn switch_and_api_routes_partition_even_inside_an_hour() {
     let mut fixture = Fixture::new();
     let subscribed = subscription(&mut fixture, Harness::Codex, ACCOUNT);

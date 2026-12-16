@@ -43,6 +43,13 @@ stayed within about ±10 % of its mean for a Claude plan and within about ±25 %
   - the API-equivalent cost per model of that subscription's usage between the previous rise and this one, local and
     peer usage both included.
 
+  - **A window the vendor restarts before its deadline** (the deadline jumps more than 30 minutes later and the new
+    window began after the last reading) is a reset even when the used percent went up. The rise counts from zero at
+    the new window's start, and the old window's spending since the last reading is left out. Case, 2026-12-16, a
+    Codex weekly pool: a reading from the old window, read in later, put 20 hours of spending ($149) on an 8 % rise
+    of the new window. That one bucket pushed the fit's error past the Low threshold, and every established model fell
+    back to "no evidence".
+
   Aggregate observations into buckets of about 6 hours, or one window if shorter. This lets integer percents (Claude,
   Codex) average out.
 - **Fit.** Non-negative least squares per pool: rise ≈ Σ over models of `a_m` × cost_m. Then `rate = a_ref` and

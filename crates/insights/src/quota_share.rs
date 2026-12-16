@@ -32,8 +32,11 @@ const HOUR: i64 = 3_600_000;
 const DAY: i64 = 24 * HOUR;
 const RETAIN_EVIDENCE: i64 = 84 * DAY;
 const RESET_TOLERANCE_MS: i64 = 2 * 60_000;
+/// How much later a deadline must move to count as a new window rather than
+/// a vendor's rounding of the same one.
+const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
-const CURSOR_VERSION: u32 = 2;
+const CURSOR_VERSION: u32 = 3;
 /// 2 gives accelerated Codex requests their own weight.
 const FIT_VERSION: u32 = 2;
 const EVIDENCE_VERSION: u32 = 1;
@@ -106,8 +109,21 @@ impl Reading {
         let known_reset = self
             .reset_ms
             .filter(|reset| *reset > self.last_ms && *reset <= at && !same_reset && !unstarted);
+        // The vendor can also start a new window before the old deadline: the
+        // deadline jumps later and the new window began after the last reading.
+        // Usage then counts from zero at that start, even when it went up, or
+        // the gap's spending in the old window lands on the new window's rise.
+        let restarted = !same_reset
+            && !unstarted
+            && self
+                .reset_ms
+                .zip(point.resets_at_ms)
+                .is_some_and(|(current, incoming)| {
+                    incoming.saturating_sub(current) > WINDOW_SHIFT_MS
+                })
+            && self.reset_boundary(at, point, None).is_some();
         // The vendor can revise consumption downward inside the same window.
-        let reset = (used < self.used && !same_reset) || known_reset.is_some();
+        let reset = (used < self.used && !same_reset) || known_reset.is_some() || restarted;
         Observation::Accepted { reset, known_reset }
     }
 
