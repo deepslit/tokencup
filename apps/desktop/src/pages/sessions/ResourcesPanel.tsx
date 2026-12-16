@@ -101,7 +101,6 @@ function Footer({ data, cpu }: { data: ResourceSnapshot; cpu: (p: number) => str
         })}
       </span>
       <span>{t("resources.machine", { n: data.cpuCount })}</span>
-      <span className="basis-full text-[11px] text-ink-4">{t("resources.uiNote")}</span>
     </div>
   );
 }

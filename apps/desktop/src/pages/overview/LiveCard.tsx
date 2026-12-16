@@ -65,7 +65,7 @@ function OutputDetail({ data, onClose }: { data: LiveStats; onClose: () => void 
             <span>{data.activeSessions ? t("overview.activeSessions", { count: data.activeSessions }) : t("overview.idle")}</span>
             <span className="num">{median == null ? t("live.noTiming") : t("live.median", { n: rateText(median) })}</span>
           </div>
-          <p className="mt-1">{t("live.recentHint")} {t("live.medianHint")}</p>
+          <p className="mt-1">{t("live.medianHint")}</p>
         </div>
         <p className="text-[11.5px] text-ink-3">{t("live.detailsScope")}</p>
       </div>

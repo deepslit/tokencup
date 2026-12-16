@@ -69,7 +69,6 @@ export function QuotaWeightsCard({ view, index }: { view: ShareView | null; inde
             <span className="ml-3 text-[11px] text-ink-4">{l.x ? t(`share.weights.confidence.${l.conf}`) : t("tier.noEvidence")}</span>
             <details className="mt-1 text-[12px] text-ink-2">
               <summary className="cursor-pointer py-1 hover:text-ink">{t("tier.detail")}</summary>
-              <p className="mb-2 text-[11.5px] leading-relaxed text-ink-3">{t("tier.unit")}</p>
               <ul className="max-h-56 space-y-2 overflow-y-auto overscroll-contain pr-1">
                 {l.sorted.map((w) => (
                   <li key={w.model} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -77,7 +76,7 @@ export function QuotaWeightsCard({ view, index }: { view: ShareView | null; inde
                     <span className="ml-auto inline-flex items-baseline gap-2">
                       {w.reference && <span className="text-ink-3">{t("tier.reference")}</span>}
                       {w.confidence === "default" && !w.officialMultiple ? (
-                        <span className="cursor-help" title={t("tier.noEvidenceHint", { x: Number(w.evidencePercent.toFixed(1)) })}>
+                        <span className="cursor-help" title={t("tier.noEvidenceHint")}>
                           {t("tier.noEvidence")}
                         </span>
                       ) : (

@@ -26,8 +26,7 @@ export function TierSummary({ rows }: { rows: ModelStats[] }) {
         <ChevronDown size={14} className="ml-auto group-open:rotate-180" />
       </summary>
       <div className="flex flex-col gap-1 px-5 pb-4 leading-relaxed">
-        <p>{t("tier.counts")} {counts.unknown > 0 && t("tier.unknownHint")} {counts.fast + counts.ultrafast > 0 && t("tier.fastHint")}</p>
-        <p>{t("tier.explain")} {t("tier.claude")}</p>
+        <p>{counts.fast + counts.ultrafast > 0 && t("tier.fastHint")} {t("tier.explain")} {t("tier.claude")}</p>
         <Link to="/settings#prices" className="w-fit underline underline-offset-4 hover:text-accent">{t("tier.prices")}</Link>
       </div>
     </details>
