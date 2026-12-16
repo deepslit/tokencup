@@ -483,7 +483,7 @@ const en: Dict = {
     detail: "Per-model details",
     reference: "Reference",
     noEvidence: "Too little usage",
-    noEvidenceHint: "This model hasn't been used enough to tell yet",
+    noEvidenceHint: "Not used enough since quota tracking began to tell yet",
     allUsage: "The chart covers all models, regardless of the ranking filters.",
   },
   models: {
