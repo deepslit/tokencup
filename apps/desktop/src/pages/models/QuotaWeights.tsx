@@ -76,7 +76,11 @@ export function QuotaWeightsCard({ view, index }: { view: ShareView | null; inde
                     <BillingModel model={w.model} full className="max-w-full" />
                     <span className="ml-auto inline-flex items-baseline gap-2">
                       {w.reference && <span className="text-ink-3">{t("tier.reference")}</span>}
-                      {w.confidence === "default" && !w.officialMultiple ? t("tier.noEvidence") : (
+                      {w.confidence === "default" && !w.officialMultiple ? (
+                        <span className="cursor-help" title={t("tier.noEvidenceHint", { x: Number(w.evidencePercent.toFixed(1)) })}>
+                          {t("tier.noEvidence")}
+                        </span>
+                      ) : (
                         <>
                           <span className="num font-medium text-ink">≈{Number(w.weight.toFixed(2))}×</span>
                           <span className="text-ink-3">

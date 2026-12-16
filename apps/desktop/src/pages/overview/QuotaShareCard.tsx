@@ -3,8 +3,7 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Skeleton } from "@/components/ui/misc";
 import { Card, CardHeader } from "@/components/ui/Card";
-import { extrapolatedHint, fmtShare, learningPools, learningText, uncertaintyHint, useShareView } from "@/components/quota/QuotaShare";
-import { usePoolTags } from "@/components/quota/poolTags";
+import { extrapolatedHint, fmtShare, learningPools, learningText, uncertaintyHint, useShareView, type SharePool } from "@/components/quota/QuotaShare";
 import { useQuotaShares } from "@/data/queries";
 import { cn } from "@/lib/cn";
 import { harnessMeta } from "@/lib/harness";
@@ -14,13 +13,12 @@ import type { RangeKey } from "@/lib/range";
  * "今天用掉的周额度" (0.28.0, QUOTA-SHARE.md "Where it shows"; layout approved by the user 2026-12-10): a full-width row
  * under 今日花费 / 订阅配额, so its height never stretches them. Ready pools as fixed-height tiles, highest first, four
  * to a row and wrapping; pools still learning folded into one line at the bottom. Two pools with the same label get an
- * account tag. Hidden when the backend has no quota share or there are no pools.
+ * account tag (useShareView, which also leaves out hidden accounts). Hidden when the backend has no quota share or there are no pools.
  */
 export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: TimeRange; rangeKey: RangeKey; scope: DeviceScope | null; index?: number }) {
   const { t } = useTranslation();
   const q = useQuotaShares(range, "total", { scope });
   const view = useShareView(q.data);
-  const tags = usePoolTags(q.data?.pools);
   if (q.isLoading) return (
     <Card eager index={index} className="col-span-12" aria-busy>
       <Skeleton className="h-4 w-40" />
@@ -30,7 +28,7 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
   if (!view) return null;
   const shares = view.rows.get("") ?? [];
   const learning = learningPools(view);
-  const name = (p: QuotaSharePool) => (tags.has(p.id) ? `${p.label}（${tags.get(p.id)}）` : p.label);
+  const name = (p: SharePool) => (p.tag ? `${p.label}（${p.tag}）` : p.label);
   return (
     <Card eager index={index} className="col-span-12">
       <CardHeader
@@ -46,7 +44,7 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
         <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,232px),1fr))] gap-2.5">
           {shares.map((s) => {
             const p = view.pools.get(s.poolId);
-            return p ? <Tile key={p.id} t={t} pool={p} s={s} tag={tags.get(p.id)} /> : null;
+            return p ? <Tile key={p.id} t={t} pool={p} s={s} tag={p.tag} /> : null;
           })}
         </div>
       )}
@@ -61,7 +59,7 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
 }
 
 /** "还在学习 2 项：A、B，约 3 天后出数字" (the most days any of them needs), or "…，需要更多用量" when none knows. */
-function learningLine(t: TFunction, names: string[], pools: QuotaSharePool[]): string {
+function learningLine(t: TFunction, names: string[], pools: SharePool[]): string {
   const need = pools.map((p) => p.rate.needDays).filter((d): d is number => d != null);
   const list = names.join(t("share.listSep"));
   return need.length

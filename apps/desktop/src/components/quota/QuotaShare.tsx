@@ -2,9 +2,12 @@ import type { QuotaShare, QuotaSharePool, QuotaShares, QuotaWindowKind } from "@
 import type { TFunction } from "i18next";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuotas, useSettings } from "@/data/queries";
 import { cn } from "@/lib/cn";
 import { locale } from "@/lib/format";
 import { harnessMeta } from "@/lib/harness";
+import { subscriptionState } from "@/lib/visibleSubs";
+import { poolTags } from "./poolTags";
 
 /**
  * Quota share UI (0.28.0, docs/design/QUOTA-SHARE.md "Display rules"): a share is an estimate, cost × model weight ×
@@ -18,26 +21,56 @@ import { harnessMeta } from "@/lib/harness";
  * - the vendor number is "官方", next to "本周估算"; never "当前窗口".
  */
 
-/** Rows by key and pools by id. */
+/** A pool as shown: `tag` names its account when another shown pool would read the same (poolTags.ts). */
+export type SharePool = QuotaSharePool & { tag?: string };
+
+/** Rows by key and pools by id. `data` holds only the shown pools and their shares. */
 export interface ShareView {
-  pools: Map<string, QuotaSharePool>;
+  pools: Map<string, SharePool>;
   rows: Map<string, QuotaShare[]>;
   data: QuotaShares;
 }
 
-export function useShareView(d: QuotaShares | null | undefined): ShareView | null {
-  return useMemo(() => shareView(d), [d]);
+export interface ShareViewOptions {
+  /** True for a subscription hidden on 订阅: its pools and shares are left out everywhere. */
+  hidden?: (subscriptionId: string) => boolean;
+  /** poolId → account tag, given the shown pools. */
+  tags?: (pools: QuotaSharePool[]) => Map<string, string>;
 }
 
-export function shareView(d: QuotaShares | null | undefined): ShareView | null {
-  if (!d || !d.pools.length) return null;
-  const pools = new Map(d.pools.map((p) => [p.id, p]));
+/** Every quota-share display goes through here, so hidden accounts and same-name accounts are handled once. */
+export function useShareView(d: QuotaShares | null | undefined): ShareView | null {
+  const { t } = useTranslation();
+  const settings = useSettings().data;
+  const views = useQuotas().data;
+  const hidden = settings?.hiddenAccounts;
+  const labels = settings?.accountLabels;
+  return useMemo(
+    () =>
+      shareView(d, {
+        hidden: (id) => subscriptionState(id, { hidden, views }) === "hidden",
+        tags: (pools) => poolTags(t, pools, views ?? [], labels ?? undefined),
+      }),
+    [d, hidden, labels, views, t],
+  );
+}
+
+export function shareView(d: QuotaShares | null | undefined, opts: ShareViewOptions = {}): ShareView | null {
+  if (!d) return null;
+  const kept = opts.hidden ? d.pools.filter((p) => !opts.hidden!(p.subscriptionId)) : d.pools;
+  if (!kept.length) return null;
+  const tags = opts.tags?.(kept);
+  const shown: SharePool[] = kept.map((p) => (tags?.has(p.id) ? { ...p, tag: tags.get(p.id) } : p));
+  const pools = new Map(shown.map((p) => [p.id, p]));
   const rows = new Map<string, QuotaShare[]>();
+  const keptRows: QuotaShares["rows"] = [];
   for (const r of d.rows) {
-    const s = r.shares.filter((x) => pools.get(x.poolId)?.rate.status !== "learning" && x.percent > 0).sort((a, b) => b.percent - a.percent);
+    const own = r.shares.filter((x) => pools.has(x.poolId));
+    if (own.length) keptRows.push(own.length === r.shares.length ? r : { ...r, shares: own });
+    const s = own.filter((x) => pools.get(x.poolId)?.rate.status !== "learning" && x.percent > 0).sort((a, b) => b.percent - a.percent);
     if (s.length) rows.set(r.key, s);
   }
-  return { pools, rows, data: d };
+  return { pools, rows, data: { ...d, pools: shown, rows: keptRows } };
 }
 
 export const isReady = (p: QuotaSharePool) => p.rate.status === "ready";
@@ -106,10 +139,11 @@ export function windowLabel(t: TFunction, w: QuotaWindowKind): string {
 }
 
 /** "Claude Max 20x · 周" */
-export function poolLabel(t: TFunction, p: QuotaSharePool | undefined): string {
+export function poolLabel(t: TFunction, p: SharePool | undefined): string {
   if (!p) return "";
   const w = windowLabel(t, p.windowKind);
-  return w ? `${p.label} · ${w}` : p.label;
+  const label = p.tag ? `${p.label}（${p.tag}）` : p.label;
+  return w ? `${label} · ${w}` : label;
 }
 
 /** "还在学习：已积累 2 天，大约再用 3 天" / "还在学习，需要更多用量" */
@@ -133,7 +167,7 @@ export function shareTitle(t: TFunction, shares: QuotaShare[], view: ShareView):
   const lines = shares.map((s) => `${fmtShare(s.percent)}  ${poolLabel(t, view.pools.get(s.poolId))}${s.extrapolated ? " *" : ""}`);
   const ex = shares.filter((s) => s.extrapolated);
   if (ex.length === 1) lines.push(`* ${extrapolatedHint(t, view.pools.get(ex[0].poolId))}`);
-  else if (ex.length > 1) for (const s of ex) lines.push(`* ${view.pools.get(s.poolId)?.label ?? ""}: ${extrapolatedHint(t, view.pools.get(s.poolId))}`);
+  else if (ex.length > 1) for (const s of ex) lines.push(`* ${poolLabel(t, view.pools.get(s.poolId))}: ${extrapolatedHint(t, view.pools.get(s.poolId))}`);
   return lines.join("\n");
 }
 

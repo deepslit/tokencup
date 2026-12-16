@@ -1,8 +1,5 @@
 import type { QuotaSharePool, QuotaView } from "@tokencup/contract";
 import type { TFunction } from "i18next";
-import { useMemo } from "react";
-import { useTranslation } from "react-i18next";
-import { useQuotas, useSettings } from "@/data/queries";
 import { accountTags } from "@/lib/visibleSubs";
 
 /**
@@ -12,13 +9,6 @@ import { accountTags } from "@/lib/visibleSubs";
  * subscription of the group has one and they differ; otherwise "账号 A" / "账号 B" by subscriptionId order, so the
  * same account keeps its letter. A pool's subscriptionId is "<harness>:<accountKey>" for detected accounts.
  */
-export function usePoolTags(pools: readonly QuotaSharePool[] | undefined): Map<string, string> {
-  const { t } = useTranslation();
-  const quotas = useQuotas().data;
-  const labels = useSettings().data?.accountLabels;
-  return useMemo(() => poolTags(t, pools ?? [], quotas ?? [], labels ?? undefined), [t, pools, quotas, labels]);
-}
-
 export function poolTags(t: TFunction, pools: readonly QuotaSharePool[], views: readonly QuotaView[], labels: Readonly<Record<string, string | undefined>> | undefined): Map<string, string> {
   const out = new Map<string, string>();
   const groups = new Map<string, QuotaSharePool[]>();

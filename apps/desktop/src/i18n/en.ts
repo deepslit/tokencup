@@ -488,6 +488,7 @@ const en: Dict = {
     unit: "Relative quota consumed per API-equivalent dollar in each pool. The reference is 1×. This weight is independent of the price multiplier.",
     reference: "Reference",
     noEvidence: "Insufficient data",
+    noEvidenceHint: "Since quota readings for this subscription began, usage led by this model adds up to only {{x}}% of a window; at least 3% is needed to learn its own weight. Usage before the first reading has nothing to compare against.",
     allUsage: "Cost trends include all models for the selected time and device scope, regardless of ranking filters.",
   },
   models: {
