@@ -25,6 +25,7 @@ const zh = {
     network: "连不上 GitHub 和 Gitee，请检查网络后重试。",
     signature: "签名验证失败，未安装更新。",
     invalid: "此版本不可用，请重新检查。",
+    newer: "刚发布了更新的 {{version}}，已换成它，再点一次“立即更新”。",
     install: "无法启动安装程序或打开页面。",
     busy: "其他操作正在进行，请稍后重试。",
   },

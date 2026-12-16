@@ -27,6 +27,7 @@ const en: Dict = {
     network: "Couldn’t reach GitHub or Gitee. Check your connection and try again.",
     signature: "The signature didn’t match. Nothing was installed.",
     invalid: "This release is unavailable. Check again.",
+    newer: "{{version}} just replaced it and is shown now. Choose Update now again.",
     install: "Couldn’t start the installer or open the page.",
     busy: "Another action is in progress. Try again shortly.",
   },

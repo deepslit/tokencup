@@ -25,7 +25,9 @@ export function UpdateEntry() {
   const { t } = useTranslation();
   const client = useQueryClient();
   const { data } = useStatus();
-  const [open, setOpen] = useState<string>();
+  // A boolean, not the version: when a newer release replaces the offer, the
+  // open dialog switches to it instead of closing.
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let dead = false;
     const read = () => {
@@ -42,19 +44,20 @@ export function UpdateEntry() {
   if (!data?.version || data.skipped) return null;
   const label = t("updates.version", { version: data.version });
   return <>
-    <button type="button" aria-label={label} title={label} aria-haspopup="dialog" onClick={() => setOpen(data.version ?? undefined)}
+    <button type="button" aria-label={label} title={label} aria-haspopup="dialog" onClick={() => setOpen(true)}
       className="tc-navigation-link group relative flex w-full items-center gap-3 bg-white/10 text-[13px] font-medium text-[#97edcb] hover:bg-white/15">
       <ArrowDownToLine size={18} aria-hidden />
       <span className="tc-rail-label">{t("updates.entry")}</span>
       <span aria-hidden className="tc-nav-hint">{label}</span>
     </button>
-    {open === data.version && <UpdateDialog status={data} close={() => setOpen(undefined)} />}
+    {open && <UpdateDialog status={data} close={() => setOpen(false)} />}
   </>;
 }
 
 function UpdateDialog({ status, close }: { status: UpdateStatus; close: () => void }) {
   const { t, i18n } = useTranslation();
   const [error, fail] = useState<UpdateError>();
+  const [newer, setNewer] = useState<string>();
   const { version, notes, state, progress, canInstall } = status;
   if (!version) return null;
   const body = notes?.[i18n.language.startsWith("zh") ? "zh-CN" : "en"] ?? notes?.en ?? notes?.["zh-CN"];
@@ -74,7 +77,7 @@ function UpdateDialog({ status, close }: { status: UpdateStatus; close: () => vo
         </div>
       </section>}
       {canInstall && <p className="text-xs text-ink-3">{t("updates.restart")}</p>}
-      <Feedback status={status} error={problem} />
+      <Feedback status={status} error={problem} notice={newer === version ? t("updates.newer", { version }) : undefined} />
       {state === "downloading" && progress != null &&
         <div role="progressbar" aria-label={t("updates.downloading")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}
           className="h-1.5 shrink-0 overflow-hidden rounded-full bg-[var(--ring-track)]">
@@ -86,7 +89,15 @@ function UpdateDialog({ status, close }: { status: UpdateStatus; close: () => vo
         <button className={secondary} data-initial-focus onClick={close}>{t("updates.later")}</button>
         <button className={primary} disabled={busy(status)} onClick={() => {
           fail(undefined);
-          if (canInstall) void source().installUpdate({ version }).then(close, (e) => fail(errorKey(e)));
+          setNewer(undefined);
+          if (canInstall) void source().installUpdate({ version }).then(close, (e) => {
+            if (errorKey(e) !== "invalid") return fail(errorKey(e));
+            // The offer went stale: a newer release replaced it on the update
+            // site. Check again so the dialog shows that release instead.
+            void source().checkForUpdate().then(
+              (st) => st.version && st.version !== version ? setNewer(st.version) : fail("invalid"),
+              (again) => fail(errorKey(again)));
+          });
           else void source().openReleasePage().catch(() => fail("install"));
         }}>{t(canInstall ? "updates.now" : "updates.open")}</button>
       </div>
@@ -94,12 +105,12 @@ function UpdateDialog({ status, close }: { status: UpdateStatus; close: () => vo
   </Modal>;
 }
 
-function Feedback({ status, error }: { status: UpdateStatus; error?: UpdateError | null }) {
+function Feedback({ status, error, notice }: { status: UpdateStatus; error?: UpdateError | null; notice?: string }) {
   const { t } = useTranslation();
   const { state, progress } = status;
   return <div role="status" className="text-[13px] text-ink-2">
-    {busy(status) ? t(`updates.${state}`) : error ? t(`updates.${error}`) :
-      state === "idle" && status.checkedMs ? t("updates.latest") : null}
+    {busy(status) ? t(`updates.${state}`) : error ? t(`updates.${error}`) : notice ??
+      (state === "idle" && status.checkedMs ? t("updates.latest") : null)}
     {state === "downloading" && progress != null && " " + Math.round(progress * 100) + "%"}
   </div>;
 }
@@ -107,7 +118,7 @@ function Feedback({ status, error }: { status: UpdateStatus; error?: UpdateError
 export function UpdateSettings({ s, update }: { s: AppSettings; update: (patch: Partial<AppSettings>) => void }) {
   const { t, i18n } = useTranslation();
   const { data, isError } = useStatus();
-  const [open, setOpen] = useState<string>();
+  const [open, setOpen] = useState(false);
   const [manual, setManual] = useState<string>();
   const [error, fail] = useState<UpdateError>();
   const off = data?.state === "unavailable";
@@ -130,11 +141,11 @@ export function UpdateSettings({ s, update }: { s: AppSettings; update: (patch: 
         <Toggle label={t("updates.daily")} checked={s.updateCheck !== false} onChange={(updateCheck) => update({ updateCheck })} />
       </Field>
       {data?.version && (!data.skipped || manual === data.version) && <Field label={t("updates.version", { version: data.version })}>
-        <button className={primary} aria-haspopup="dialog" onClick={() => setOpen(data.version ?? undefined)}>{t("updates.view")}</button>
+        <button className={primary} aria-haspopup="dialog" onClick={() => setOpen(true)}>{t("updates.view")}</button>
       </Field>}
     </>}
     {isError && <p role="alert">{t("updates.invalid")}</p>}
     {data && <Feedback status={data} error={error ?? data.error} />}
-    {open && data?.version === open && <UpdateDialog status={data} close={() => { setOpen(undefined); setManual(undefined); }} />}
+    {open && data?.version && <UpdateDialog status={data} close={() => { setOpen(false); setManual(undefined); }} />}
   </Card>;
 }

@@ -32,3 +32,13 @@ test("portable and unkeyed mock builds cannot install", async () => {
     if (mode === "unavailable") await assert.rejects(source.checkForUpdate());
   }
 });
+
+test("a stale offer is refused and the next check finds the newer release", async () => {
+  const source = await mock("stale");
+  const { version } = await source.getUpdateStatus();
+  await assert.rejects(source.installUpdate({ version }), /invalid/);
+  const checked = await source.checkForUpdate();
+  assert.notEqual(checked.version, version);
+  assert.equal(checked.state, "available");
+  assert.ok(checked.notes.en && checked.notes["zh-CN"]);
+});

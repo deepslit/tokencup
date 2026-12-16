@@ -5,6 +5,8 @@ const mode = localStorage.getItem("tokencup.mock.update") ?? "available";
 const listeners = new Set<(status: UpdateStatus) => void>();
 const offered = { version: "0.2.0", publishedMs: Date.now() - 86400000,
   notes: { en: "- See quota reset times in the widget.\n- Find settings faster.", "zh-CN": "- 浮窗显示额度重置时间。\n- 更快找到需要的设置。" } };
+const newer = { version: "0.2.1", publishedMs: Date.now(),
+  notes: { en: "- Everything in 0.2.0.\n- Fixes a crash on start.", "zh-CN": "- 包含 0.2.0 的全部内容。\n- 修复启动时崩溃。" } };
 const phase = ["idle", "checking", "unavailable", "downloading", "installing"].includes(mode) ? mode as UpdateStatus["state"] : "available";
 let snapshot: UpdateStatus = {
   state: phase, currentVersion: "0.1.0", canInstall: mode !== "portable" && phase !== "unavailable",
@@ -36,6 +38,11 @@ export const mockUpdates: Pick<DataSource,
   },
   installUpdate: async ({ version }) => {
     if (version !== snapshot.version || !snapshot.canInstall) throw new Error("invalid");
+    // "stale": the update site has moved on to a newer release since the offer.
+    if (mode === "stale" && version === offered.version) {
+      snapshot = { ...snapshot, ...newer };
+      throw new Error("invalid");
+    }
     for (const progress of [0, 0.3, 0.65, 1]) {
       change({ state: "downloading", progress, error: null });
       await wait();
