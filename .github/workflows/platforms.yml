@@ -97,7 +97,13 @@ jobs:
           # macOS signs ad hoc (bundle.macOS.signingIdentity "-"), without a certificate.
           formats=deb,appimage sign=--no-sign
           if [[ "$RUNNER_OS" == macOS ]]; then formats=app,dmg sign=; fi
-          pnpm tauri build --ci $sign --bundles "$formats" 2>&1 | tee diagnostics/build.log
+          # macOS runners sometimes fail to create the disk image ("Resource busy"). Retry once; the second
+          # build reuses the compiled program.
+          if ! pnpm tauri build --ci $sign --bundles "$formats" 2>&1 | tee diagnostics/build.log; then
+            grep -q 'hdiutil: create failed - Resource busy' diagnostics/build.log || exit 1
+            echo "Disk image creation failed on a busy runner; retrying once"
+            pnpm tauri build --ci $sign --bundles "$formats" 2>&1 | tee -a diagnostics/build.log
+          fi
 
       # If only one bundle failed to build, the other one is still tested.
       - name: Test the macOS app

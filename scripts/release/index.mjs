@@ -71,8 +71,15 @@ function build(unsigned) {
   const overlay = JSON.stringify({ bundle: { createUpdaterArtifacts: true } });
   // --ci: no prompts, and no Finder window for the disk image layout on macOS.
   const options = unsigned ? ["--no-bundle"] : ["--bundles", formats[process.platform], "--config", overlay, ...(windows ? [] : ["--ci"])];
-  const result = spawnSync(process.execPath, [cli, "build", "--target", triple, ...options],
+  const run = () => spawnSync(process.execPath, [cli, "build", "--target", triple, ...options],
     { cwd: join(root, "apps/desktop"), env, stdio: "inherit" });
+  let result = run();
+  // macOS runners sometimes fail to create the disk image ("hdiutil: create failed - Resource busy").
+  // The second build reuses the compiled program, so only the bundling runs again.
+  if (result.status !== 0 && process.platform === "darwin" && !unsigned) {
+    console.log("Desktop build failed; retrying once (disk image creation can fail on a busy runner)");
+    result = run();
+  }
   requireValid(result.status === 0, "Desktop build failed");
   if (windows) {
     const cp = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Text.Encoding]::Default.CodePage"], { encoding: "utf8" });
