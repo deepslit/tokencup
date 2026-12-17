@@ -105,9 +105,10 @@ export function useWindowLabel() {
   const { t } = useTranslation();
   const scopeLabel = useScopeLabel();
   return (w: QuotaWindow, opts?: { bare?: boolean }) => {
-    // "other" windows carry their own meaningful label (e.g. agy's "Claude pool")
-    const base = w.kind === "other" ? w.label : (t(`quota.kinds.${w.kind}`, { defaultValue: w.label }) as string) || w.label;
-    if (!w.scope || opts?.bare || w.kind === "other") return base;
+    // Keep the vendor's model name, translating the interval in labels like "Fable weekly".
+    if (w.kind === "other") return w.label.replace(/\s+weekly$/i, () => ` ${t("quota.kinds.weekly")}`);
+    const base = (t(`quota.kinds.${w.kind}`, { defaultValue: w.label }) as string) || w.label;
+    if (!w.scope || opts?.bare) return base;
     return `${scopeLabel(w.scope)} ${base}`;
   };
 }

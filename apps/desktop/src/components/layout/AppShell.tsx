@@ -18,6 +18,7 @@ import { SideNav } from "./SideNav";
 import { WrappedEntry } from "@/wrapped/WrappedEntry";
 import { WidgetToggle } from "./WidgetToggle";
 import { UpdateEntry } from "./Updates";
+import { useDashboardGlass } from "./useDashboardGlass";
 
 export function AppShell() {
   const loc = useLocation();
@@ -25,7 +26,8 @@ export function AppShell() {
   const labels = useMemo(() => ({ chunk: t("pageStatus.chunkFailed"), crash: t("pageStatus.crashed") }), [t]);
   useBackendEvents();
   useApplySettings();
-  useWindowActive(); // toggles html[data-paused] so CSS animations stop while hidden
+  const active = useWindowActive();
+  const main = useDashboardGlass(active, loc.pathname);
   useNavigateEvents();
 
   return (
@@ -43,7 +45,7 @@ export function AppShell() {
         </div>
       </aside>
 
-      <main className="relative z-10 min-w-0 flex-1 overflow-y-auto overflow-x-hidden rounded-[22px] tc-scroll">
+      <main ref={main} className="relative z-10 min-w-0 flex-1 overflow-y-auto overflow-x-hidden rounded-[22px] tc-scroll">
         <FirstSyncBanner />
         <DiscoverySummary />
         {/*

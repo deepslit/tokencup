@@ -40,7 +40,7 @@ export function TokenMixCard({ data }: { data: Overview | undefined }) {
       </div>
       <div className="mt-4">
         <StackBar parts={parts} height={8} />
-        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5">
+        <div className="tc-mix mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5">
           {parts.map((p) => (
             <div key={p.key} className="flex items-center gap-2 text-[12px]">
               <Dot color={p.color} />

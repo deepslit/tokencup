@@ -19,7 +19,7 @@ export function Glow({ tone, className, size = 260 }: { tone: GlowTone; classNam
   return (
     <div
       aria-hidden
-      className={cn("pointer-events-none absolute rounded-full", className)}
+      className={cn("tc-glow pointer-events-none absolute rounded-full", className)}
       style={{
         width: size,
         height: size,
@@ -56,6 +56,7 @@ export function Card({ children, className, index = 0, eager, glow, variant = "g
       )}
       {...rest}
     >
+      <span aria-hidden="true" className="tc-rim hidden" />
       {glow?.map((g, i) => <Glow key={i} {...g} />)}
       <div className="relative h-full">{children}</div>
     </section>

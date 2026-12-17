@@ -52,7 +52,7 @@ export function LikelyPartBanner({ onMerged, className }: { onMerged?: (text: st
         const target = byId.get(g.targetId!)!;
         const n = g.projectIds.length - 1;
         return (
-          <div key={suggestionKey(g)} className="pl-enter flex items-center gap-3 rounded-[18px] bg-accent-soft px-4 py-2.5">
+          <div key={suggestionKey(g)} className="tc-notice pl-enter flex items-center gap-3 rounded-[18px] bg-accent-soft px-4 py-2.5">
             <Sparkles size={15} className="shrink-0 text-accent" />
             <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{t("projects.merge.banner", { n, name: target.name })}</span>
             {g.signals && (

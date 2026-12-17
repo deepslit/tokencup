@@ -61,7 +61,7 @@ export const TablesCard = memo(function TablesCard({ range, scope }: { range: Ti
   return (
     <Card index={4} className="col-span-12" padded={false}>
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4">
-        <div role="tablist" aria-label={t("std.details")} className="flex flex-wrap gap-1">
+        <div role="tablist" aria-label={t("std.details")} className="tc-tabs flex flex-wrap gap-1">
           {TABS.map((k) => (
             <button
               key={k}
