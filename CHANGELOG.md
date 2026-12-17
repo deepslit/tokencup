@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.5 - 2026-12-17
+
+- The dashboard has a new glass finish with the same layout. A subtle highlight follows the pointer along card edges and turns off with reduced motion.
+- Weekly quota estimates stay visible while Tokencup recalculates rates after an upgrade. New usage counts at the last valid rates until the new ones are ready, even if you close and reopen the app.
+- If a newer version comes out while the update dialog is open, clicking Update refreshes the version and release notes. Click again to install the new version.
+
 ## 0.1.4 - 2026-12-16
 
 - Antigravity: a conversation copied from another one (a fork) no longer counts the original's usage a second time, and new long conversations show up within seconds instead of many minutes later. Tokencup also checks you are signed in before asking Antigravity for your quota, and says so when the Enterprise Gateway is on, instead of waiting on it.
