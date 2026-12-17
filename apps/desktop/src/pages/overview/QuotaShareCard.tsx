@@ -35,8 +35,8 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
         hud={t("share.hud")}
         title={<span title={t("share.rangeHint")}>{t("share.titleRange", { range: t(`beta.range.${rangeKey}`) })}</span>}
         extra={
-          <span className="text-[11px] text-ink-4" title={t("share.rangeHint")}>
-            {t("share.estimate")}
+          <span className="text-[11px] text-ink-4" title={view.data.recalculating ? t("share.recalculatingHint") : t("share.rangeHint")}>
+            {view.data.recalculating ? t("share.recalculating") : t("share.estimate")}
           </span>
         }
       />
@@ -58,11 +58,11 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
   );
 }
 
-/** "还在学习 2 项：A、B，约 3 天后出数字" (the most days any of them needs), or "…，需要更多用量" when none knows. */
+/** Only give a group ETA when it applies to every named pool. */
 function learningLine(t: TFunction, names: string[], pools: SharePool[]): string {
   const need = pools.map((p) => p.rate.needDays).filter((d): d is number => d != null);
   const list = names.join(t("share.listSep"));
-  return need.length
+  return need.length === pools.length && need.length > 0
     ? t("share.learningSome", { n: pools.length, names: list, days: Math.max(1, Math.ceil(Math.max(...need))) })
     : t("share.learningSomeMore", { n: pools.length, names: list });
 }

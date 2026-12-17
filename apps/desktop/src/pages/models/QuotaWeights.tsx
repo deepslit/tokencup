@@ -54,6 +54,7 @@ export function QuotaWeightsCard({ view, index }: { view: ShareView | null; inde
       <div className="flex items-center gap-1.5 text-[11.5px] text-ink-3" title={t("share.weights.hint")}>
         <Scale size={14} />
         {t("share.weights.title")}
+        {view.data.recalculating && <span title={t("share.recalculatingHint")}>· {t("share.recalculating")}</span>}
       </div>
       <ul className="mt-2 flex flex-col gap-2">
         {lines.map((l) => (

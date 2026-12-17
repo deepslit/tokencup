@@ -146,10 +146,10 @@ export function poolLabel(t: TFunction, p: SharePool | undefined): string {
   return w ? `${label} · ${w}` : label;
 }
 
-/** "还在学习：已积累 2 天，大约再用 3 天" / "还在学习，需要更多用量" */
+/** No ETA can also mean that history is being rebuilt. Don't infer a lack of usage. */
 export function learningText(t: TFunction, p: QuotaSharePool): string {
   const need = p.rate.needDays;
-  return need != null ? t("share.learningDays", { days: p.rate.evidenceDays, need: Math.max(1, Math.ceil(need)) }) : t("share.learningMore");
+  return need != null ? t("share.learningDays", { days: p.rate.evidenceDays, need: Math.max(1, Math.ceil(need)) }) : t("share.learning");
 }
 
 /** "本周估算 ≈83% · 官方 89%" (either side alone when the other is missing); null with neither. */
@@ -165,6 +165,7 @@ export function weekLine(t: TFunction, p: QuotaSharePool): string | null {
 /** Tooltip listing every pool of a row, highest first, with the 推算 note per extrapolated pool. */
 export function shareTitle(t: TFunction, shares: QuotaShare[], view: ShareView): string {
   const lines = shares.map((s) => `${fmtShare(s.percent)}  ${poolLabel(t, view.pools.get(s.poolId))}${s.extrapolated ? " *" : ""}`);
+  if (view.data.recalculating) lines.push(t("share.recalculatingHint"));
   const ex = shares.filter((s) => s.extrapolated);
   if (ex.length === 1) lines.push(`* ${extrapolatedHint(t, view.pools.get(ex[0].poolId))}`);
   else if (ex.length > 1) for (const s of ex) lines.push(`* ${poolLabel(t, view.pools.get(s.poolId))}: ${extrapolatedHint(t, view.pools.get(s.poolId))}`);
@@ -276,7 +277,7 @@ export function SharePools({ view, rowKey = "", compact = false }: { view: Share
   const learning = rowKey === "" ? learningPools(view) : [];
   if (!shares.length && !learning.length) return <div className="text-[12.5px] text-ink-3">{t("share.none")}</div>;
   return (
-    <ul className={cn("flex flex-col", compact ? "gap-2" : "gap-3")}>
+    <ul className={cn("flex flex-col", compact ? "gap-2" : "gap-3")} title={view.data.recalculating ? t("share.recalculatingHint") : undefined}>
       {shares.map((s, i) => {
         const p = view.pools.get(s.poolId);
         if (!p) return null;
@@ -307,9 +308,9 @@ export function SharePools({ view, rowKey = "", compact = false }: { view: Share
             <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">{poolLabel(t, p)}</span>
             <span className="text-[12px] text-ink-4">{t("share.learning")}</span>
           </div>
-          {!compact && (
+          {!compact && (p.rate.needDays != null || p.usedPercentNow != null) && (
             <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-ink-4">
-              <span>{learningText(t, p)}</span>
+              {p.rate.needDays != null && <span>{learningText(t, p)}</span>}
               {p.usedPercentNow != null && <span>{t("share.weekUsed", { used: Math.round(p.usedPercentNow) })}</span>}
             </div>
           )}
@@ -333,7 +334,7 @@ export function PoolTiles({ view, rowKey, className }: { view: ShareView | null;
       {shares.map((s) => {
         const p = view.pools.get(s.poolId);
         return (
-          <div key={s.poolId} className="sunken min-w-[132px] rounded-[16px] px-3 py-2" title={shareHint(t, s, p)}>
+          <div key={s.poolId} className="sunken min-w-[132px] rounded-[16px] px-3 py-2" title={view.data.recalculating ? `${shareHint(t, s, p)}\n${t("share.recalculatingHint")}` : shareHint(t, s, p)}>
             <div className="flex items-center gap-1.5 text-[11px] text-ink-3">
               {p && <PoolDot pool={p} />}
               <span className="truncate">{poolLabel(t, p)}</span>

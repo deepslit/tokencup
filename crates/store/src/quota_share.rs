@@ -8,6 +8,7 @@ use tokencup_model::{QuotaShareGroup, QuotaSnapshot, QuotaWindowKind, TimeRange}
 use crate::{decode_json, Store, StoreResult, UsageFilter};
 
 const PLAN_FITS: &str = "quota_rate:plan_fits";
+const PREVIOUS: &str = "quota_rate:previous";
 
 pub fn kind_name(kind: &QuotaWindowKind) -> &'static str {
     match kind {
@@ -48,7 +49,7 @@ pub struct Rise {
     pub percent: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, serde::Deserialize)]
 pub struct ClosedWindow {
     pub range: TimeRange,
     pub used: f64,
@@ -200,7 +201,22 @@ impl Store {
         crate::write_kv(&self.conn, PLAN_FITS, fits)
     }
 
+    pub fn previous_quota_rates<T: DeserializeOwned>(&self) -> StoreResult<Option<T>> {
+        self.kv_get(PREVIOUS)
+    }
+
+    pub fn save_previous_quota_rates<T: Serialize>(&self, rates: &T) -> StoreResult<()> {
+        crate::write_kv(&self.conn, PREVIOUS, rates)
+    }
+
+    pub fn discard_previous_quota_rates(&self) -> StoreResult<()> {
+        self.conn
+            .execute("DELETE FROM kv WHERE key = ?", [PREVIOUS])?;
+        Ok(())
+    }
+
     pub fn clear_quota_rate_evidence(&self) -> StoreResult<()> {
+        self.discard_previous_quota_rates()?;
         self.conn.execute_batch(
             "DELETE FROM quota_rate_evidence;
              DELETE FROM quota_rate_rises;

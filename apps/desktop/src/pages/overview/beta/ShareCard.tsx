@@ -24,11 +24,14 @@ export const BxShareCard = memo(function BxShareCard({ view, rangeName }: { view
     const week = weekLine(t, topPool);
     if (week) foot += t("beta.share.footWeek", { week });
     foot += t("beta.share.footEnd");
-  } else if (learning.length) foot = learningText(t, learning[0]);
+  } else if (learning[0]?.rate.needDays != null) foot = learningText(t, learning[0]);
   const big = top ? fmtShare(top.percent) : null;
   const pm = top ? fmtPlusMinus(topPool, top.percent) : null;
+  const scope = view.data.recalculating
+    ? <span className="bx-scope" title={t("share.recalculatingHint")}>{rangeName} · {t("share.recalculating")}</span>
+    : `${rangeName} · ${t("share.window.weekly")}`;
   return (
-    <BxCard role="quota" span={6} light={L_SHARE} q={t("beta.share.q")} scope={`${rangeName} · ${t("share.window.weekly")}`} foot={foot && <Rich text={foot} />}>
+    <BxCard role="quota" span={6} light={L_SHARE} q={t("beta.share.q")} scope={scope} foot={foot && <Rich text={foot} />}>
       {top && topPool && big ? (
         <>
           <div className={cn("bx-big", top.extrapolated && "opacity-60")} title={top.extrapolated ? extrapolatedHint(t, topPool) : undefined}>

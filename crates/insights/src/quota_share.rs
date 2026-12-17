@@ -487,6 +487,9 @@ impl Pool {
 
 #[derive(Default, Deserialize, Serialize)]
 struct Cursor {
+    /// A completed generation is serving reads while this one is rebuilt.
+    #[serde(default)]
+    holding_previous: bool,
     #[serde(default)]
     version: u32,
     head: i64,
@@ -525,6 +528,86 @@ pub struct Progress {
     pub changed: bool,
     pub next_fit_ms: Option<i64>,
     pub fitted: bool,
+}
+
+/// Only the inputs to reads, never the snapshot log, rises or training buckets.
+/// Persist with the cursor so reopening the app halfway through a replay is safe.
+#[derive(Serialize, Deserialize)]
+struct PreviousRates {
+    snapshot_edits: i64,
+    pools: Vec<Pool>,
+    fits: Vec<(PlanKey, PlanFit)>,
+    closed: BTreeMap<String, Vec<ClosedWindow>>,
+}
+
+impl PreviousRates {
+    fn capture(
+        store: &Store,
+        cursor: &Cursor,
+        subscriptions: &BTreeSet<String>,
+        revision: &ShareRevision,
+    ) -> StoreResult<Option<Self>> {
+        // Older schemes inferred account identities. Never revive those or
+        // evidence from deleted or reassigned snapshots.
+        if cursor.version < 2
+            || cursor.version > CURSOR_VERSION
+            || cursor.snapshot_edits != revision.snapshot_edits
+        {
+            return Ok(None);
+        }
+        if cursor.holding_previous {
+            return Ok(store
+                .previous_quota_rates::<Self>()?
+                .and_then(|old| old.retain(subscriptions)));
+        }
+        if !cursor.live {
+            return Ok(None);
+        }
+        let fits: Vec<(PlanKey, PlanFit)> = store.quota_rate_plan_fits()?.unwrap_or_default();
+        if fits.is_empty() {
+            return Ok(None);
+        }
+        let pools = store.quota_rate_pools::<Pool>()?;
+        let mut closed = BTreeMap::new();
+        for pool in &pools {
+            let windows = store.quota_rate_closed_windows(
+                &pool.id,
+                TimeRange {
+                    from_ms: i64::MIN,
+                    to_ms: i64::MAX,
+                },
+            )?;
+            if !windows.is_empty() {
+                closed.insert(pool.id.clone(), windows);
+            }
+        }
+        Ok(Self {
+            snapshot_edits: cursor.snapshot_edits,
+            pools,
+            fits,
+            closed,
+        }
+        .retain(subscriptions))
+    }
+
+    /// A removed account may have contributed to a shared plan. Invalidate
+    /// those fits too, without blanking unrelated subscriptions.
+    fn retain(mut self, subscriptions: &BTreeSet<String>) -> Option<Self> {
+        let mut removed = BTreeSet::new();
+        self.pools.retain(|pool| {
+            if subscriptions.contains(&pool.subscription) {
+                return true;
+            }
+            self.closed.remove(&pool.id);
+            removed.extend(pool.plans.iter().map(|span| PlanKey::new(pool, &span.plan)));
+            false
+        });
+        self.fits.retain(|(key, _)| !removed.contains(key));
+        self.fits
+            .iter()
+            .any(|(_, f)| !f.members_changed && f.rate.status == QuotaRateStatus::Ready)
+            .then_some(self)
+    }
 }
 
 fn eligible(snapshot: &QuotaSnapshot) -> bool {
@@ -633,14 +716,15 @@ pub fn subscription_ids(ctx: &Ctx<'_>) -> BTreeSet<String> {
 }
 
 pub fn has_history(store: &Store) -> StoreResult<bool> {
-    Ok(store
-        .kv_get::<Cursor>(CURSOR)?
-        .is_none_or(|cursor| !cursor.live || cursor.version != CURSOR_VERSION))
+    Ok(store.kv_get::<Cursor>(CURSOR)?.is_none_or(|cursor| {
+        !cursor.live || cursor.holding_previous || cursor.version != CURSOR_VERSION
+    }))
 }
 
 pub fn needs_evidence_replay(ctx: &Ctx<'_>, snapshot_edits: i64) -> StoreResult<bool> {
     Ok(ctx.store.kv_get::<Cursor>(CURSOR)?.is_none_or(|cursor| {
         !cursor.live
+            || cursor.holding_previous
             || cursor.version != CURSOR_VERSION
             || cursor.snapshot_edits != snapshot_edits
             || cursor.subscriptions != subscription_ids(ctx)
@@ -679,6 +763,7 @@ pub fn stored_fit_schedule(
     Ok(cursor
         .filter(|cursor| {
             cursor.live
+                && !cursor.holding_previous
                 && cursor.version == CURSOR_VERSION
                 && cursor.shared_unknown_initialized
                 && cursor.fit_version == FIT_VERSION
@@ -698,19 +783,26 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
     store.quota_rate_transaction(|| {
         let revision = store.quota_rate_revision()?;
         let subscriptions = subscription_ids(ctx);
-        let saved = store.kv_get::<Cursor>(CURSOR)?;
+        let mut saved = store.kv_get::<Cursor>(CURSOR)?;
         let rebuilding = saved.as_ref().is_some_and(|cursor| {
             cursor.version != CURSOR_VERSION
                 || cursor.subscriptions != subscriptions
                 || cursor.snapshot_edits != revision.snapshot_edits
         });
-        let mut cursor = if let Some(cursor) = saved.filter(|_| !rebuilding) {
+        let mut cursor = if let Some(cursor) = saved.take_if(|_| !rebuilding) {
             cursor
         } else {
-            if rebuilding {
+            let mut holding_previous = false;
+            if let Some(old) = saved.as_ref() {
+                let previous = PreviousRates::capture(store, old, &subscriptions, &revision)?;
                 store.clear_quota_rate_evidence()?;
+                if let Some(previous) = previous {
+                    store.save_previous_quota_rates(&previous)?;
+                    holding_previous = true;
+                }
             }
             Cursor {
+                holding_previous,
                 version: CURSOR_VERSION,
                 head: store.quota_rate_snapshot_head()?,
                 position: (i64::MIN, 0),
@@ -732,7 +824,7 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
             changed: rebuilding,
             ..Progress::default()
         };
-        let mut cursor_changed = !page.is_empty();
+        let mut cursor_changed = rebuilding || !page.is_empty();
         let was_live = cursor.live;
         if !cursor.shared_unknown_initialized {
             // Reuse B91's stored rises and attribution buckets on upgrade.
@@ -813,8 +905,14 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
         if was_live {
             invalidated |= fits.preview_drift(ctx, &pools, &changes.rises, &revision)?;
         }
+        // A new live snapshot can arrive between every paced batch. Once
+        // caught up, fitting must not wait for a quiet period.
+        let caught_up = page.is_empty()
+            || (was_live
+                && (page.len() < limit as usize
+                    || cursor.position.1 == store.quota_rate_snapshot_head()?));
         progress.fitted = cursor.live
-            && page.is_empty()
+            && caught_up
             && fits.fit_next(ctx, &mut pools, &mut changes.pools, &revision)?;
         for id in changes.pools {
             if let Some(pool) = pools.get(&id) {
@@ -826,16 +924,28 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
             cursor.tiers_wait_until = None;
             cursor_changed = true;
         }
-        progress.remaining =
-            !page.is_empty() || !cursor.live || next.is_some_and(|at| at <= ctx.now_ms);
+        progress.remaining = !caught_up || !cursor.live || next.is_some_and(|at| at <= ctx.now_ms);
         progress.next_fit_ms = next.filter(|at| *at > ctx.now_ms);
         let schedule = FitSchedule { next_ms: next };
         if cursor.fit_schedule.as_ref() != Some(&schedule) {
             cursor.fit_schedule = Some(schedule);
             cursor_changed = true;
         }
+        // The transaction publishes the new pools, windows and fits together.
+        if cursor.holding_previous && !progress.remaining {
+            store.discard_previous_quota_rates()?;
+            cursor.holding_previous = false;
+            cursor_changed = true;
+            progress.changed = true;
+            invalidated = true;
+        }
         if cursor_changed {
             store.set_quota_rate_cursor(CURSOR, &cursor)?;
+        }
+        // Intermediate training writes must not invalidate every open chart.
+        if cursor.holding_previous {
+            progress.changed = rebuilding;
+            return Ok(progress);
         }
         store.bump_quota_rate_revision(progress.fitted || invalidated, progress.changed)?;
         progress.changed |= progress.fitted || invalidated;
@@ -1193,12 +1303,14 @@ fn learn(
 
 pub fn weights(store: &Store) -> StoreResult<Vec<QuotaModelWeight>> {
     store.read_snapshot(|| {
-        let fits = PlanFits::load(store)?;
-        Ok(store
-            .quota_rate_pools::<Pool>()?
+        let published = read::Published::load(store)?;
+        Ok(published
+            .pools
             .iter()
             .flat_map(|pool| {
-                fits.get(pool, pool.plan())
+                published
+                    .fits
+                    .get(pool, pool.plan())
                     .into_iter()
                     .flat_map(|fit| fit.weights.rows(&pool.id))
             })

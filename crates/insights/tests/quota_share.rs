@@ -230,6 +230,169 @@ fn train_on_plan(
     }
 }
 
+fn restore_v2_cursor(fixture: &mut Fixture) {
+    let mut cursor: serde_json::Value = fixture.store.kv_get("quota_rate:cursor").unwrap().unwrap();
+    cursor["version"] = 2.into();
+    cursor.as_object_mut().unwrap().remove("holding_previous");
+    fixture.store.kv_set("quota_rate:cursor", &cursor).unwrap();
+}
+
+#[test]
+fn upgrade_serves_one_generation_through_restarts_and_publishes_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("quota.db");
+    let mut fixture = Fixture::new();
+    fixture.store = tokencup_store::Store::open(&db).unwrap();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train(&mut fixture, START, 12, false);
+    let now = START + 4 * DAY;
+    drain(&fixture, now, 32);
+    let time = range(START, now);
+    let cache = Cache::default();
+    let total = |f: &Fixture| {
+        cache
+            .read(&f.ctx(now), time, QuotaShareGroup::Total, None, None)
+            .unwrap()
+    };
+    let before = total(&fixture);
+    assert!(sum(&before) > 0.);
+    let models = weights(&fixture.store).unwrap();
+    assert!(!models.is_empty());
+    let groups = [
+        QuotaShareGroup::Session,
+        QuotaShareGroup::Model,
+        QuotaShareGroup::Day,
+        QuotaShareGroup::Project,
+    ];
+    let earlier = groups.map(|group| read(&fixture, time, group, None));
+    restore_v2_cursor(&mut fixture);
+    let first = advance(&fixture.ctx(now), 2).unwrap();
+    assert!(first.changed && first.remaining);
+    let held = total(&fixture);
+    assert_eq!(held.recalculating, Some(true));
+    assert_eq!(held.rows, before.rows);
+    assert_eq!(held.pools, before.pools);
+    // A new writer and cold caches must see the same results as the original reader.
+    drop(fixture.store);
+    fixture.store = tokencup_store::Store::open(&db).unwrap();
+    for (group, old) in groups.into_iter().zip(earlier) {
+        let fresh = read(&fixture, time, group, None);
+        assert_eq!(fresh.rows, old.rows);
+        assert_eq!(fresh.recalculating, Some(true));
+    }
+    assert_eq!(weights(&fixture.store).unwrap(), models);
+    let last = fixture.store.quota_rate_revision().unwrap();
+    usage(
+        &mut fixture,
+        "during-replay",
+        Harness::Codex,
+        "gpt-main",
+        now - HOUR,
+        2.,
+    );
+    assert!(visibility(&fixture.ctx(now), &last).unwrap().1);
+    let updated = total(&fixture);
+    assert!(sum(&updated) > sum(&before));
+    let start = Instant::now();
+    for _ in 0..25 {
+        assert_eq!(
+            read(&fixture, time, QuotaShareGroup::Total, None).rows,
+            updated.rows
+        );
+    }
+    eprintln!(
+        "quota replay: mean uncached read {:?}",
+        start.elapsed() / 25
+    );
+    for _ in 0..32 {
+        let step = advance(&fixture.ctx(now), 2).unwrap();
+        if !step.remaining {
+            assert!(step.changed);
+            break;
+        }
+        assert!(!step.changed);
+        assert!(std::sync::Arc::ptr_eq(&updated, &total(&fixture)));
+        assert_eq!(weights(&fixture.store).unwrap(), models);
+        let rev = fixture.store.quota_rate_revision().unwrap();
+        let head = fixture.store.quota_rate_snapshot_head().unwrap();
+        assert!(stored_fit_schedule(&fixture.ctx(now), &rev, head)
+            .unwrap()
+            .is_none());
+    }
+    let after = total(&fixture);
+    assert_eq!(after.recalculating, None);
+    assert_eq!(after.rows, updated.rows);
+    assert!(fixture
+        .store
+        .kv_json("quota_rate:previous")
+        .unwrap()
+        .is_none());
+    let steady = advance(&fixture.ctx(now), 2).unwrap();
+    assert!(!steady.changed && !steady.remaining && steady.snapshots == 0);
+}
+
+#[test]
+fn replay_keeps_existing_subscriptions_on_addition_but_drops_removed_accounts() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train(&mut fixture, START, 12, false);
+    let now = START + 4 * DAY;
+    drain(&fixture, now, 32);
+    let view = |f: &Fixture| read(f, range(START, now), QuotaShareGroup::Total, None);
+    let before = view(&fixture);
+    subscription(&mut fixture, Harness::Claude, SECOND_ACCOUNT);
+    advance(&fixture.ctx(now), 1).unwrap();
+    assert_eq!(view(&fixture).rows, before.rows);
+    assert_eq!(view(&fixture).recalculating, Some(true));
+    fixture.settings.subscriptions.pop();
+    advance(&fixture.ctx(now), 1).unwrap();
+    assert_eq!(view(&fixture).rows, before.rows);
+    assert_eq!(view(&fixture).recalculating, Some(true));
+    fixture.settings.subscriptions.remove(0);
+    advance(&fixture.ctx(now), 1).unwrap();
+    assert!(view(&fixture).pools.is_empty());
+    assert!(weights(&fixture.store).unwrap().is_empty());
+    assert_eq!(view(&fixture).recalculating, None);
+}
+
+#[test]
+fn continuous_snapshots_cannot_starve_publication_and_rekeys_discard_the_old_fit() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train(&mut fixture, START, 12, false);
+    let now = START + 4 * DAY;
+    drain(&fixture, now, 32);
+    let view = |f: &Fixture| read(f, range(START, now), QuotaShareGroup::Total, None);
+    restore_v2_cursor(&mut fixture);
+    assert!(advance(&fixture.ctx(now), 32).unwrap().remaining);
+    assert_eq!(view(&fixture).recalculating, Some(true));
+    weekly(&mut fixture, now - MINUTE, 65., START + WEEK);
+    let live = advance(&fixture.ctx(now), 1).unwrap();
+    assert!(live.fitted && live.changed && !live.remaining);
+    let after = view(&fixture);
+    assert_eq!(after.recalculating, None);
+    assert_eq!(after.pools[0].used_percent_now, Some(65.));
+
+    agy_weekly(&mut fixture, "default", now, 2., START + WEEK);
+    restore_v2_cursor(&mut fixture);
+    advance(&fixture.ctx(now), 1).unwrap();
+    assert_eq!(view(&fixture).recalculating, Some(true));
+    assert_eq!(
+        fixture
+            .store
+            .rekey_legacy_antigravity_quota(SECOND_ACCOUNT)
+            .unwrap(),
+        1
+    );
+    assert_eq!(view(&fixture).recalculating, None);
+    advance(&fixture.ctx(now), 1).unwrap();
+    assert!(fixture
+        .store
+        .kv_json("quota_rate:previous")
+        .unwrap()
+        .is_none());
+}
+
 #[test]
 fn noisy_integer_rises_recover_rates_and_weights() {
     let mut fixture = Fixture::new();
@@ -921,6 +1084,21 @@ fn assert_independent_closed_window_bounds(plan: Option<&str>) {
     );
     assert!((account_total(&closed, &first) - account_total(&open, &first)).abs() < 1e-9);
     assert_eq!(account_total(&closed, &second), 0.0);
+    // Both accounts move into the next week. The previously closed week
+    // must remain bounded even before replay reaches its reset.
+    for key in [ACCOUNT, SECOND_ACCOUNT] {
+        account_week(&mut fixture, key, reset + MINUTE, 0., reset + WEEK, plan);
+    }
+    let now = reset + HOUR;
+    drain(&fixture, now, 8);
+    let weekly_view = |f: &Fixture| read(f, range(START, now), QuotaShareGroup::Session, None);
+    let before = weekly_view(&fixture);
+    assert_eq!(account_total(&before, &second), 0.);
+    restore_v2_cursor(&mut fixture);
+    advance(&fixture.ctx(now), 1).unwrap();
+    let during = weekly_view(&fixture);
+    assert_eq!(during.recalculating, Some(true));
+    assert_eq!(during.rows, before.rows);
 }
 
 #[test]

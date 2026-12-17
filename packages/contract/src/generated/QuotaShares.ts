@@ -7,6 +7,10 @@ import type { QuotaShareRow } from "./QuotaShareRow";
  */
 export type QuotaShares = { 
 /**
+ * The previous rates remain visible while replacement rates are computed.
+ */
+recalculating?: boolean, 
+/**
  * Every pool in scope, learning ones included (so the UI can say "还在学习").
  */
 pools: Array<QuotaSharePool>, 

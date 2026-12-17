@@ -47,7 +47,11 @@ pub(super) struct PlanFits(BTreeMap<PlanKey, PlanFit>, Option<i64>);
 impl PlanFits {
     pub(super) fn load(store: &Store) -> StoreResult<Self> {
         let rows = store.quota_rate_plan_fits::<Vec<(PlanKey, PlanFit)>>()?;
-        let mut fits = Self(rows.into_iter().flatten().collect(), None);
+        Ok(Self::from_rows(rows.unwrap_or_default()))
+    }
+
+    pub(super) fn from_rows(rows: Vec<(PlanKey, PlanFit)>) -> Self {
+        let mut fits = Self(rows.into_iter().collect(), None);
         for (key, fit) in &mut fits.0 {
             if fit.version < FIT_VERSION {
                 fit.weights.read_folded();
@@ -56,7 +60,7 @@ impl PlanFits {
                 fit.fast_at_standard_until = official::fast_at_standard_until(vendor, plan);
             }
         }
-        Ok(fits)
+        fits
     }
 
     /// Keep earlier Codex fits in use until the requests behind them are marked.

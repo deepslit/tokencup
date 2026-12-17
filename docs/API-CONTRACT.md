@@ -6,6 +6,10 @@ Regenerate types with `pnpm contract` after any change in `crates/model`.
 
 Conventions: epoch-ms timestamps, USD amounts, camelCase fields, snake_case enum values.
 
+## Quota estimates during upgrades
+
+`get_quota_shares` returns `recalculating?: boolean` on `QuotaShares`. When true, estimates use the previous completed rates and current usage while the replacement is built. `get_quota_weights` uses the same rates. The existing `quota-shares://updated` event signals the switch. Missing means no previous rates are in use.
+
 ## Live output (prelaunch)
 
 `LiveStats.outputByHarness?` lists local tools with positive output in the same trailing 60 seconds as `outputTokensPerSec`. Each `LiveOutput` has `harness`, a distinct contributing session count `sessions`, the possibly fractional `outputTokens` allocated to this window, and the latest contributing event's `lastOutputMs`. Their summed output divided by 60 equals the main reading before rounding. Absence of this field means no breakdown is available. An empty list means the window contains no recorded output.

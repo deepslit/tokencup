@@ -8,10 +8,42 @@ use tokencup_model::{
 use tokencup_store::quota_share::{kind_name, ClosedWindow, ShareRevision};
 use tokencup_store::{Store, StoreResult, SubscriptionRoute};
 
-use super::{known_plan, learning, AttributionInputs, PlanFit, PlanFits, PlanSpan, Pool, HOUR};
+use super::{
+    known_plan, learning, AttributionInputs, PlanFit, PlanFits, PlanSpan, Pool, PreviousRates, HOUR,
+};
 use crate::peers::Peers;
 use crate::subscription::{covering_subscription, subscription_account};
 use crate::Ctx;
+
+/// All share consumers must see the same generation inside their read snapshot.
+pub(super) struct Published {
+    pub(super) pools: Vec<Pool>,
+    pub(super) fits: PlanFits,
+    closed: Option<BTreeMap<String, Vec<ClosedWindow>>>,
+}
+
+impl Published {
+    pub(super) fn load(store: &Store) -> StoreResult<Self> {
+        if let Some(previous) = store.previous_quota_rates::<PreviousRates>()? {
+            if previous.snapshot_edits == store.quota_rate_revision()?.snapshot_edits
+                && store
+                    .kv_get::<super::Cursor>(super::CURSOR)?
+                    .is_some_and(|c| c.holding_previous)
+            {
+                return Ok(Self {
+                    pools: previous.pools,
+                    fits: PlanFits::from_rows(previous.fits),
+                    closed: Some(previous.closed),
+                });
+            }
+        }
+        Ok(Self {
+            pools: store.quota_rate_pools()?,
+            fits: PlanFits::load(store)?,
+            closed: None,
+        })
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct Query {
@@ -124,6 +156,7 @@ fn usage_changed(store: &Store, after: i64, inputs: Option<TimeRange>) -> StoreR
 
 fn read(ctx: &Ctx<'_>, query: &Query) -> StoreResult<(QuotaShares, i64, Option<TimeRange>)> {
     let mut result = QuotaShares {
+        recalculating: None,
         pools: Vec::new(),
         rows: Vec::new(),
     };
@@ -139,11 +172,15 @@ fn read(ctx: &Ctx<'_>, query: &Query) -> StoreResult<(QuotaShares, i64, Option<T
     if query.range.from_ms >= query.range.to_ms {
         return Ok((result, expires, None));
     }
-    let pools = ctx.store.quota_rate_pools::<Pool>()?;
+    let Published {
+        pools,
+        fits,
+        closed: previous,
+    } = Published::load(ctx.store)?;
+    result.recalculating = previous.is_some().then_some(true);
     if pools.is_empty() {
         return Ok((result, expires, None));
     }
-    let fits = PlanFits::load(ctx.store)?;
     let inputs = AttributionInputs::load(ctx)?;
     let requested = query.scope.subscription.as_deref().and_then(|id| {
         inputs.settings.iter().find(|sub| sub.id == id).or_else(|| {
@@ -182,7 +219,18 @@ fn read(ctx: &Ctx<'_>, query: &Query) -> StoreResult<(QuotaShares, i64, Option<T
             continue;
         };
         let open = pool.open_range(ctx.now_ms);
-        let mut closed = ctx.store.quota_rate_closed_windows(&pool.id, query.range)?;
+        let mut closed = match &previous {
+            Some(all) => all
+                .get(&pool.id)
+                .into_iter()
+                .flatten()
+                .filter(|w| {
+                    w.range.to_ms > query.range.from_ms && w.range.from_ms < query.range.to_ms
+                })
+                .copied()
+                .collect(),
+            None => ctx.store.quota_rate_closed_windows(&pool.id, query.range)?,
+        };
         if let Some(window) = pool.expired_window(ctx.now_ms).filter(|window| {
             window.range.to_ms > query.range.from_ms && window.range.from_ms < query.range.to_ms
         }) {
@@ -661,7 +709,7 @@ pub fn visibility(ctx: &Ctx<'_>, previous: &ShareRevision) -> StoreResult<(Share
         {
             return Ok((revision, false));
         }
-        let fits = PlanFits::load(ctx.store)?;
+        let Published { pools, fits, .. } = Published::load(ctx.store)?;
         if !fits.any_ready() {
             return Ok((revision, false));
         }
@@ -672,7 +720,6 @@ pub fn visibility(ctx: &Ctx<'_>, previous: &ShareRevision) -> StoreResult<(Share
             return Ok((revision, true));
         }
         let inputs = AttributionInputs::load(ctx)?;
-        let pools = ctx.store.quota_rate_pools::<Pool>()?;
         let mut filters = Vec::new();
         for pool in &pools {
             if let Some(sub) = inputs

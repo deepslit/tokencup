@@ -188,6 +188,10 @@ pub struct QuotaShareRow {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct QuotaShares {
+    /// The previous rates remain visible while replacement rates are computed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recalculating: Option<bool>,
     /// Every pool in scope, learning ones included (so the UI can say "还在学习").
     pub pools: Vec<QuotaSharePool>,
     /// Only keys with at least one share; keys without (API-key usage, learning pools) are absent.
