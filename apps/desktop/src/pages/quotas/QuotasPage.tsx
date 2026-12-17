@@ -74,7 +74,7 @@ export function QuotasPage() {
   }, [restGroups, keys]);
   const vendorName = (v: string) => (v === "other" ? t("models.otherVendor") : vendorMeta(v).name);
   const groupHead = (vendor: string, count: number) => (
-    <div className="col-span-12 mt-2 flex items-center gap-2.5 px-1">
+    <div className="tc-group-head col-span-12 mt-2 flex items-center gap-2.5 px-1">
       <VendorMark vendor={vendor} size={22} />
       <span className="font-display text-[15px] text-ink">{vendorName(vendor)}</span>
       <span className="text-[12px] text-ink-3">{t("quotas.accounts", { count })}</span>
@@ -339,7 +339,7 @@ export function AccountCard({ v, title, index, network, hidden = false }: { v: Q
     update({ hiddenAccounts: withHidden(settings.hiddenAccounts, v, !hidden) });
   };
   return (
-    <Card eager={index <= 2} index={index} className={cn("col-span-12 lg:col-span-6", (hidden || stale) && "opacity-70", signedOut && "[filter:saturate(0.4)_opacity(0.72)]")} glow={[{ tone: index % 2 ? "coral" : "violet", className: "-right-20 -top-24", size: 300 }]}>
+    <Card eager={index <= 2} index={index} className={cn("tc-account col-span-12 lg:col-span-6", (hidden || stale) && "opacity-70", signedOut && "[filter:saturate(0.4)_opacity(0.72)]")} glow={[{ tone: index % 2 ? "coral" : "violet", className: "-right-20 -top-24", size: 300 }]}>
       {/* the buttons wrap below the name on a narrow card instead of squeezing it to nothing */}
       <header className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <VendorMark vendor={vendorOf(v)} size={40} />
@@ -475,7 +475,7 @@ export function AccountCard({ v, title, index, network, hidden = false }: { v: Q
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">{s.windows.map((w, i) => ring(w, i, false))}</div>
+          <div className="tc-rings grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">{s.windows.map((w, i) => ring(w, i, false))}</div>
         )}
       </div>
 

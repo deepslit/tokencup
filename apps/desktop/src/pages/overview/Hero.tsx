@@ -173,6 +173,7 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
             label={`${t("share.chartQuota")} · ${poolLabel(t, pool ?? undefined)}`}
             describe={(p) => fmtShare(shareAt(p.tsMs))}
             height={144}
+            fill
             value={(p) => shareAt(p.tsMs)}
             formatX={formatX}
             formatY={(v) => `${v >= 10 ? Math.round(v) : v.toFixed(1)}%`}
@@ -188,6 +189,7 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
             label={t(isToday ? "overview.spendToday" : "overview.spendRange")}
             describe={(p) => `${usd(p.costUsd)} · ${t("overview.chartPoint", { tokens: int(p.tokens), requests: int(p.requests) })}`}
             height={144}
+            fill
             formatX={formatX}
             formatY={(v) => usd(v, { compact: true, decimals: v >= 10 || v === 0 ? 0 : v >= 0.1 ? 1 : 3 })}
             tooltip={tip}

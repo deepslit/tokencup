@@ -28,6 +28,7 @@ export function BxCard({ role, span, light, q, scope, children, foot, className 
   const style = { "--at": light.at, "--hp": light.hp, ...(light.at2 ? { "--at2": light.at2 } : {}) } as CSSProperties;
   return (
     <section className={cn("ccp-card bx-card pl-enter", `bx-${role}`, SPAN[span], className)} style={style}>
+      <span aria-hidden="true" className="tc-rim hidden" />
       <div className="flex min-h-[24px] items-center justify-between gap-3">
         <h2 className="bx-q">{q}</h2>
         {scope != null && (typeof scope === "string" ? <span className="bx-scope">{scope}</span> : scope)}

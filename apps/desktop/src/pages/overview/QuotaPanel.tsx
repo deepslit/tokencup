@@ -160,7 +160,7 @@ export function QuotaPanel({ views, failed }: { views: QuotaView[] | undefined; 
 /** A per-model limit that really blocks that model: "Opus 每周 5%" (what is left), one small red line. */
 function AlertLine({ w, label, className = "" }: { w: QuotaWindow; label: string; className?: string }) {
   return (
-    <span className={`num block text-[11.5px] text-[var(--bad)] ${className}`}>
+    <span className={`tc-quota-alert num block text-[11.5px] text-[var(--bad)] ${className}`}>
       {label} {leftShown(w)}%
     </span>
   );

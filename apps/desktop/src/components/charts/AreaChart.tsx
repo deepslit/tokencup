@@ -16,7 +16,8 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
   data,
   label,
   describe,
-  height = 160,
+  height: minHeight = 160,
+  fill = false,
   value = (p) => (p as unknown as SeriesPoint).costUsd,
   formatX,
   formatY,
@@ -29,6 +30,8 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
   label: string;
   describe?: (p: T) => string;
   height?: number;
+  /** grow with the container; `height` is then the minimum */
+  fill?: boolean;
   value?: (p: T) => number;
   formatX: (ms: number, i: number) => string | null;
   formatY: (v: number) => string;
@@ -40,7 +43,8 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
   dashedBefore?: number | null;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { width } = useElementSize(ref);
+  const { width, height: panelHeight } = useElementSize(ref);
+  const height = fill ? Math.max(minHeight, Math.floor(panelHeight)) : minHeight;
   const { t } = useTranslation();
   const [selected, setSelected] = useState<{ i: number; ts: number } | null>(null);
   const gid = useId();
@@ -111,7 +115,7 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
   };
 
   return (
-    <div ref={ref} className="tc-area-chart relative w-full rounded-lg select-none" style={{ height }}
+    <div ref={ref} className={`tc-area-chart relative w-full rounded-lg select-none${fill ? " tc-area-fill" : ""}`} style={fill ? { minHeight } : { height }}
       role={focusable ? "slider" : "img"} tabIndex={focusable ? 0 : undefined}
       aria-label={label} aria-valuemin={focusable ? 1 : undefined} aria-valuemax={focusable ? geo.liveCount : undefined}
       aria-valuenow={focusable ? index + 1 : undefined} aria-valuetext={detail}
@@ -119,7 +123,7 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
       onFocus={(e) => { if (focusable && e.currentTarget.matches(":focus-visible")) select(index); }}
       onBlur={() => setSelected(null)} onKeyDown={focusable ? onKey : undefined}>
       {width > 0 && (
-        <svg width={width} height={height} className="overflow-visible" aria-hidden
+        <svg width={width} height={height} className={fill ? "absolute inset-0 overflow-visible" : "overflow-visible"} aria-hidden
           onPointerMove={move} onPointerDown={move}
           onPointerLeave={(e) => { if (e.pointerType !== "touch") setSelected(null); }}
         >
@@ -179,6 +183,7 @@ export function AreaChart<T extends { tsMs: number } = SeriesPoint>({
           <g clipPath={geo.split != null ? `url(#${gid}-after)` : undefined}>
           <path d={geo.ln} fill="none" stroke="var(--chart-line)" strokeWidth={6} strokeOpacity={0.1} strokeLinecap="round" strokeLinejoin="round" />
           <motion.path
+            className="tc-line"
             d={geo.ln}
             fill="none"
             stroke="var(--chart-line)"
