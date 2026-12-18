@@ -49,6 +49,73 @@ fn estimates_only_the_closest_earlier_version_and_preserves_suffix_rules() {
     );
 }
 
+const HELIUM: &[u8] = include_bytes!("../../../fixtures/pricing/helium-litellm.json");
+
+#[test]
+fn helium_has_standard_gemini_rates_and_vertex_is_only_a_fallback() {
+    let table = PriceTable::from_litellm(HELIUM).unwrap();
+    let agy = Harness::Antigravity;
+    assert_eq!(table.lookup(agy, "gemini-test").unwrap().1.input, 3.0);
+    assert!(table.lookup(agy, "claude-test").is_none());
+    assert!(table.lookup(agy, "gemini-relay").is_none());
+    for prices in [table, PriceTable::bundled()] {
+        for effort in ["low", "medium", "high", "xhigh"] {
+            let (id, price) = prices
+                .lookup(agy, &format!("gemini-helium-{effort}"))
+                .unwrap();
+            assert_eq!(id, "gemini-helium");
+            assert_eq!(
+                (price.input, price.output, price.cache_read),
+                (1.5, 7.5, 0.075)
+            );
+        }
+    }
+}
+
+#[test]
+fn raw_supplements_a_lagging_cdn_only_for_pending_public_models() {
+    use CatalogSource::*;
+    let mut schedule = Schedule::default();
+    let mut fake = Fake {
+        calls: vec![],
+        primary: Ok(PRIMARY),
+        cdn: Ok(BACKUP),
+        raw: Ok(HELIUM),
+    };
+    let refresh = |fake: &mut Fake, schedule: &Schedule, now| {
+        fake.calls.clear();
+        tokencup_pricing::fetch_snapshot_for(true, now, fake, schedule.pending_public(now))
+            .unwrap()
+            .rows
+    };
+    schedule.observe(Harness::Codex, "private-fixture".into(), 10, 10);
+    schedule.observe(Harness::Claude, "claude-opus-5-6".into(), 10, 10);
+    refresh(&mut fake, &schedule, 10);
+    assert_eq!(fake.calls, [ModelsDev, LiteLlmCdn]);
+    schedule.observe(Harness::Antigravity, "gemini-helium-high".into(), 10, 10);
+    schedule.attempted(10);
+    let rows = refresh(&mut fake, &schedule, 10);
+    assert_eq!(fake.calls, [ModelsDev, LiteLlmCdn, LiteLlmRaw]);
+    assert!(rows
+        .lookup(Harness::Antigravity, "gemini-helium-high")
+        .is_some());
+    assert_eq!(
+        rows.lookup(Harness::Codex, "gpt-6.3-astra")
+            .unwrap()
+            .1
+            .input,
+        8.0
+    );
+    refresh(&mut fake, &schedule, 10 + DAY_MS);
+    assert_eq!(fake.calls, [ModelsDev, LiteLlmCdn]);
+    fake.raw = Err(PriceError::Offline);
+    let rows = refresh(&mut fake, &schedule, 10);
+    assert!(rows.lookup(Harness::Claude, "claude-opus-5-6").is_some());
+    fake.cdn = Err(PriceError::Offline);
+    refresh(&mut fake, &schedule, 10);
+    assert_eq!(fake.calls, [ModelsDev, LiteLlmCdn, LiteLlmRaw]);
+}
+
 struct Fake {
     calls: Vec<CatalogSource>,
     primary: Result<&'static [u8], PriceError>,

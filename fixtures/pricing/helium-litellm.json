@@ -1,0 +1,13 @@
+{
+  "vertex_ai/gemini-helium": {
+    "input_cost_per_token": 0.0000015,
+    "output_cost_per_token": 0.0000075,
+    "cache_read_input_token_cost": 0.000000075,
+    "input_cost_per_token_priority": 0.0000027
+  },
+  "vertex_ai/gemini-test": { "input_cost_per_token": 0.000009, "output_cost_per_token": 0.000045 },
+  "gemini/gemini-test": { "input_cost_per_token": 0.000003, "output_cost_per_token": 0.000015 },
+  "vertex_ai/claude-test": { "input_cost_per_token": 0.000001, "output_cost_per_token": 0.000005 },
+  "relay/gemini-relay": { "input_cost_per_token": 0.000001, "output_cost_per_token": 0.000005 },
+  "openai/gpt-6.3-astra": { "input_cost_per_token": 0.000099, "output_cost_per_token": 0.000099 }
+}

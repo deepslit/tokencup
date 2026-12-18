@@ -20,7 +20,8 @@ impl PriceTable {
         let mut table = Self::default();
         // Native rows win over namespaced rows, which may carry relay rates.
         let mut rows = raw.into_iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(id, _)| id.contains('/'));
+        // Use Vertex AI's standard Gemini rates only after direct Google rows.
+        rows.sort_by_key(|(id, _)| (id.starts_with("vertex_ai/"), id.contains('/')));
         for (id, entry) in rows {
             let Some(fields) = entry.as_object() else {
                 continue;
@@ -43,6 +44,9 @@ impl PriceTable {
                 Some((vendor, model)) => {
                     let vendor = match vendor {
                         "gemini" => "google",
+                        "vertex_ai" if model.starts_with("gemini-") && !model.contains('/') => {
+                            "google"
+                        }
                         "moonshot" => "moonshotai",
                         "zai" => "zhipuai",
                         "dashscope" => "alibaba",

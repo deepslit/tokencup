@@ -14,6 +14,10 @@
   "gemini-4-neon-low": "gemini-4-neon",
   "gemini-4-neon-medium": "gemini-4-neon",
   "gemini-4-neon-xhigh": "gemini-4-neon",
+  "gemini-helium-high": "gemini-helium",
+  "gemini-helium-low": "gemini-helium",
+  "gemini-helium-medium": "gemini-helium",
+  "gemini-helium-xhigh": "gemini-helium",
   "k3": "kimi-k3",
   "k3.1-pro": "kimi-k3.1-pro"
 }

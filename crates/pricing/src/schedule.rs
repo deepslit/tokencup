@@ -52,6 +52,17 @@ impl Schedule {
         )
     }
 
+    /// Models still in the first day's retry window. Keep private IDs out of
+    /// the public catalog fallback decision. No model IDs leave the device.
+    pub fn pending_public(&self, now: i64) -> impl Iterator<Item = (Harness, &str)> {
+        self.pending
+            .iter()
+            .filter(move |((_, model), pending)| {
+                pending.until_ms > now && crate::PriceTable::vendor(model).is_some()
+            })
+            .map(|((harness, model), _)| (*harness, model.as_str()))
+    }
+
     pub fn attempted(&mut self, now: i64) {
         self.last_attempt_ms = Some(now);
         self.pending.retain(|_, pending| pending.until_ms > now);
