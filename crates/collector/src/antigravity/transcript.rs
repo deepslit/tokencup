@@ -332,14 +332,42 @@ impl Transcript {
     }
 }
 
-pub(super) fn read_steps(paths: &[PathBuf]) -> io::Result<BTreeMap<u64, Step>> {
+pub(super) fn read_steps(
+    paths: &[PathBuf],
+    stop: &mut impl FnMut() -> bool,
+) -> io::Result<BTreeMap<u64, Step>> {
     let mut transcript = Transcript::default();
-    if !transcript.update(paths)? {
-        return Err(io::Error::other(
-            "Antigravity transcript exceeds read budget",
-        ));
+    // Wrapped needs the complete transcript, while the regular collector
+    // intentionally processes one bounded batch per sync. Resume at the
+    // checkpoint without rereading the prefix. Never spin on deferred I/O.
+    let mut previous = (0, 0);
+    loop {
+        if stop() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if transcript.update(paths)? {
+            break;
+        }
+        let progress = if let Some(flat) = &transcript.flat {
+            (0, flat.byte_offset)
+        } else {
+            (
+                transcript.chunks.len(),
+                transcript.chunk_progress.as_ref().map_or(0, |p| p.2),
+            )
+        };
+        if progress <= previous {
+            return Err(io::Error::other("Antigravity transcript read deferred"));
+        }
+        previous = progress;
+        std::thread::yield_now();
     }
-    Ok(transcript.steps())
+    let partial = transcript.tail.partial();
+    insert_step(
+        &mut transcript.steps,
+        partial.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(partial),
+    );
+    Ok(transcript.steps)
 }
 
 fn insert_step(steps: &mut BTreeMap<u64, Step>, line: &[u8]) {

@@ -1,7 +1,7 @@
 import { missingCommand } from "@/lib/queryPolicy";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { COMMANDS, EVENTS, type AppSettings, type DataSource, type DeviceInfo, type HistorySource, type LiveSession, type UsageUpdated, type WrappedAgentInsights, type YearWrapped } from "@tokencup/contract";
+import { COMMANDS, EVENTS, type AppSettings, type DataSource, type DeviceInfo, type HistorySource, type LiveSession, type UsageUpdated, type WrappedAgentInsights, type WrappedProgress, type YearWrapped } from "@tokencup/contract";
 
 /** Commands this backend answered "not found" for: not invoked again this run (the binary does not change under us). */
 const missing = new Set<string>();
@@ -87,6 +87,7 @@ export const tauriSource: DataSource = {
   onQuotaSharesUpdated: (cb) => listen(EVENTS.quotaSharesUpdated, () => cb()),
   onSettingsChanged: (cb) => listen<AppSettings>(EVENTS.settingsChanged, (e) => cb(e.payload)),
   onWrappedAgentImported: (cb) => listen<WrappedAgentInsights>(EVENTS.wrappedAgentImported, (e) => cb(e.payload)),
+  onWrappedProgress: (cb) => listen<WrappedProgress>(EVENTS.wrappedProgress, (e) => cb(e.payload)),
   onWrappedUpdated: (cb) => listen<YearWrapped>(EVENTS.wrappedUpdated, (e) => cb(e.payload)),
   onNavigate: (cb) => listen<string>(EVENTS.navigate, (e) => cb(e.payload)),
   getLiveSessions: () => invoke(COMMANDS.getLiveSessions),

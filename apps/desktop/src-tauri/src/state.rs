@@ -63,6 +63,7 @@ pub struct AppState {
     pub live_sessions: RwLock<Vec<LiveSession>>,
     pub live_session_updates: mpsc::Sender<live_sessions::Request>,
     pub wrapped: Mutex<wrapped::WrappedState>,
+    pub wrapped_visibility: Arc<tokencup_wrapped::ScanVisibility>,
     pub providers: providers::ProviderRuntime,
     pub(crate) devices: DeviceSync,
     // Serialize resolved Claude rekeys with login and backfill writes.
@@ -196,6 +197,7 @@ impl AppState {
                 live_sessions: RwLock::default(),
                 live_session_updates,
                 wrapped: Mutex::default(),
+                wrapped_visibility: Arc::default(),
                 providers: providers::ProviderRuntime::default(),
                 devices,
                 claude_identity_revision: Mutex::default(),
@@ -680,10 +682,41 @@ pub async fn write<R: Runtime, T: Send + 'static>(
     app: AppHandle<R>,
     change: impl FnOnce(&mut Store) -> StoreResult<T> + Send + 'static,
 ) -> CommandResult<T> {
+    write_inner(app, change, false).await
+}
+
+pub async fn write_project<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    change: impl FnOnce(&mut Store) -> StoreResult<T> + Send + 'static,
+) -> CommandResult<T> {
+    write_inner(app, change, true).await
+}
+
+async fn write_inner<R: Runtime, T: Send + 'static>(
+    app: AppHandle<R>,
+    change: impl FnOnce(&mut Store) -> StoreResult<T> + Send + 'static,
+    projects_changed: bool,
+) -> CommandResult<T> {
     on_worker(app, move |_, state| {
+        // Serialize visibility changes with Wrapped's final fingerprint check
+        // and save. Always lock Wrapped before the writer, as in agent imports.
         let result = {
-            let mut writer = state.lock_writer()?;
-            change(&mut writer).map_err(store_error)?
+            let wrapped = projects_changed
+                .then(|| {
+                    state
+                        .wrapped
+                        .lock()
+                        .map_err(|_| "Wrapped state unavailable")
+                })
+                .transpose()?;
+            let result = {
+                let mut writer = state.lock_writer()?;
+                change(&mut writer).map_err(store_error)?
+            };
+            if let Some(mut wrapped) = wrapped {
+                wrapped.projects_changed();
+            }
+            result
         };
         state.analytics.invalidate();
         state.devices.notify_changed();

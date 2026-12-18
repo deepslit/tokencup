@@ -1,3 +1,8 @@
+/* Wrapped has fixed dark slides and pale cover badges in either app theme.
+   Only the monochrome parts of a mark should follow its local background. */
+.wb-main .ccp-mark { --logo-ink: #faf7ff; --ink-3: #ded8ec; }
+.wb-main .wb-cover-marks .ccp-mark { --logo-ink: #211a30; --ink-3: #51495e; }
+
 /* Year Wrapped — ambient animations (CSS so html[data-paused] stops them). */
 @keyframes wb-float {
   0%, 100% { transform: translateY(0); }
@@ -33,18 +38,6 @@
 }
 .wb-star { position: absolute; border-radius: 9999px; background: white; opacity: 0.5; animation: wb-twinkle 3s ease-in-out 4 backwards; }
 
-@keyframes wb-bob {
-  0%, 100% { transform: translateY(0) rotate(-4deg); }
-  50% { transform: translateY(-14px) rotate(4deg); }
-}
-.wb-bob { animation: wb-bob 1.8s ease-in-out infinite; }
-
-@keyframes wb-scan {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(250%); }
-}
-.wb-scan { animation: wb-scan 1.6s cubic-bezier(0.6, 0, 0.4, 1) infinite; }
-
 /* the slide background settles in once (was: a 14 s full-screen transform loop with a permanent layer) */
 @keyframes wb-drift {
   from { transform: translate(3%, -2%) scale(1.06); }
@@ -57,6 +50,158 @@
 .wb-main[data-back="true"] .wb-tap { cursor: w-resize; }
 
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-motion="full"]) :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-bob, .wb-scan, .wb-drift) { animation: none; }
+  html:not([data-motion="full"]) :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-drift) { animation: none; }
 }
-html[data-motion="off"] :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-bob, .wb-scan, .wb-drift) { animation: none; }
+html[data-motion="off"] :is(.wb-float, .wm-wobble, .wb-shine, .wb-star, .wb-drift) { animation: none; }
+
+/* Only animate the stage in progress. Stage lengths carry no time estimate. */
+@keyframes wb-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+.wb-progress { animation: wb-progress 1.85s ease-in-out infinite; }
+html[data-paused] .wb-progress { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .wb-progress { animation: none; }
+}
+html[data-motion="off"] .wb-progress { animation: none; }
+
+/* Theme utilities on nested currentColor SVGs can override the outer mark.
+   Pin the actual glyph color to the slide, including the light intro discs. */
+.wb-main .ccp-mark-svg, .wb-main .ccp-mark-svg > svg { color: #fff; }
+.wb-main .wb-cover-marks .ccp-mark-svg, .wb-main .wb-cover-marks .ccp-mark-svg > svg { color: #211a30; }
+.wb-main .ccp-mark-svg > svg { display: block; width: 100%; height: 100%; }
+.wb-main .ccp-mark img { opacity: 1; }
+.wb-lineup { width: 100%; min-width: 0; display: grid; gap: clamp(16px, 3.7vh, 40px); }
+.wb-lineup > *, .wb-lineup .grid > * { min-width: 0; }
+.wb-lineup h2 { font-size: clamp(30px, 4.2vw, 61px); font-weight: 700; line-height: 1.1; letter-spacing: -.035em; text-wrap: balance; overflow-wrap: anywhere; }
+.wb-lineup button { cursor: pointer; }
+.wb-winner, .wb-medal, .wb-month { background: linear-gradient(120deg, #fff2, #fff1); box-shadow: inset 0 0 0 1px #ffffff24; }
+.wb-winner { padding: clamp(20px, 5vh, 52px) 16px; border-radius: 32px; text-align: center; height: 100%; }
+.wb-lineup .wb-winner h2 { font-size: clamp(28px, 3.7vw, 48px); margin-top: 16px; }
+.wb-eyebrow, .wb-quote { font-size: clamp(15px,1.7vw,20px); color:#ffffffe0; line-height:1.6; overflow-wrap:anywhere; }
+.wb-eyebrow { margin-bottom: 12px; }
+.wb-jumbo { font-family: var(--font-display); line-height:1.08; font-size: clamp(54px, min(9vw,15vh),120px); letter-spacing:-.05em; font-variant-numeric:tabular-nums; font-weight:650; margin-block:12px; overflow-wrap:anywhere; }
+.wb-jumbo small { font-size:.36em; letter-spacing:0; }
+.wb-name { font-family:var(--font-display); font-weight:600; font-size:clamp(21px,2.7vw,34px); line-height:1.15; margin-top:8px; overflow-wrap:anywhere; }
+.wb-toggle { display:inline-flex; align-items:center; padding:4px; border-radius:9999px; background:#09041a45; border:1px solid #ffffff35; }
+.wb-toggle button { padding:8px 14px; border-radius:9999px; color:#ffffffe6; font-size:13px; letter-spacing:.01em; font-weight:600; }
+.wb-toggle button[aria-pressed="true"] { color:#170e2f; background:#fff; }
+.wb-toggle button:hover:not([aria-pressed="true"]) { background:#ffffff20; }
+.wb-tracks,.wb-eras { display:grid; gap:clamp(16px,3vh,30px); min-width:0; }
+.wb-tracks > div,.wb-eras > div { min-width:0; }
+.wb-eras { gap:clamp(9px,1.85vh,19px); font-size:14px; }
+.wb-rank { opacity:.8; font-variant-numeric:tabular-nums; width:18px; }
+.wb-track { margin-top:8px; background:#ffffff27; height:10px; border-radius:10px; position:relative; }
+.wb-track > * { display:block; height:100%; border-radius:10px; transform-origin:left; min-width:4px; }
+.wb-eras .wb-track { height:6px; margin-top:5px; }
+.wb-track span { position:absolute; }
+.wb-medal { padding:clamp(16px,2.8vh,30px) clamp(20px,2.1vw,32px); border-radius:24px; }
+.wb-month { border-radius:16px; padding:10px 14px; font-size:12px; color:#ffffffcc; }
+.wb-month b { color:white; font-size:14px; display:block; overflow-wrap:anywhere; }
+.wb-faceoff,.wb-round { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:16px; }
+.wb-faceoff div:nth-child(2) { grid-column:3; }
+.wb-faceoff i { grid-row:1; grid-column:2; font:italic 800 clamp(32px,6vw,70px)/1 var(--font-display); color:#ffe5ab; }
+.wb-lineup .wb-faceoff h2 { margin-top:10px; font-size:clamp(23px,3.6vw,44px); }
+.wb-round b { font:600 clamp(19px,2.6vw,30px)/1.2 var(--font-display); font-variant-numeric:tabular-nums; }
+.wb-round b:last-child { text-align:right; }
+.wb-round span { font-size:14px; color:#ffffffdf; }
+@media (max-width: 620px) {
+  .wb-round, .wb-faceoff { gap:6px; }
+  .wb-round span { font-size:11px; }
+  .wb-round b { font-size:16px; overflow-wrap:anywhere; }
+  .wb-toggle button { padding:7px 10px; }
+}
+
+@media (min-width: 768px) and (max-height: 740px) {
+  .wb-main[data-slide="duel"] .wb-lineup { gap: 14px; }
+  .wb-main[data-slide="duel"] .wb-lineup > .grid { gap: 12px; }
+  .wb-main[data-slide="mountain"] .gap-5 { gap: 10px; }
+  .wb-main[data-slide="rhythm"] .wb-tap > div { padding-block: 0; }
+  .wb-main[data-slide="eras"] .wb-month { padding-block: 7px; }
+}
+
+.wb-medal { display:flex; gap:clamp(12px,1.5vw,22px); align-items:center; }
+.wb-medal .wb-name { font-size:clamp(19px,2.15vw,31px); }
+.wb-insignia { display:inline-grid; position:relative; flex:none; width:clamp(48px,5.8vw,72px); }
+.wb-insignia svg:first-child { width:100%; height:auto; filter:drop-shadow(0 2px 8px currentColor); }
+.wb-insignia svg:last-child { position:absolute; width:38%; height:auto; left:31%; top:25%; }
+@media (max-height:740px) {
+  .wb-month b { font-size:13px; line-height:1.25; }
+  .wb-main[data-slide="eras"] .wb-lineup { gap:14px; }
+}
+
+/* One-shot illustrations. No perpetual frame work after the entrance. */
+.wb-scene, .wb-portrait { display:grid; width:100%; align-items:center; gap:clamp(24px,5vw,72px); grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); }
+.wb-portrait { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.wb-portrait .wb-orbits { width:min(100%,41vh,362px); margin:1.8vh auto; position:relative; }
+.wb-orbits svg { width:100%; display:block; }
+.wb-orbits > div { position:absolute; inset:0; display:grid; place-content:center; color:#ffffffb8; font-size:12px; }
+.wb-orbits b { font:600 clamp(23px,5vh,50px)/1.2 var(--font-display); color:white; }
+.wb-traits { display:grid; gap:clamp(10px,2.4vh,23px); overflow-wrap:anywhere; }
+.wb-traits strong { font-weight:600; }
+.wb-price,.wb-secret { display:grid; justify-items:center; align-content:center; text-align:center; gap:clamp(12px,2vh,26px); }
+.wb-secret { color:#ffffffb8; font-size:14px; text-wrap:balance; }
+.wb-objects { display:grid; grid-auto-rows:minmax(0,1fr); min-height:0; gap:5px; }
+.wb-objects i { display:block; height:100%; min-height:0; }
+.wb-objects svg { width:100%; height:100%; filter:drop-shadow(0 6px 6px #08081155); }
+.wb-amount { font-size:clamp(34px,7.4vw,110px); overflow-wrap:anywhere; }
+.wb-messages { display:flex; flex-direction:column; align-items:flex-end; gap:clamp(6px,1.2vh,14px); margin-top:14px; }
+.wb-bubble { background:#eddcff; color:#281334; border-radius:26px 26px 4px 26px; font-weight:550; padding:clamp(6px,1.2vh,15px) 17px; font-size:clamp(14px,1.55vw,21px); line-height:1.4; display:flex; align-items:center; gap:16px; max-width:100%; overflow-wrap:anywhere; transform-origin:right bottom; }
+.wb-bubble:first-child { background:#ffe296; font-size:clamp(18px,2.25vw,30px); }
+.wb-bubble:nth-child(3n+2) { margin-right:10%; background:#f9c6d6; }
+.wb-bubble:nth-child(3n) { margin-right:3%; background:#b0f4ea; }
+.wb-bubble small { opacity:.7; font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
+.wb-projects { display:grid; gap:clamp(16px,3.5vh,36px); }
+.wb-folder { background:color-mix(in srgb,currentColor 17%,#1f143688); border-radius:0 13px 13px 13px; padding:clamp(10px,2vh,20px) 16px; position:relative; display:flex; justify-content:space-between; gap:12px; font-weight:600; align-items:center; min-width:0; }
+.wb-folder::before { content:""; position:absolute; width:27%; height:9px; top:-9px; left:0; background:currentColor; clip-path:polygon(0 0,90% 0,100% 100%,0 100%); border-radius:6px 0 0; }
+.wb-folder i { position:absolute; bottom:0; left:0; height:3px; border-radius:10px; transform-origin:left; background:currentColor; }
+.wb-folder b { font:500 clamp(18px,2.1vw,30px)/1 var(--font-display); }
+.wb-folder span { color:white; }
+@keyframes wb-pop { from { opacity:0; transform:translateY(32px) rotate(-13deg) scale(.45); } 70% { opacity:1; transform:translateY(-4px) rotate(3deg) scale(1.05); } }
+@keyframes wb-file { from { opacity:0; transform:translate(-38px,24px) rotate(-6deg); } }
+@keyframes wb-grow { from { transform:scaleX(0); } }
+@keyframes wb-draw { from { stroke-dasharray:0 1; } }
+.wb-draw { animation:wb-draw 1.3s cubic-bezier(.22,.7,.25,1) backwards; }
+.wb-pop { animation:wb-pop .57s ease-out backwards; }
+.wb-folder { animation:wb-file .55s ease-out backwards; }
+.wb-folder i { animation:wb-grow .75s ease-out backwards; }
+html[data-paused] :is(.wb-draw,.wb-pop,.wb-folder,.wb-folder i,.wb-versus,.wb-lid,.wb-drive,.wb-axle) { animation-play-state:paused; }
+html[data-motion="off"] :is(.wb-draw,.wb-pop,.wb-folder,.wb-folder i,.wb-versus,.wb-lid,.wb-drive,.wb-axle) { animation:none; }
+@media (prefers-reduced-motion: reduce) {
+ html:not([data-motion="full"]) :is(.wb-draw,.wb-pop,.wb-folder,.wb-folder i,.wb-versus,.wb-lid,.wb-drive,.wb-axle) { animation:none; }
+}
+@media (max-width:767px) {
+ .wb-scene,.wb-portrait { grid-template-columns:minmax(0,1fr); }
+}
+@media (min-width:768px) and (max-height:740px) {
+ .wb-main[data-slide="rhythm"] .wb-tap > div > div { gap:9px; }
+ .wb-main[data-slide="words"] .gap-5 { gap:13px; }
+}
+
+@keyframes wb-versus { from { flex-grow:50; } }
+.wb-versus { animation:wb-versus .95s cubic-bezier(.16,.8,.25,1) backwards; }
+
+.wb-display { display:grid; justify-items:center; height:min(36vh,360px); width:100%; }
+.wb-objects { grid-template-rows:none; align-items:center; }
+.wb-display i { min-width:0; }
+.wb-display svg,.wb-display g { animation-delay:inherit; }
+@keyframes wb-drive { from { opacity:0; transform:translateX(-70%); } 70% { transform:translateX(3%); opacity:1; } }
+@keyframes wb-wheel { from { transform:rotate(-300deg); } }
+@keyframes wb-lid { from { transform:perspective(240px) rotateX(-89deg); } 72% { transform:perspective(240px) rotateX(12deg); } }
+.wb-drive { animation:wb-drive .93s cubic-bezier(.18,.7,.28,1) backwards; }
+.wb-drive .wb-axle { animation:wb-wheel .87s ease-out backwards; animation-delay:inherit; transform-box:fill-box; transform-origin:center; }
+.wb-boot .wb-lid { animation:wb-lid .86s ease-out backwards; animation-delay:inherit; transform-box:fill-box; transform-origin:center bottom; }
+
+.wb-foil { position:relative; perspective:1000px; width:fit-content; }
+.wb-foil canvas, .wb-foil::after { display:block; border-radius:5% / 3%; transform:var(--tilt,none); transition:transform .18s ease-out, opacity .3s; }
+.wb-foil canvas { max-width:100%; height:auto; box-shadow:0 32px 75px -20px #050315b0; }
+.wb-foil::after { content:""; pointer-events:none; position:absolute; inset:0; opacity:0; background:radial-gradient(circle at var(--shine,50% 50%), #ffffff44, #80d8ff17 20%, #ffc2fa14 33%, transparent 52%); mix-blend-mode:screen; }
+.wb-foil[style*="--tilt"]::after { opacity:1; }
+.wb-main[data-slide="finale"] .wb-tap > div > .grid > div:first-child { min-width:0; max-width:100%; }
+
+/* Leave space for the numeric scan status and actions on short windows. */
+@media (max-height: 700px) {
+  .wb-preparing > p, .wb-preparing > div + div { margin-top: 8px; }
+  .wb-preparing button { padding: 6px 11px; font-size: 13px; }
+}

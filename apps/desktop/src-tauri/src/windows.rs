@@ -904,10 +904,15 @@ pub async fn command_on_main<R: Runtime>(
 
 pub(super) fn update_usage_visibility<R: Runtime>(app: &AppHandle<R>) {
     if let Some(state) = app.try_state::<AppState>() {
-        let visible = app.webview_windows().values().any(|window| {
+        let windows = app.webview_windows();
+        let shown = |window: &tauri::WebviewWindow<R>| {
             window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
-        });
-        state.set_usage_visible(visible);
+        };
+        let main_visible = windows.get(MAIN).is_some_and(shown);
+        state.wrapped_visibility.set_visible(main_visible);
+        state.set_usage_visible(
+            main_visible || windows.iter().any(|(label, w)| label != MAIN && shown(w)),
+        );
     }
 }
 

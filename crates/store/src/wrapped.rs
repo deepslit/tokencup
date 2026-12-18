@@ -36,10 +36,12 @@ pub struct Edit {
     pub removed: u64,
 }
 
-const VISIBLE_SESSION: &str = "NOT EXISTS (
+// SQLite evaluates the uncorrelated test once. The common case with no
+// hidden projects avoids two point lookups for every captured tool.
+const VISIBLE_SESSION: &str = "(NOT EXISTS (SELECT 1 FROM projects WHERE hidden) OR NOT EXISTS (
     SELECT 1 FROM sessions s JOIN projects p ON p.id = s.project_id
     WHERE s.harness = c.harness AND s.session_id = c.session_id AND p.hidden
-)";
+))";
 
 const CAPTURE_REVISION: &str = "wrapped.capture_revision";
 
@@ -142,10 +144,12 @@ impl Store {
         Ok(())
     }
 
+    // Drive the join from the much smaller edits table. Non-editing tools
+    // (including every shell invocation) need no lookup in captured_edits.
     pub fn wrapped_edits(&self, range: TimeRange, mut visit: impl FnMut(Edit)) -> StoreResult<()> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT t.started_ms, p.name, e.path, e.extension, e.lines_added, e.lines_removed
-             FROM captured_tools t CROSS JOIN captured_edits e
+             FROM captured_edits e CROSS JOIN captured_tools t
                ON (e.harness, e.session_id, e.source_id, e.tool_id) =
                   (t.harness, t.session_id, t.source_id, t.id)
              LEFT JOIN sessions s ON s.harness = t.harness AND s.session_id = t.session_id
@@ -205,12 +209,29 @@ impl Store {
         range: TimeRange,
         mut visit: impl FnMut(SessionKey, i64, String, bool),
     ) -> StoreResult<()> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT harness, session_id, ts_ms, model, imported FROM events
+        // The timestamp index doesn't cover these columns. For a broad year
+        // interleaved by session it can revisit each data page dozens of times.
+        // Count via the narrow index first. A sequential read plus SQLite's
+        // bounded sorter wins for dense ranges. Keep the index for sparse years.
+        let bounds = params![range.from_ms, range.to_ms];
+        let dense: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT CASE
+                 WHEN NOT EXISTS (SELECT 1 FROM events WHERE ts_ms < ?1)
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE ts_ms >= ?2) THEN 1
+                 WHEN NOT EXISTS (SELECT 1 FROM events WHERE ts_ms >= ?1 AND ts_ms < ?2) THEN 0
+                 ELSE (SELECT count(*) FROM events WHERE ts_ms >= ?1 AND ts_ms < ?2) * 2
+                      > (SELECT count(*) FROM events) END",
+            )?
+            .query_row(bounds, |row| row.get(0))?;
+        let plan = if dense { "NOT INDEXED" } else { "" };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT harness, session_id, ts_ms, model, imported FROM events {plan}
              WHERE ts_ms >= ? AND ts_ms < ?
                AND (project_id IS NULL OR project_id NOT IN (SELECT id FROM projects WHERE hidden))
              ORDER BY ts_ms",
-        )?;
+        ))?;
         let mut rows = stmt.query(params![range.from_ms, range.to_ms])?;
         while let Some(row) = rows.next()? {
             visit(

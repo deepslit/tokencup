@@ -20,7 +20,7 @@ export function DevProfiles() {
   return createPortal(
     <div
       data-stop
-      className="pointer-events-auto fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 text-[12px] text-white/80 ring-1 ring-white/15 backdrop-blur"
+      className="pointer-events-auto fixed bottom-4 left-6 z-50 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 text-[12px] text-white/80 ring-1 ring-white/15 backdrop-blur"
     >
       <span className="text-white/50">dev profile</span>
       <select

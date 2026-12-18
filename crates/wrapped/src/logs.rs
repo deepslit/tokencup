@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, NaiveDateTime};
@@ -37,6 +37,8 @@ pub(crate) struct Input {
     pub stamps: Vec<Option<(u64, u128)>>,
     pub fallback: String,
     edition: Option<&'static str>,
+    offsets: OnceLock<Vec<u64>>,
+    pub(super) position: AtomicU64,
     #[cfg(test)]
     pub reads: AtomicUsize,
 }
@@ -59,16 +61,77 @@ impl Input {
             stamps: vec![stamp],
             fallback,
             edition: None,
+            offsets: OnceLock::new(),
+            position: AtomicU64::default(),
             #[cfg(test)]
             reads: AtomicUsize::new(0),
         }
     }
 
+    // Only the two readers that already discard irrelevant JSONL records
+    // can replay sparse offsets. An append, replacement or new parser version
+    // must rebuild the index, including the two tail records.
+    fn index_key(&self) -> Option<u64> {
+        if !matches!(self.harness, Harness::Claude | Harness::Codex) {
+            return None;
+        }
+        let stamp = self.stamps.first().copied().flatten()?;
+        if stamp.0 < 512 * 1024 {
+            return None;
+        }
+        let mut hash = DefaultHasher::new();
+        ("jsonl-v1", self.source_key(), stamp).hash(&mut hash);
+        Some(hash.finish())
+    }
+
+    pub(super) fn checkpoint_offsets(&self) -> Option<&Vec<u64>> {
+        self.offsets.get()
+    }
+
+    pub(super) fn restore_offsets(&self, offsets: Vec<u64>) {
+        if offsets.len() <= MAX_PER_FILE
+            && offsets.first() == Some(&0)
+            && offsets.windows(2).all(|pair| pair[0] < pair[1])
+            && offsets.last().copied() < self.stamps[0].map(|(len, _)| len)
+        {
+            let _ = self.offsets.set(offsets);
+        }
+    }
     pub fn source_key(&self) -> u64 {
         let mut hash = DefaultHasher::new();
         (self.harness, &self.paths).hash(&mut hash);
         hash.finish()
     }
+}
+
+// Store only hashed file identities and numeric byte offsets. Never persist
+// a line, path, or extra phrase. Bound the auxiliary index independently of
+// the number of years, requests and files in a single report.
+pub(crate) type LineIndex = BTreeMap<u64, Vec<u64>>;
+const MAX_OFFSETS: usize = 128 * 1024;
+const MAX_PER_FILE: usize = 8192;
+
+pub(crate) fn restore_index(inputs: &[Input], mut saved: LineIndex) {
+    for input in inputs {
+        let Some(offsets) = input.index_key().and_then(|k| saved.remove(&k)) else {
+            continue;
+        };
+        input.restore_offsets(offsets);
+    }
+}
+
+pub(crate) fn take_index(inputs: Vec<Input>) -> LineIndex {
+    let mut remaining = MAX_OFFSETS;
+    let mut index = LineIndex::new();
+    for input in inputs {
+        if let (Some(key), Some(offsets)) = (input.index_key(), input.offsets.into_inner()) {
+            if offsets.len() <= remaining {
+                remaining -= offsets.len();
+                index.insert(key, offsets);
+            }
+        }
+    }
+    index
 }
 
 pub(crate) fn discover(deadline: Deadline<'_>) -> Vec<Input> {
@@ -111,6 +174,8 @@ pub(crate) fn discover(deadline: Deadline<'_>) -> Vec<Input> {
                 paths,
                 fallback,
                 edition: None,
+                offsets: OnceLock::new(),
+                position: AtomicU64::default(),
                 #[cfg(test)]
                 reads: AtomicUsize::new(0),
             }
@@ -234,22 +299,25 @@ fn discover_root(
     }
 }
 
-fn file_stamp(meta: fs::Metadata) -> Option<(u64, u128)> {
+pub(super) fn file_stamp(meta: fs::Metadata) -> Option<(u64, u128)> {
     let time = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some((meta.len(), time.as_nanos()))
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, Deserialize)]
 pub(crate) struct Session {
     pub id: String,
     pub first: Option<i64>,
     pub last: Option<i64>,
     pub in_year: bool,
+    #[serde(skip)]
     pub prompts: Vec<(i64, String)>,
+    pub(super) stats: Option<Box<crate::SessionStats>>,
     pub compactions: u32,
     /// Sum of gaps between consecutive records that are at most [`ACTIVE_GAP_MS`]: the time someone was
     /// actually working in the session. Resumed sessions span days of wall clock; this does not.
     pub active_ms: i64,
+    #[serde(skip)]
     previous: Option<i64>,
 }
 
@@ -257,6 +325,11 @@ pub(crate) struct Session {
 pub(crate) const ACTIVE_GAP_MS: i64 = 30 * 60 * 1000;
 
 impl Session {
+    pub(super) fn turn_count(&self) -> usize {
+        self.stats
+            .as_ref()
+            .map_or(self.prompts.len(), |stats| stats.prompts as usize)
+    }
     fn observe(&mut self, ms: i64, range: TimeRange) {
         self.first = Some(self.first.map_or(ms, |first| first.min(ms)));
         self.last = self.last.max(Some(ms));
@@ -289,9 +362,30 @@ pub(crate) fn visit(
     inputs: &[Input],
     range: TimeRange,
     deadline: Deadline<'_>,
+    resume: &mut crate::checkpoint::Resume,
     mut visit: impl FnMut(usize, Harness, Session),
 ) {
-    let mut indexes: Vec<_> = (0..inputs.len()).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |count| count.get().saturating_sub(1).clamp(1, 3))
+        .min(inputs.len());
+    // Cold Claude and Codex rollouts can each span gigabytes on a single
+    // volume. Stream them in discovery order, one reader per source. This
+    // avoids bouncing a disk head between six different files. Small and
+    // indexed inputs still use the shared queue, as do all readers once
+    // their sequential work is done.
+    let cached = resume.take_cached();
+    let mut streams = vec![Vec::new(); workers];
+    let mut indexes = Vec::new();
+    for (i, input) in inputs.iter().enumerate() {
+        if cached.contains_key(&i) {
+            continue;
+        }
+        if workers >= 3 && input.offsets.get().is_none() && input.index_key().is_some() {
+            streams[usize::from(input.harness == Harness::Claude)].push(i);
+        } else {
+            indexes.push(i);
+        }
+    }
     indexes.sort_by_cached_key(|&i| {
         std::cmp::Reverse(
             inputs[i]
@@ -302,27 +396,37 @@ pub(crate) fn visit(
                 .sum::<u64>(),
         )
     });
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |count| count.get())
-        .min(6)
-        .min(inputs.len());
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::sync_channel(workers);
-        for _ in 0..workers {
+        for stream in streams {
             let (send, next, indexes) = (send.clone(), &next, &indexes);
             scope.spawn(move || {
                 deadline.lower_priority();
-                while let Some(&index) = indexes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let shared = std::iter::from_fn(|| {
+                    indexes.get(next.fetch_add(1, Ordering::Relaxed)).copied()
+                });
+                for index in stream.into_iter().chain(shared) {
                     if deadline.expired() {
                         break;
                     }
                     deadline.yield_now();
                     // Logs can disappear, be truncated mid-write, or be unreadable.
-                    if let Ok(sessions) = read(&inputs[index], range, deadline) {
-                        if send.send((index, sessions)).is_err() {
-                            break;
+                    let mut sessions = read(&inputs[index], range, deadline).ok();
+                    // Reuse the same capped, low-priority readers for text
+                    // aggregation. Don't queue raw Codex conversations while
+                    // waiting for active/archive duplicate resolution.
+                    if deadline.background.is_some_and(|c| c.observer.is_some()) {
+                        if let Some(batch) = &mut sessions {
+                            for session in batch {
+                                let mut stats = Box::<crate::SessionStats>::default();
+                                stats.collect(&mut session.prompts, deadline);
+                                session.stats = Some(stats);
+                            }
                         }
+                    }
+                    if send.send((index, sessions)).is_err() {
+                        break;
                     }
                 }
             });
@@ -330,18 +434,37 @@ pub(crate) fn visit(
         drop(send);
         // A rollout may exist in both sessions and archived_sessions.
         let mut rollouts = BTreeMap::new();
-        for (index, sessions) in receive {
+        let restored = cached
+            .into_iter()
+            .map(|(i, sessions)| Some((i, Some(sessions), true)));
+        // During a large single file there may be no completion for minutes.
+        // Wait on the worker channel, waking only during active scans.
+        let fresh = std::iter::from_fn(move || {
+            match receive.recv_timeout(std::time::Duration::from_millis(500)) {
+                Ok((i, sessions)) => Some(Some((i, sessions, false))),
+                Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+            }
+        });
+        for item in restored.chain(fresh) {
             if deadline.expired() {
                 break;
             }
+            let Some((index, sessions, reused)) = item else {
+                resume.tick(inputs, deadline);
+                continue;
+            };
+            if !reused {
+                inputs[index].position.store(0, Ordering::Relaxed);
+                resume.completed(&inputs[index], sessions.as_deref(), deadline);
+            }
+            let Some(sessions) = sessions else {
+                continue;
+            };
             let harness = inputs[index].harness;
             if harness == Harness::Codex {
                 for session in sessions {
-                    let rank = (
-                        session.last,
-                        session.prompts.len(),
-                        std::cmp::Reverse(index),
-                    );
+                    let rank = (session.last, session.turn_count(), std::cmp::Reverse(index));
                     let entry = rollouts
                         .entry(session.id.clone())
                         .or_insert_with(|| (rank, Session::default()));
@@ -355,6 +478,7 @@ pub(crate) fn visit(
                     .for_each(|session| visit(index, harness, session));
             }
         }
+        resume.finish(deadline);
         for ((_, _, std::cmp::Reverse(index)), session) in rollouts.into_values() {
             if deadline.expired() {
                 break;
@@ -380,22 +504,26 @@ pub(crate) fn read(
     };
     match input.harness {
         Harness::Antigravity => {
-            antigravity::visit_transcript(&input.paths, |ms, kind, prompt| {
-                if deadline.expired() {
-                    return;
-                }
-                if let Some(ms) = ms {
-                    session.observe(ms, range);
-                    if let Some(prompt) = prompt {
-                        session.prompt(ms, prompt, range);
+            antigravity::visit_transcript_until(
+                &input.paths,
+                || deadline.expired(),
+                |ms, kind, prompt| {
+                    if deadline.expired() {
+                        return;
                     }
-                    if matches!(kind, "CONTEXT_COMPACTION" | "CONTEXT_COMPACTED")
-                        && in_range(range, ms)
-                    {
-                        session.compactions += 1;
+                    if let Some(ms) = ms {
+                        session.observe(ms, range);
+                        if let Some(prompt) = prompt {
+                            session.prompt(ms, prompt, range);
+                        }
+                        if matches!(kind, "CONTEXT_COMPACTION" | "CONTEXT_COMPACTED")
+                            && in_range(range, ms)
+                        {
+                            session.compactions += 1;
+                        }
                     }
-                }
-            })?;
+                },
+            )?;
         }
         Harness::Gemini => read_gemini(&input.paths[0], range, &mut session, deadline)?,
         _ => read_lines(input, range, &mut session, deadline)?,
@@ -423,6 +551,76 @@ struct Header<'a> {
     is_sidechain: bool,
 }
 
+// Most bytes in rollouts are tool output. Filter ordinary records directly
+// in the read buffer, and stream oversized outputs without growing a Vec.
+// If a relevant marker appears later, replay this one record for the
+// regular JSON parser. Keep a seam for markers split across buffer fills.
+fn skip_output(
+    reader: &mut BufReader<File>,
+    harness: Harness,
+    deadline: Deadline<'_>,
+    progress: Option<(&AtomicU64, u64)>,
+) -> io::Result<u64> {
+    let buf = reader.fill_buf()?;
+    let body = buf.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(buf);
+    if let Some(end) = memchr::memchr(b'\n', buf) {
+        let line = &buf[..=end];
+        if !candidate(harness, line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line)) {
+            reader.consume(end + 1);
+            return Ok((end + 1) as u64);
+        }
+        return Ok(0);
+    }
+    // A short prefix at a buffer boundary may not even include "type".
+    if body.len() < 512 || candidate(harness, body) {
+        return Ok(0);
+    }
+    let Some(kind) = early_type(body) else {
+        return Ok(0);
+    };
+    let marker: fn(&[u8]) -> bool = match (harness, kind) {
+        (Harness::Codex, b"response_item") => |s| memmem::find(s, br#""user""#).is_some(),
+        (Harness::Codex, b"event_msg") => codex_event_candidate,
+        (Harness::Claude, b"system") => |s| memmem::find(s, b"compact_boundary").is_some(),
+        // Other rejected types cannot become candidates by appending bytes.
+        _ => |_| false,
+    };
+    const OVERLAP: usize = 24;
+    let mut bridge = [0_u8; OVERLAP * 2];
+    let mut read = 0_i64;
+    loop {
+        if deadline.expired() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        let newline = memchr::memchr(b'\n', bytes);
+        let part = &bytes[..newline.map_or(bytes.len(), |n| n + 1)];
+        let edge = OVERLAP.min(part.len());
+        bridge[OVERLAP..OVERLAP + edge].copy_from_slice(&part[..edge]);
+        if read > 0 && (marker(&bridge[..OVERLAP + edge]) || marker(part)) {
+            reader.seek_relative(-read)?;
+            return Ok(0);
+        }
+        if edge < OVERLAP {
+            bridge.copy_within(edge..OVERLAP, 0);
+        }
+        bridge[OVERLAP - edge..OVERLAP].copy_from_slice(&part[part.len() - edge..]);
+        let size = part.len();
+        read += size as i64;
+        if let Some((cursor, start)) = progress {
+            cursor.store(start + read as u64, Ordering::Relaxed);
+        }
+        reader.consume(size);
+        if newline.is_some() {
+            break;
+        }
+    }
+    Ok(read as u64)
+}
+
 fn read_lines(
     input: &Input,
     range: TimeRange,
@@ -435,25 +633,86 @@ fn read_lines(
     {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
-        options.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+        if input.offsets.get().is_none() {
+            options.custom_flags(FILE_FLAG_SEQUENTIAL_SCAN);
+        }
     }
-    let mut reader = BufReader::with_capacity(512 * 1024, options.open(&input.paths[0])?);
+    let file = options.open(&input.paths[0])?;
+    let indexable =
+        input.index_key().is_some() && file.metadata().ok().and_then(file_stamp) == input.stamps[0];
+    let mut saved = input
+        .offsets
+        .get()
+        .filter(|_| indexable)
+        .map(|offsets| offsets.iter().copied());
+    let capacity = if saved.is_some() {
+        16 * 1024
+    } else {
+        // Avoid repeatedly allocating half a MiB for tiny transcripts.
+        input
+            .stamps
+            .first()
+            .copied()
+            .flatten()
+            .map_or(512 * 1024, |(len, _)| len.clamp(8192, 512 * 1024) as usize)
+    };
+    let mut reader = BufReader::with_capacity(capacity, file);
+    let mut offsets = (indexable && saved.is_none()).then(Vec::new);
+    let mut position = 0_u64;
+    let mut tail = [0; 2];
     let mut line = Vec::new();
     let mut seen = HashSet::new();
     let mut codex = Codex::default();
     let mut kimi = Kimi::default();
     let mut previous = Vec::new();
+    let sparse_source = matches!(input.harness, Harness::Claude | Harness::Codex);
+    let mut skipped = [false; 2];
     let mut pi_fork_start = None;
-    while !reader.fill_buf()?.is_empty() {
+    loop {
         if deadline.expired() {
             return Err(io::ErrorKind::TimedOut.into());
         }
+        if let Some(iter) = &mut saved {
+            let Some(next) = iter.next() else { break };
+            let distance = next
+                .checked_sub(position)
+                .and_then(|n| i64::try_from(n).ok())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            reader.seek_relative(distance)?;
+            position = next;
+        }
+        if reader.fill_buf()?.is_empty() {
+            break;
+        }
         std::mem::swap(&mut line, &mut previous);
         line.clear();
-        reader.read_until(b'\n', &mut line)?;
+        input.position.store(position, Ordering::Relaxed);
+        let start = position;
+        tail = [tail[1], start];
+        skipped = [skipped[1], false];
+        if sparse_source && session.first.is_some() {
+            let ignored = skip_output(
+                &mut reader,
+                input.harness,
+                deadline,
+                Some((&input.position, position)),
+            )?;
+            if ignored > 0 {
+                skipped[1] = true;
+                position += ignored;
+                continue;
+            }
+        }
+        position += reader.read_until(b'\n', &mut line)? as u64;
         let body = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line);
         if session.first.is_some() && !candidate(input.harness, body) {
             continue;
+        }
+        if let Some(rows) = &mut offsets {
+            rows.push(start);
+            if rows.len() > MAX_PER_FILE - 2 {
+                offsets = None;
+            }
         }
         if let Ok(header) = serde_json::from_slice::<Header<'_>>(body) {
             let ts = header.timestamp.and_then(raw_timestamp);
@@ -517,20 +776,56 @@ fn read_lines(
             }
         }
     }
+    if let Some(mut rows) = offsets {
+        rows.extend(tail);
+        rows.sort_unstable();
+        rows.dedup();
+        // Dense files are cheaper to stream than to seek through.
+        if rows.len() as u64 * 32_768 < position
+            && reader.get_ref().metadata().ok().and_then(file_stamp) == input.stamps[0]
+        {
+            let _ = input.offsets.set(rows);
+        }
+    }
     // Include the last append-only record, even when it was a tool response.
     // An active writer may have left the final line incomplete.
-    if matches!(input.harness, Harness::Claude | Harness::Codex) {
-        if let Some(ms) = [line, previous]
-            .iter()
-            .filter_map(|bytes| {
-                serde_json::from_slice::<Header<'_>>(
-                    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes),
-                )
+    if sparse_source {
+        // Only the last two offsets can affect the final timestamp. Usually
+        // the skipped tail is still in the buffer, so no disk seek is needed.
+        for (i, bytes) in [(1, &mut line), (0, &mut previous)] {
+            if skipped[i] {
+                reader.seek_relative(-(position.saturating_sub(tail[i]) as i64))?;
+                bytes.clear();
+                let end = if i == 0 { tail[1] } else { position };
+                if end - tail[i] > 512 * 1024 {
+                    #[derive(Deserialize)]
+                    struct TailTime {
+                        timestamp: Option<Value>,
+                    }
+                    let mut record = reader.by_ref().take(end - tail[i]);
+                    let parsed = serde_json::from_reader::<_, TailTime>(&mut record);
+                    position = end - record.limit();
+                    if let Some(ms) = parsed
+                        .ok()
+                        .and_then(|h| h.timestamp)
+                        .as_ref()
+                        .and_then(timestamp)
+                    {
+                        session.observe(ms, range);
+                        break;
+                    }
+                    continue;
+                }
+                position = tail[i] + reader.read_until(b'\n', bytes)? as u64;
+            }
+            let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+            if let Some(ms) = serde_json::from_slice::<Header<'_>>(body)
                 .ok()
-            })
-            .find_map(|header| header.timestamp.and_then(raw_timestamp))
-        {
-            session.observe(ms, range);
+                .and_then(|h| h.timestamp.and_then(raw_timestamp))
+            {
+                session.observe(ms, range);
+                break;
+            }
         }
     }
     if input.harness == Harness::Codex {
@@ -1129,4 +1424,53 @@ fn read_opencode(
         Ok(sessions.into_values().collect())
     })
     .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn split_marker_replays_only_the_relevant_record() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut prefix = r#"{"type":"response_item","padding":""#.to_string();
+        prefix.push_str(&".".repeat(1024 - prefix.len() - 3));
+        writeln!(tmp, r#"{prefix}"user"}}"#).unwrap();
+        let mut reader = BufReader::with_capacity(1024, File::open(tmp.path()).unwrap());
+        assert_eq!(
+            skip_output(&mut reader, Harness::Codex, Deadline::default(), None).unwrap(),
+            0
+        );
+        assert_eq!(reader.fill_buf().unwrap().first(), Some(&b'{'));
+    }
+
+    #[test]
+    fn multi_buffer_output_and_partial_tail_preserve_time() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            tmp,
+            r#"{{"type":"session_meta","timestamp":1000000000000}}"#
+        )
+        .unwrap();
+        writeln!(
+            tmp,
+            r#"{{"type":"response_item","timestamp":1000000001000,"payload":{{"output":"{}"}}}}"#,
+            "x".repeat(3 * 1024 * 1024)
+        )
+        .unwrap();
+        write!(tmp, "{{").unwrap();
+        let input = Input::new(Harness::Codex, tmp.path().to_owned(), "large".into());
+        let range = TimeRange {
+            from_ms: 0,
+            to_ms: 2000000000000,
+        };
+        // First read records offsets. Replaying the index must also stream
+        // the large penultimate record, preserving its timestamp.
+        for _ in 0..2 {
+            let sessions = read(&input, range, Deadline::default()).unwrap();
+            assert_eq!(sessions[0].last, Some(1000000001000));
+            assert_eq!(sessions[0].active_ms, 1000);
+        }
+        assert_eq!(input.offsets.get().unwrap().len(), 3);
+    }
 }

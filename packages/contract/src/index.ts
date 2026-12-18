@@ -156,6 +156,7 @@ export const EVENTS = {
   wrappedAgentImported: "wrapped://agent-imported",
   /** payload: YearWrapped (with `year`) — the background transcript scan finished; replace the cached report (0.26.2). */
   wrappedUpdated: "wrapped://updated",
+  wrappedProgress: "wrapped://progress",
   /** payload: HistorySource[] — another tracker's import state changed (found, progress, done). */
   historyUpdated: "history://updated",
   /** payload: string route, e.g. "/settings" — sent to the main window (e.g. from the widget menu). */
@@ -167,6 +168,18 @@ export const EVENTS = {
 } as const;
 
 export type Unlisten = () => void;
+
+/** Local scan coverage, including files reused from the previous checkpoint. */
+export type WrappedProgress = {
+  year: number;
+  generatedMs: number;
+  totalFiles: number;
+  doneFiles: number;
+  reusedFiles: number;
+  totalBytes: number;
+  doneBytes: number;
+  remainingMs: number | null;
+};
 
 /**
  * Everything the UI can ask of the backend. Argument objects map 1:1 to the
@@ -283,7 +296,8 @@ export interface DataSource {
   onQuotaSharesUpdated?(cb: () => void): Promise<Unlisten>;
   onSettingsChanged(cb: (s: AppSettings) => void): Promise<Unlisten>;
   onWrappedAgentImported(cb: (i: WrappedAgentInsights) => void): Promise<Unlisten>;
-  /** 0.26.2: full `YearWrapped` after the background transcript scan; match on `year`. */
+  onWrappedProgress?(cb: (progress: WrappedProgress) => void): Promise<Unlisten>;
+  /** Full `YearWrapped` after the background transcript scan. Match on `year`. */
   onWrappedUpdated?(cb: (w: YearWrapped) => void): Promise<Unlisten>;
   onNavigate(cb: (path: string) => void): Promise<Unlisten>;
 

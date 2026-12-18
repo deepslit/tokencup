@@ -125,6 +125,12 @@ pub(super) struct Sampling {
 
 impl Sampling {
     pub(super) fn rank(&mut self, key: &SessionKey, active_ms: i64, compactions: u32) -> bool {
+        // A more complete fork can replace a previously ranked session.
+        self.longest.retain(|(_, id)| id != key);
+        self.compacted.retain(|(_, id)| id != key);
+        if self.angriest.as_ref().is_some_and(|(_, id)| id == key) {
+            self.angriest = None;
+        }
         let keep_longest = keep_ranked(&mut self.longest, (Reverse(active_ms), key.clone()));
         let keep_compacted = compactions > 0
             && keep_ranked(&mut self.compacted, (Reverse(compactions), key.clone()));
@@ -193,6 +199,12 @@ pub(super) fn record_example(examples: &mut Vec<String>, text: &str) {
     }
 }
 
+pub(super) fn bound_samples(prompts: &mut Vec<String>) {
+    if prompts.len() > SAMPLES_PER_SESSION {
+        *prompts = even_samples(prompts);
+    }
+}
+
 fn even_samples(prompts: &[String]) -> Vec<String> {
     let count = prompts.len().min(SAMPLES_PER_SESSION);
     (0..count)
@@ -216,6 +228,9 @@ fn ranked_sessions(report: &YearWrapped) -> impl Iterator<Item = &WrappedSession
 }
 
 impl Samples {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     fn sections(mut self, report: &YearWrapped) -> (Vec<(String, Vec<String>)>, Vec<String>) {
         let mut sections = Vec::new();
         let mut examples = Vec::new();
@@ -410,6 +425,9 @@ fn prepare_prompt(
                         &discovered
                     }
                 };
+                if let Ok(Some(index)) = store.kv_get(&crate::index_key(year)) {
+                    logs::restore_index(&inventory.0, index);
+                }
                 Samples::from_sources(&input.report, &input.sources, inventory, deadline)?
             };
             cache.remember(&input, samples);
@@ -689,20 +707,25 @@ pub fn import_wrapped_agent(
     Ok((insights, true))
 }
 
-/// Remove Wrapped's local directory and both keys from the existing app DB.
+/// Remove Wrapped's local directory and its cache keys from the existing app DB.
 pub fn clear_year_wrapped(year: i32, db: &Path) -> Result<()> {
     let data = db
         .parent()
         .ok_or_else(|| anyhow!("Could not locate the application data directory"))?;
     let dir = directory(data, year, false)?;
-    // Store exposes get/set only. Delete both Wrapped keys together without
+    // Store exposes get/set only. Delete the Wrapped keys together without
     // changing the shared store API or opening another app's database.
     let mut conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     let tx = conn.transaction()?;
     tx.execute(
-        "DELETE FROM kv WHERE key IN (?1, ?2)",
-        params![cache_key(year), agent_key(year)],
+        "DELETE FROM kv WHERE key IN (?1, ?2, ?3) OR key GLOB ?4",
+        params![
+            cache_key(year),
+            agent_key(year),
+            crate::index_key(year),
+            format!("wrapped:{year}:part:*")
+        ],
     )?;
     match fs::remove_dir_all(dir) {
         Ok(()) => {}

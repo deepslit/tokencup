@@ -219,9 +219,33 @@ fn scan_joins_usage_filters_injected_messages_and_counts_distinct_compactions() 
             .generated_ms,
         start + 1
     );
+    let with_parts = |store: &mut Store| {
+        PendingYear::prepare(2026, store, start + 1)
+            .unwrap()
+            .scan(
+                store,
+                fixtures,
+                &ScanControl::new(|| {}).with_checkpoints(db.clone(), |_| {}),
+            )
+            .unwrap()
+            .save(store, &mut AgentCache::default())
+            .unwrap()
+    };
+    let part_key = format!("wrapped:2026:part:{:016x}", found.0[0].source_key());
+    with_parts(&mut store);
+    assert!(store.kv_json(&part_key).unwrap().is_some());
     store
         .set_project_hidden(longest.project_id.as_deref().unwrap(), true)
         .unwrap();
+    assert!(store.kv_json(&part_key).unwrap().is_none());
+    assert_eq!(with_parts(&mut store).prompts, 4);
+    assert!(store.kv_json(&part_key).unwrap().is_none());
+    let retained = format!("wrapped:2026:part:{:016x}", found.0[1].source_key());
+    assert!(store.kv_json(&retained).unwrap().is_some());
+    store
+        .split_project(&tmp.path().join("unrelated-project").to_string_lossy())
+        .unwrap();
+    assert!(store.kv_json(&retained).unwrap().is_some());
     let hidden = get_year_wrapped(2026, &mut store, &found, start + 2, false).unwrap();
     assert_eq!(hidden.prompts, 4);
     assert_eq!(hidden.recap.requests, 0);
@@ -327,6 +351,7 @@ fn codex_response_only_rollout_filters_instructions_and_ignores_archive_duplicat
         &inputs,
         year_range(2026).unwrap(),
         Deadline::default(),
+        &mut checkpoint::Resume::default(),
         |_, _, session| results.push(session),
     );
     assert_eq!(results.len(), 1);
@@ -387,4 +412,326 @@ fn opencode_reads_user_text_once_from_the_latest_layout_and_skips_synthetic_part
         .find(|session| session.id == "wrapped-fixture")
         .unwrap();
     assert_eq!(found.prompts, [(t, "Synthetic fixture prompt".into())]);
+}
+
+#[test]
+fn sparse_replay_skips_large_tool_outputs_and_invalidates_on_append() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("store.db");
+    let mut store = Store::open(&db).unwrap();
+    for harness in [Harness::Claude, Harness::Codex] {
+        let path = tmp.path().join("synthetic.jsonl");
+        let example = fixtures()
+            .0
+            .into_iter()
+            .find(|input| input.harness == harness)
+            .unwrap();
+        let mut bytes = std::fs::read(&example.paths[0]).unwrap();
+        bytes.push(b'\n');
+        let record = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-06-02T18:00:00Z",
+            "value": "x".repeat(8192),
+        });
+        let line = format!("{record}\n");
+        for _ in 0..120 {
+            bytes.extend(line.as_bytes());
+        }
+        bytes.extend(b"{");
+        std::fs::write(&path, &bytes).unwrap();
+        let inputs = || Logs(vec![Input::new(harness, path.clone(), "fixture".into())]);
+        let run = |store: &mut Store| {
+            PendingYear::prepare(2026, store, 1)
+                .unwrap()
+                .scan(store, inputs, &ScanControl::new(|| {}))
+                .unwrap()
+                .save(store, &mut AgentCache::default())
+                .unwrap()
+        };
+        let first = run(&mut store);
+        let index: logs::LineIndex = store.kv_get(&index_key(2026)).unwrap().unwrap();
+        assert_eq!(index.len(), 1);
+        assert!(index.values().next().unwrap().len() < 40);
+        assert_eq!(first, run(&mut store));
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        writeln!(file, "}}").unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"assistant","timestamp":"2026-06-02T21:00:00Z"}}"#
+        )
+        .unwrap();
+        let changed = run(&mut store);
+        assert_eq!(changed.prompts, first.prompts);
+        assert_eq!(
+            changed.longest_sessions[0].ended_ms,
+            ms("2026-06-02T21:00:00Z")
+        );
+        assert_ne!(index, store.kv_get(&index_key(2026)).unwrap().unwrap());
+    }
+    clear_year_wrapped(2026, &db).unwrap();
+    assert!(store
+        .kv_get::<logs::LineIndex>(&index_key(2026))
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn fork_ranking_does_not_depend_on_reader_order() {
+    let key = (Harness::Claude, "shared".to_owned());
+    for durations in [[1000, 4000], [4000, 1000]] {
+        let mut agg = Aggregate::default();
+        for duration in durations {
+            let mut session = logs::Session::default();
+            session.id = key.1.clone();
+            session.first = Some(0);
+            session.last = Some(duration);
+            session.in_year = true;
+            session.active_ms = duration;
+            session.prompts.push((0, "synthetic".into()));
+            agg.record(key.0, session, duration as u64, Deadline::default());
+        }
+        assert_eq!(agg.sessions[&key].0.duration_ms, 4000);
+        assert_eq!(agg.sources[&key], 4000);
+        assert_eq!(agg.prompts, 2);
+    }
+}
+
+#[test]
+fn antigravity_reads_late_prompts_beyond_the_first_batch() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("synthetic.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let padding = format!(
+        "{{\"type\":\"OTHER\",\"step_index\":0,\"content\":\"{}\"}}\n",
+        "x".repeat(8192)
+    );
+    file.write_all(padding.repeat(275).as_bytes()).unwrap();
+    writeln!(file,r#"{{"step_index":1,"type":"USER_INPUT","created_at":"2026-06-02T08:00:00Z","content":"<USER_REQUEST>synthetic late prompt</USER_REQUEST>"}}"#).unwrap();
+    let mut checks = 0;
+    let result = tokencup_collector::antigravity::visit_transcript_until(
+        std::slice::from_ref(&path),
+        || {
+            checks += 1;
+            checks > 1
+        },
+        |_, _, _| panic!("cancelled"),
+    );
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+    let records = logs::read(
+        &Input::new(Harness::Antigravity, path, "late".into()),
+        year_range(2026).unwrap(),
+        Deadline::default(),
+    )
+    .unwrap();
+    assert_eq!(records[0].prompts.len(), 1);
+}
+
+#[test]
+fn hidden_scan_wakes_on_resume_and_cancel() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    for cancel in [false, true] {
+        let gate = Arc::new(ScanVisibility::default());
+        let ctl = ScanControl::with_visibility(|| {}, gate.clone());
+        gate.set_visible(false);
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                tx.send(
+                    Deadline {
+                        until: None,
+                        background: Some(&ctl),
+                    }
+                    .expired(),
+                )
+                .unwrap();
+            });
+            let blocked = rx.recv_timeout(Duration::from_millis(20)).is_err();
+            if cancel {
+                ctl.cancel()
+            } else {
+                gate.set_visible(true)
+            }
+            assert!(blocked);
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), cancel);
+        });
+    }
+}
+
+#[test]
+fn resume_after_restart_matches_clean_scan_and_does_not_keep_text() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("test.db");
+    let line = r#"{"type":"event_msg","timestamp":"2026-05-10T08:17:00Z","payload":{"type":"user_message","message":"synthetic phrase"}}"#;
+    for n in 0..4 {
+        std::fs::write(tmp.path().join(format!("{n}.jsonl")), format!("{line}\n")).unwrap();
+    }
+    let inventory = |n| {
+        Logs(
+            (0..n)
+                .map(|i| {
+                    Input::new(
+                        Harness::Codex,
+                        tmp.path().join(format!("{i}.jsonl")),
+                        format!("test-{i}"),
+                    )
+                })
+                .collect(),
+        )
+    };
+    let run = |n: usize, expected: usize, save: bool| {
+        let mut store = Store::open(&db).unwrap();
+        let (send, recv) = mpsc::channel();
+        let control =
+            ScanControl::new(|| {}).with_checkpoints(db.clone(), move |p| send.send(p).unwrap());
+        let pending = PendingYear::prepare(2026, &store, 111).unwrap();
+        let result = pending.scan(&store, || inventory(n), &control).unwrap();
+        let records: Vec<_> = recv.try_iter().collect();
+        assert_eq!(records[0].reused_files, expected);
+        assert_eq!(records[0].done_files, expected);
+        assert!(records
+            .iter()
+            .all(|p| p.generated_ms == 111 && p.year == 2026 && p.done_bytes <= p.total_bytes));
+        assert!(records
+            .windows(2)
+            .all(|w| w[0].done_bytes <= w[1].done_bytes));
+        let final_event = records.last().unwrap();
+        assert_eq!(final_event.done_files, n);
+        assert_eq!(final_event.done_bytes, final_event.total_bytes);
+        if !save {
+            return None;
+        }
+        let report = result.save(&mut store, &mut AgentCache::default()).unwrap();
+        let clean = PendingYear::prepare(2026, &store, 111)
+            .unwrap()
+            .scan(&store, || inventory(n), &ScanControl::new(|| {}))
+            .unwrap()
+            .save(&mut store, &mut AgentCache::default())
+            .unwrap();
+        assert_eq!(report, clean);
+        Some(report)
+    };
+    // Drop before saving a report. Reopen the store, add an input and
+    // resolve a winning short phrase that wasn't persisted in plaintext.
+    run(3, 0, false);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let parts = || {
+        conn.query_row(
+            "SELECT count(*) FROM kv WHERE key GLOB 'wrapped:2026:part:*'",
+            [],
+            |r| r.get::<_, i32>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(parts(), 3);
+    let json: String = conn
+        .query_row(
+            "SELECT group_concat(value) FROM kv WHERE key GLOB 'wrapped:2026:part:*'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!json.contains("synthetic phrase"));
+    assert!(!json.contains(".jsonl"));
+    assert!(Store::open(&db)
+        .unwrap()
+        .kv_json(&cache_key(2026))
+        .unwrap()
+        .is_none());
+    assert_eq!(run(3, 3, true).unwrap().top_phrases[0].count, 3);
+    assert_eq!(run(4, 3, true).unwrap().prompts, 4);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(tmp.path().join("1.jsonl"))
+        .unwrap();
+    writeln!(f, "{line}").unwrap();
+    assert_eq!(run(4, 3, true).unwrap().prompts, 5);
+    assert_eq!(run(3, 3, true).unwrap().prompts, 4);
+    assert_eq!(parts(), 3);
+    conn.execute("UPDATE kv SET value='broken' WHERE key=(SELECT min(key) FROM kv WHERE key GLOB 'wrapped:2026:part:*')",[]).unwrap();
+    assert_eq!(run(3, 2, true).unwrap().prompts, 4);
+    clear_year_wrapped(2026, &db).unwrap();
+    assert_eq!(parts(), 0);
+}
+
+#[test]
+fn resumed_rollouts_keep_the_same_winner_and_never_duplicate_prompts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("test.db");
+    let mut store = Store::open(&db).unwrap();
+    let load = || {
+        let mut logs = fixtures();
+        let path = logs.0[1].paths[0].clone();
+        let copy = tmp.path().join("archived.jsonl");
+        if !copy.exists() {
+            std::fs::copy(&path, &copy).unwrap();
+        }
+        logs.0.push(Input::new(Harness::Codex, copy, "copy".into()));
+        logs
+    };
+    let run = |store: &mut Store, ctl: &ScanControl| {
+        PendingYear::prepare(2026, store, 1)
+            .unwrap()
+            .scan(store, load, ctl)
+            .unwrap()
+            .save(store, &mut AgentCache::default())
+            .unwrap()
+    };
+    let clean = run(&mut store, &ScanControl::new(|| {}));
+    let control = ScanControl::new(|| {}).with_checkpoints(db, |_| {});
+    assert_eq!(clean, run(&mut store, &control));
+    assert_eq!(clean, run(&mut store, &control));
+}
+
+#[test]
+fn interleaved_model_days_use_exact_first_and_last_and_preserve_concurrency() {
+    let mut store = Store::open_in_memory().unwrap();
+    let first = ms("2026-03-11T12:03:00Z");
+    let last = ms("2026-07-12T12:06:00Z");
+    let mut rows = Vec::new();
+    for i in 0..12 {
+        for ts in [last - i, first + i] {
+            rows.push(UsageEvent {
+                id: format!("{i}-{ts}"),
+                harness: Harness::Codex,
+                session_id: i.to_string(),
+                cwd: None,
+                project_id: None,
+                git_branch: None,
+                model: "synthetic".into(),
+                ts_ms: ts,
+                tokens: TokenCounts {
+                    output: 5,
+                    ..Default::default()
+                },
+                cost_usd: Some(0.02),
+                latency_ms: None,
+                ttft_ms: None,
+                timing_estimated: false,
+                tool_calls: 0,
+                tool_names: Vec::new(),
+                is_error: false,
+                capture: Default::default(),
+                is_subagent: false,
+            });
+        }
+    }
+    store.insert_events(rows).unwrap();
+    let report = PendingYear::prepare(2026, &store, last + 1)
+        .unwrap()
+        .report(&store)
+        .unwrap();
+    assert_eq!(report.recap.requests, 24);
+    let models = report.models.unwrap();
+    assert_eq!(
+        (models[0].first_used_ms, models[0].last_used_ms),
+        (first, last)
+    );
+    assert_eq!(report.concurrency.unwrap().peak_sessions, 12);
 }

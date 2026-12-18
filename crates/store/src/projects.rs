@@ -771,6 +771,7 @@ impl Components {
 }
 
 struct Identity {
+    was_hidden: bool,
     seq: i64,
     id: String,
     split_path: Option<String>,
@@ -953,10 +954,12 @@ fn rebuild(conn: &Connection) -> StoreResult<()> {
         }
     }
 
-    let mut stmt = conn.prepare_cached("SELECT seq, id, split_path FROM projects ORDER BY seq")?;
+    let mut stmt =
+        conn.prepare_cached("SELECT seq, id, split_path, hidden FROM projects ORDER BY seq")?;
     let identities = stmt
         .query_map([], |r| {
             Ok(Identity {
+                was_hidden: r.get(3)?,
                 seq: r.get(0)?,
                 id: r.get(1)?,
                 split_path: r.get(2)?,
@@ -1061,6 +1064,7 @@ fn rebuild(conn: &Connection) -> StoreResult<()> {
         }
     }
 
+    let mut newly_hidden = false;
     let names = display_names(&display);
     let mut set_project = conn.prepare_cached(
         "UPDATE projects SET alias_of = ?1, root_path = ?2, remote = ?3,
@@ -1072,6 +1076,7 @@ fn rebuild(conn: &Connection) -> StoreResult<()> {
         let target = components.find(identity.seq);
         let fields = display.get(&identity.seq);
         let alias = (target != identity.seq && display.contains_key(&target)).then(|| ids[&target]);
+        newly_hidden |= !identity.was_hidden && fields.is_some_and(|f| f.hidden);
         set_project.execute(params![
             alias,
             fields.map(|f| &f.root),
@@ -1089,8 +1094,23 @@ fn rebuild(conn: &Connection) -> StoreResult<()> {
             .get(&cached.path)
             .map(|seq| ids[&components.find(*seq)]);
         if assigned != cached.project_id.as_deref() {
+            newly_hidden |= assigned
+                .and_then(|id| by_id.get(id))
+                .and_then(|seq| display.get(seq))
+                .is_some_and(|f| f.hidden);
             set_cwd.execute(params![assigned, cached.path])?;
         }
+    }
+    // Hiding a project can also happen via merge, split or undo. Purge
+    // prior transcript fragments atomically with the new visibility rules.
+    // No journal exists until someone opens Wrapped.
+    if newly_hidden {
+        conn.execute(
+            "DELETE FROM kv WHERE key GLOB 'wrapped:[0-9]*:part:*'
+                      OR key GLOB 'wrapped:[0-9]*:offsets'
+                      OR (key GLOB 'wrapped:[0-9]*' AND instr(substr(key,9),':')=0)",
+            [],
+        )?;
     }
     Ok(())
 }

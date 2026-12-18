@@ -1176,6 +1176,37 @@ fn wrapped_commands_cache_import_watch_and_clear_headlessly() {
     let temp = tempfile::tempdir().unwrap();
     let db = temp.path().join("test.db");
     let (state, _, _) = AppState::open(db.clone()).unwrap();
+    let project = {
+        let cwd = temp.path().join("synthetic").to_string_lossy().into_owned();
+        let mut writer = state.writer.lock().unwrap();
+        writer.split_project(&cwd).unwrap();
+        let mut sink = ProjectIdentitySink::new(&mut writer).unwrap();
+        sink.insert_events(vec![UsageEvent {
+            id: "synthetic".into(),
+            harness: Harness::Codex,
+            session_id: "synthetic".into(),
+            cwd: Some(cwd),
+            project_id: None,
+            git_branch: None,
+            model: "gpt-5".into(),
+            ts_ms: 1_780_000_000_000,
+            tokens: TokenCounts {
+                output: 5,
+                ..Default::default()
+            },
+            cost_usd: Some(2.0),
+            latency_ms: Some(10),
+            ttft_ms: Some(4),
+            timing_estimated: false,
+            tool_calls: 0,
+            tool_names: Vec::new(),
+            is_error: false,
+            capture: Default::default(),
+            is_subagent: false,
+        }])
+        .unwrap();
+        writer.project_records().unwrap()[0].id.clone()
+    };
     let (notify_start, starts) = mpsc::channel();
     let (release, wait_release) = mpsc::channel();
     let wait_release = Mutex::new(wait_release);
@@ -1204,6 +1235,10 @@ fn wrapped_commands_cache_import_watch_and_clear_headlessly() {
         let _ = events.send(serde_json::from_str::<Value>(event.payload()).unwrap());
     });
 
+    let (send_progress, progress) = mpsc::channel();
+    app.listen(crate::wrapped::PROGRESS, move |event| {
+        let _ = send_progress.send(serde_json::from_str::<Value>(event.payload()).unwrap());
+    });
     let (notify_update, updates) = mpsc::channel();
     app.listen(crate::wrapped::UPDATED, move |event| {
         let _ = notify_update.send(serde_json::from_str::<Value>(event.payload()).unwrap());
@@ -1226,6 +1261,17 @@ fn wrapped_commands_cache_import_watch_and_clear_headlessly() {
     assert!(starts.try_recv().is_err());
     assert!(updates.try_recv().is_err());
 
+    // Project changes invalidate a running snapshot. Reopening without
+    // explicit refresh must not reuse it or publish its completion event.
+    call("set_project_hidden", json!({"id": project, "hidden": true}));
+    let reopened = call("get_year_wrapped", args.clone());
+    assert_eq!(reopened["transcriptsPending"], true);
+    assert_eq!(report["recap"]["requests"], 1);
+    assert_eq!(reopened["recap"]["requests"], 0);
+    release.send(()).unwrap();
+    starts.recv_timeout(timeout).unwrap();
+    assert!(updates.try_recv().is_err());
+
     let restarted = call("get_year_wrapped", json!({"year": 2026, "refresh": true}));
     assert_eq!(restarted["transcriptsPending"], true);
     assert_eq!(call("get_year_wrapped", args.clone()), restarted);
@@ -1235,6 +1281,14 @@ fn wrapped_commands_cache_import_watch_and_clear_headlessly() {
     assert!(updates.try_recv().is_err());
     release.send(()).unwrap();
     let completed = updates.recv_timeout(timeout).unwrap();
+    let scan = progress.recv_timeout(timeout).unwrap();
+    assert_eq!(scan["year"], 2026);
+    assert_eq!(scan["generatedMs"], restarted["generatedMs"]);
+    assert!(scan
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|v| v.is_number() || v.is_null()));
     assert_eq!(completed["transcriptsPending"], Value::Null);
     assert_eq!(completed["recap"], restarted["recap"]);
     assert_eq!(call("get_year_wrapped", args.clone()), completed);

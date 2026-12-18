@@ -1,3 +1,5 @@
+import type { ReferenceItem } from "./model";
+import type { collectible } from "./collection";
 import { rayAngle, ringColor } from "./model";
 
 export type WrapFormat = "story" | "square";
@@ -35,6 +37,33 @@ const INK2 = "rgba(251,247,240,0.78)";
 const INK3 = "rgba(251,247,240,0.58)";
 const P = 84;
 
+// Match the small water-level mark used by the app shell. Draw it directly
+// so a saved card never depends on a network image or a pending SVG decode.
+export function signature(c: CanvasRenderingContext2D, w: number, y: number) {
+  c.save();
+  c.fillStyle = INK;
+  c.font = `650 40px ${DISPLAY}`;
+  const left = w - P - c.measureText("Tokencup").width;
+  c.fillText("Tokencup", left, y);
+  c.translate(left - 68, y - 41);
+  c.scale(0.86, 0.86);
+  c.beginPath();
+  c.roundRect(0, 0, 64, 64, 15);
+  c.fillStyle = "#1d1f24";
+  c.fill();
+  c.beginPath();
+  c.arc(32, 32, 20.5, 0, 2 * Math.PI);
+  c.strokeStyle = "#f4f1ec";
+  c.lineWidth = 6.5;
+  c.stroke();
+  c.beginPath();
+  c.arc(32, 32, 15.05, 0, 2 * Math.PI);
+  c.clip();
+  c.fillStyle = "#f0643c";
+  c.fill(new Path2D("M15.95 31.5C22.37 27.3 25.58 27.3 32 31.5S41.63 35.7 48.05 31.5V52H15.95Z"));
+  c.restore();
+}
+
 function setup(cv: HTMLCanvasElement, o: CardChrome, tone: Tone) {
   const { w: W, h: H } = WRAP_SIZE[o.format];
   cv.width = W;
@@ -59,17 +88,14 @@ function setup(cv: HTMLCanvasElement, o: CardChrome, tone: Tone) {
   glow(W * 1.0, H * 0.55, W * 0.8, tone[1], 0.6);
   glow(W * 0.3, H * 1.02, W * 0.85, tone[2], 0.55);
   c.textBaseline = "alphabetic";
-  c.fillStyle = INK;
-  c.font = `600 32px ${DISPLAY}`;
-  c.fillText("Tokencup", P, P + 18);
-  c.textAlign = "right";
-  c.fillStyle = INK3;
-  c.font = `500 28px ${SANS}`;
-  c.fillText(o.title, W - P, P + 18);
-  c.textAlign = "left";
-  c.fillStyle = INK3;
+  c.fillStyle = INK2;
+  c.font = `600 30px ${SANS}`;
+  c.fillText(o.title, P, P + 18);
+  c.fillStyle = INK2;
   c.font = `500 24px ${SANS}`;
+  fit(c, o.footer, W - P * 2 - 310);
   c.fillText(o.footer, P, H - P + 18);
+  signature(c, W, H - P + 18);
   return { c, W, H };
 }
 
@@ -210,25 +236,21 @@ export function drawPageCard(cv: HTMLCanvasElement, s: ShareSpec, o: CardChrome)
 }
 
 export interface PosterSpec {
-  kicker: string;
-  /** the persona name, drawn as a title badge (no axis sliders on the poster, v2.1) */
-  badge: string;
-  code: string;
-  /** total tokens of the year */
-  hero: string;
+  edition: ReturnType<typeof collectible>;
+  figure?: HTMLImageElement;
+  zh: boolean;
+  title: string;
+  line: string;
+  number: string;
+  suffix: string;
   unit: string;
-  /** the API-equivalent value, or tokens per active day when money is hidden */
-  second: string;
-  tiles: { label: string; value: string }[];
-  /** the persona palette (personaPalette): background tones, the badge ring and its glow layers */
-  palette?: [string, string, string];
-  glow?: number;
-  /** the year ring's rays (0–1, one per day), drawn faintly behind the hero; null under 7 active days */
   ring?: number[] | null;
+  canCompare: boolean;
+  memento: { item: ReferenceItem; count: number; text: string; extra?: { item: ReferenceItem; count: number } } | null;
 }
 
 /** The year ring, faint, around (cx, cy): one ray per day, the same geometry as the open page. */
-function drawRing(c: CanvasRenderingContext2D, rays: number[], cx: number, cy: number, r0: number, R: number, alpha: number) {
+export function drawRing(c: CanvasRenderingContext2D, rays: number[], cx: number, cy: number, r0: number, R: number, alpha: number) {
   c.save();
   c.lineCap = "round";
   c.lineWidth = Math.max(2, (R / 188) * 1.7);
@@ -242,96 +264,6 @@ function drawRing(c: CanvasRenderingContext2D, rays: number[], cx: number, cy: n
     c.stroke();
   });
   c.restore();
-}
-
-/** The year poster: total tokens, the value line, 4 headline tiles and the persona as a badge. */
-export function drawPoster(cv: HTMLCanvasElement, s: PosterSpec, o: CardChrome) {
-  const pal = s.palette ?? ["#a06bff", "#ff6ba6", "#ffb547"];
-  const g = setup(cv, o, pal);
-  const { c, W, H } = g;
-  const story = o.format === "story";
-  const inner = W - P * 2;
-  let y = story ? 250 : 170;
-  c.fillStyle = INK3;
-  c.font = `700 ${story ? 30 : 24}px ${SANS}`;
-  c.fillText(s.kicker.toUpperCase(), P, y);
-
-  // persona badge: a pill with a gradient ring, the code in small caps after the name
-  y += story ? 40 : 30;
-  const bh = story ? 84 : 62;
-  // no persona (numbers finale): no badge, the layout stays the same
-  if (s.badge) {
-    c.font = `600 ${story ? 40 : 30}px ${DISPLAY}`;
-    const nameW = c.measureText(s.badge).width;
-    c.font = `700 ${story ? 26 : 20}px ${SANS}`;
-    const codeW = s.code ? c.measureText(s.code).width + (story ? 28 : 20) : 0;
-    const bw = Math.min(inner, nameW + codeW + (story ? 64 : 48));
-    const ring = c.createLinearGradient(P, y, P + bw, y + bh);
-    ring.addColorStop(0, pal[1]);
-    ring.addColorStop(0.5, pal[0]);
-    ring.addColorStop(1, pal[2]);
-    // glow layers behind the badge: more for hands-off / many agents, fewer for terse
-    for (let k = 0; k < (s.glow ?? 2); k++) {
-      const gx = P + bw * (0.2 + 0.3 * k);
-      const gr = c.createRadialGradient(gx, y + bh / 2, 0, gx, y + bh / 2, bh * (1.6 + k * 0.5));
-      gr.addColorStop(0, `${pal[k % 3]}55`);
-      gr.addColorStop(1, `${pal[k % 3]}00`);
-      c.fillStyle = gr;
-      c.fillRect(gx - bh * 3, y - bh * 2, bh * 6, bh * 5);
-    }
-    c.beginPath();
-    c.roundRect(P, y, bw, bh, bh / 2);
-    c.fillStyle = "rgba(255,255,255,0.1)";
-    c.fill();
-    c.lineWidth = 3;
-    c.strokeStyle = ring;
-    c.stroke();
-    c.fillStyle = INK;
-    c.font = `600 ${story ? 40 : 30}px ${DISPLAY}`;
-    fit(c, s.badge, bw - codeW - (story ? 64 : 48));
-    c.fillText(s.badge, P + (story ? 32 : 24), y + bh / 2 + (story ? 14 : 11));
-    if (s.code) {
-      c.fillStyle = pal[1];
-      c.font = `700 ${story ? 26 : 20}px ${SANS}`;
-      c.fillText(s.code, P + bw - codeW - (story ? 16 : 12) + (story ? 14 : 10) - 10, y + bh / 2 + (story ? 10 : 8));
-    }
-  }
-  const cols = story ? 2 : 4;
-  const gap = 20;
-  const th = story ? 230 : 160;
-  const tw = (inner - gap * (cols - 1)) / cols;
-  const rows = Math.ceil(Math.min(4, s.tiles.length) / cols);
-  const top = H - (story ? 170 : 130) - rows * th - (rows - 1) * gap;
-
-  // the hero block is centred in what is left between the badge and the tiles
-  const free = y + bh;
-  const block = story ? 230 + 76 + 92 : 160 + 70;
-  y = free + Math.max(story ? 220 : 170, (top - free - block) / 2 + (story ? 200 : 140));
-  // the year ring sits faintly behind the hero
-  if (s.ring) {
-    const R = story ? 420 : 300;
-    drawRing(c, s.ring, story ? W - P - R * 0.55 : W - P - R * 0.7, story ? y - 120 : (free + top) / 2, R * 0.4, R, 0.32);
-  }
-  c.fillStyle = INK;
-  c.font = `250 ${story ? 230 : 160}px ${DISPLAY}`;
-  fit(c, s.hero, inner * (story ? 1 : 0.7));
-  c.fillText(s.hero, P - 8, y);
-  const hw = c.measureText(s.hero).width;
-  c.fillStyle = INK2;
-  c.font = `500 ${story ? 44 : 34}px ${SANS}`;
-  if (story) {
-    y += 76;
-    c.fillText(s.unit, P, y);
-  } else c.fillText(s.unit, P + hw + 20, y - 10);
-  y += story ? 92 : 70;
-  const vg = c.createLinearGradient(P, y - 60, P + inner * 0.7, y);
-  vg.addColorStop(0, "#ffd58a");
-  vg.addColorStop(1, "#ff9fc4");
-  c.fillStyle = vg;
-  c.font = `500 ${story ? 54 : 40}px ${DISPLAY}`;
-  fit(c, s.second, inner);
-  c.fillText(s.second, P, y);
-  s.tiles.slice(0, 4).forEach((t, i) => tile(c, P + (i % cols) * (tw + gap), top + Math.floor(i / cols) * (th + gap), tw, th, t, story));
 }
 
 function tile(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, t: { label: string; value: string; sub?: string }, story: boolean) {
@@ -374,7 +306,7 @@ function chipLines(c: CanvasRenderingContext2D, chips: string[], max: number, ma
 }
 
 /** Shrink the current font until `s` fits in `max`. */
-function fit(c: CanvasRenderingContext2D, s: string, max: number) {
+export function fit(c: CanvasRenderingContext2D, s: string, max: number) {
   // the browser drops a normal weight ("400") when it serialises `font`, so the prefix is optional
   const m = /^(.*?)(\d+(?:\.\d+)?)px (.*)$/.exec(c.font);
   if (!m) return;
