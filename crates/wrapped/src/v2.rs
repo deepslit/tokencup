@@ -64,13 +64,12 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
 
     let captured = TurnTotals::new(turns, &records, range);
     report.capture_since_ms = captured.earliest;
-    let prompt_coverage = report.recap.by_harness.iter().all(|row| {
-        row.requests == 0
-            || row
-                .harness
-                .is_some_and(|harness| captured.prompt_harnesses.contains(&harness))
-    });
-    let prompt_coverage = prompt_coverage && captured.prompts > 0;
+    // Imported-only harnesses cannot contribute captured prompts. A native
+    // harness without capture still makes the prompt axes incomplete.
+    let prompt_coverage = captured.prompts > 0
+        && requests
+            .native_harnesses
+            .is_subset(&captured.prompt_harnesses);
     if prompt_coverage {
         let longest_run = if let Some(run) = &captured.longest {
             Some(WrappedRun {
@@ -103,9 +102,10 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
     report.code = code.finish();
     // Imported and archived totals can lack reliable request timestamps.
     let complete_timestamps = requests.native_requests == report.recap.requests;
-    if complete_timestamps {
-        report.concurrency = requests.concurrency();
-    }
+    // Both persona time axes use only native events. Even one imported
+    // bucket used to suppress them for the whole year. The recap's latest
+    // timestamp has no provenance, so keep its stricter completeness check.
+    report.concurrency = requests.concurrency();
     if !complete_timestamps
         || report.recap.latest_night_ms.is_some_and(|ms| {
             Local
@@ -117,22 +117,16 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
         report.recap.latest_night_ms = None;
         report.recap.latest_night_project = None;
     }
-    let night = report
-        .recap
-        .rhythm
-        .iter()
-        .filter(|cell| cell.hour >= 22 || cell.hour < 6)
-        .map(|cell| cell.requests)
-        .sum();
     report.persona_v2 = persona([
         share(captured.tools, captured.prompts).filter(|_| prompt_coverage),
-        share(night, report.recap.requests).filter(|_| complete_timestamps),
+        requests.night_share(),
         report.concurrency.as_ref().map(|value| value.multi_share),
         share(captured.prompt_chars, captured.prompts).filter(|_| prompt_coverage),
     ]);
     Ok(usage::LocalUsage {
         lines,
         model_spans: requests.model_spans,
+        edges: requests.edges,
     })
 }
 

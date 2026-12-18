@@ -20,7 +20,7 @@ use tokencup_model::{Harness, Pricer, TokenCounts};
 pub use catalog::{PriceBook, ResolvedPrice};
 #[cfg(feature = "net")]
 pub use fetch::{fetch_models_dev, PublicFetcher};
-pub use fetch::{fetch_snapshot, CatalogFetcher, CatalogSource, PriceSnapshot};
+pub use fetch::{fetch_snapshot, fetch_snapshot_for, CatalogFetcher, CatalogSource, PriceSnapshot};
 
 const MAX_CACHE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_MODELS: usize = 16_384;

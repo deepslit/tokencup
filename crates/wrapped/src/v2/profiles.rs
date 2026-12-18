@@ -193,9 +193,7 @@ fn codex_kimi_and_antigravity_work_independently() {
     }
 }
 
-#[test]
-fn imported_history_has_usage_and_no_capture_pages() {
-    let mut store = Store::open_in_memory().unwrap();
+fn add_history(store: &mut Store) {
     let start = time(3, 5, 0);
     store
         .apply_history_page(
@@ -219,6 +217,68 @@ fn imported_history_has_usage_and_no_capture_pages() {
             &Cursor::default(),
         )
         .unwrap();
+}
+
+#[test]
+fn mixed_history_uses_native_requests_for_time_and_prompt_axes() {
+    let mut store = Store::open_in_memory().unwrap();
+    add_history(&mut store);
+    let h = Harness::Codex;
+    let late = time(6, 1, 22);
+    let early = time(6, 2, 6);
+    store
+        .insert_events(vec![
+            request(h, "main", late, 100, Some(0.2)),
+            request(h, "other", late + 500, 100, Some(0.2)),
+            request(h, "main", early, 100, Some(0.2)),
+        ])
+        .unwrap();
+    turn(&mut store, h, "main", late, 180, 12);
+    let result = report(&mut store, &Logs::default());
+    assert_eq!(result.recap.requests, 4);
+    assert_eq!(result.recap.tokens.total(), 500);
+    assert!(result.recap.latest_night_ms.is_none());
+    let c = result.concurrency.unwrap();
+    assert_eq!(c.peak_sessions, 2);
+    assert_eq!(c.multi_share, 0.5);
+    let persona = result.persona_v2.unwrap();
+    assert_eq!(persona.code, "ANMV");
+    assert_eq!(persona.axes[1].value, Some(2.0 / 3.0));
+    assert_eq!(persona.axes[2].value, Some(0.5));
+
+    // A previous release saved null time axes. Opening the existing report
+    // repairs it without rediscovering transcripts or changing the totals.
+    let key = crate::cache_key(YEAR);
+    let mut old: Value = store.kv_get(&key).unwrap().unwrap();
+    old.as_object_mut().unwrap().remove("native_time_axes");
+    old["report"]["concurrency"] = Value::Null;
+    old["report"]["personaV2"] = Value::Null;
+    old["report"]["prompts"] = json!(42);
+    store.kv_set(&key, &old).unwrap();
+    let upgraded = crate::get_collected_year_wrapped(
+        YEAR,
+        &mut store,
+        || panic!("unexpected scan"),
+        time(12, 31, 13),
+        false,
+        &mut crate::AgentCache::default(),
+    )
+    .unwrap();
+    assert_eq!(upgraded.prompts, 42);
+    assert_eq!(upgraded.recap.requests, 4);
+    assert_eq!(upgraded.persona_v2.unwrap().code, "ANMV");
+    assert!(
+        crate::read_cache(&store, YEAR)
+            .unwrap()
+            .unwrap()
+            .native_time_axes
+    );
+}
+
+#[test]
+fn imported_history_has_usage_and_no_capture_pages() {
+    let mut store = Store::open_in_memory().unwrap();
+    add_history(&mut store);
     let report = report(&mut store, &Logs::default());
     assert_eq!(report.recap.requests, 1);
     assert_eq!(report.recap.tokens.total(), 200);

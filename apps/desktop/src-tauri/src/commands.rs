@@ -124,7 +124,7 @@ pub async fn merge_projects<R: Runtime>(
     ids: Vec<String>,
     name: Option<String>,
 ) -> CommandResult<ProjectRule> {
-    state::write(app, move |store| store.merge_projects(&ids, name)).await
+    state::write_project(app, move |store| store.merge_projects(&ids, name)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -132,7 +132,7 @@ pub async fn split_project<R: Runtime>(
     app: AppHandle<R>,
     path: String,
 ) -> CommandResult<ProjectRule> {
-    state::write(app, move |store| store.split_project(&path)).await
+    state::write_project(app, move |store| store.split_project(&path)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -141,7 +141,7 @@ pub async fn rename_project<R: Runtime>(
     id: String,
     name: String,
 ) -> CommandResult<ProjectRule> {
-    state::write(app, move |store| store.rename_project(&id, &name)).await
+    state::write_project(app, move |store| store.rename_project(&id, &name)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -150,7 +150,7 @@ pub async fn set_project_hidden<R: Runtime>(
     id: String,
     hidden: bool,
 ) -> CommandResult<ProjectRule> {
-    state::write(app, move |store| store.set_project_hidden(&id, hidden)).await
+    state::write_project(app, move |store| store.set_project_hidden(&id, hidden)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -160,7 +160,7 @@ pub async fn get_project_rules<R: Runtime>(app: AppHandle<R>) -> CommandResult<V
 
 #[tauri::command(rename_all = "camelCase")]
 pub async fn delete_project_rule<R: Runtime>(app: AppHandle<R>, id: String) -> CommandResult<bool> {
-    state::write(app, move |store| store.delete_project_rule(&id)).await
+    state::write_project(app, move |store| store.delete_project_rule(&id)).await
 }
 
 #[tauri::command(rename_all = "camelCase")]

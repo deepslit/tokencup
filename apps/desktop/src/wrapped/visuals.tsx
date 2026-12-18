@@ -10,15 +10,17 @@ import { lang } from "./ui";
  */
 
 /** 开场: the year as a ring, one ray per day, length by tokens (sqrt scale). */
-export function YearRing({ rays, year, className }: { rays: number[]; year: number; className?: string }) {
+export function YearRing({ rays, year, selected, className }: { rays: number[]; year: number; selected?: string; className?: string }) {
   const n = rays.length;
+  const active = selected ? (Date.parse(selected) - Date.UTC(year, 0, 1)) / 86_400_000 : -1;
   const C = 200;
   const r0 = 74;
   const R = 188;
+  const selectedY = C - r0 - (rays[active] > 0 ? 6 + rays[active] * (R - r0 - 6) : 2);
   const months = useMemo(() => Array.from({ length: 12 }, (_, m) => ({ m, i: Math.round((new Date(year, m, 1).getTime() - new Date(year, 0, 1).getTime()) / 86_400_000) })), [year]);
   const label = (m: number) => new Date(year, m, 1).toLocaleDateString(lang(), { month: "narrow" });
   return (
-    <motion.svg viewBox="0 0 400 400" className={className} aria-hidden initial={{ opacity: 0, scale: 0.92, rotate: -8 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} transition={{ duration: 1.4, ease: [0.16, 1, 0.3, 1] }}>
+    <motion.svg viewBox="0 0 400 400" className={className} aria-hidden initial={{ opacity: 0, scale: 0.92, rotate: -8 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}>
       <circle cx={C} cy={C} r={r0 - 6} fill="none" stroke="rgba(255,255,255,0.08)" />
       {rays.map((v, i) => {
         const a = rayAngle(i, n);
@@ -27,6 +29,12 @@ export function YearRing({ rays, year, className }: { rays: number[]; year: numb
         const y0 = C + Math.sin(a) * r0;
         return <line key={i} x1={x0} y1={y0} x2={C + Math.cos(a) * (r0 + len)} y2={C + Math.sin(a) * (r0 + len)} stroke={ringColor(i / n, v > 0 ? 0.35 + 0.65 * v : 0.14)} strokeWidth={1.7} strokeLinecap="round" />;
       })}
+      {active >= 0 && active < n && (
+        <g transform={`rotate(${(active / n) * 360} ${C} ${C})`}>
+          <line x1={C} x2={C} y1={C - r0} y2={selectedY} stroke="#fff1b8" strokeWidth={1.8} />
+          <circle cx={C} cy={selectedY - 3} r={4} fill="#fff1b8" stroke="#3b2249" strokeWidth={1.5} />
+        </g>
+      )}
       {months.map(({ m, i }) => {
         const a = rayAngle(i, n);
         return (
@@ -50,7 +58,7 @@ export function StarField({ grid, className }: { grid: number[][]; className?: s
   const days = t("wrapped.v2.rhythm.days", { returnObjects: true }) as string[];
   const stars = grid.flatMap((row, w) => row.map((v, h) => ({ v, w, h, night: isNightHour(h) })));
   return (
-    <motion.svg viewBox={`0 0 ${W} ${H}`} className={className} aria-hidden initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 1.2, delay: 0.3 }}>
+    <motion.svg viewBox={`0 0 ${W} ${H}`} className={className} aria-hidden initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.36 }}>
       <defs>
         <filter id={`${id}g`} x="-100%" y="-100%" width="300%" height="300%">
           <feGaussianBlur stdDeviation={4} />
@@ -111,7 +119,7 @@ export function Ridge({ points, className }: { points: [number, number][]; class
     .join(" ");
   const area = `${line} L${W} ${H} L0 ${H} Z`;
   return (
-    <motion.svg viewBox={`0 0 ${W} ${H}`} className={className} preserveAspectRatio="none" aria-hidden initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 1.1, delay: 0.35, ease: [0.16, 1, 0.3, 1] }}>
+    <motion.svg viewBox={`0 0 ${W} ${H}`} className={className} preserveAspectRatio="none" aria-hidden initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}>
       <defs>
         <linearGradient id={`${id}f`} x1="0" x2="0" y1="0" y2="1">
           <stop offset="0" stopColor="#ffb06b" stopOpacity={0.85} />

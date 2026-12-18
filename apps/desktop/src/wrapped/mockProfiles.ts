@@ -84,7 +84,7 @@ function recapOf(
         requests: Math.round(b.requests * k),
         tokens: scaleTokens(b.tokens, k),
       }));
-  return { ...base, tokens: scaleTokens(base.tokens, k), byHarness, ...o };
+  return { ...base, tokens: scaleTokens(base.tokens, k), byHarness, byModel: [], ...o };
 }
 function session(
   p: Omit<WrappedSession, "durationMs" | "endedMs"> & { hours: number },

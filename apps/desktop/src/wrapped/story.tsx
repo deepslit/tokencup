@@ -6,13 +6,13 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { cn } from "@/lib/cn";
-import { int, pct, shortModel, tokens, totalTokens, usd } from "@/lib/format";
-import { harnessMeta } from "@/lib/harness";
+import { int, pct, tokens, totalTokens, usd } from "@/lib/format";
 import { spring } from "@/lib/motion";
 import { useWrappedHeatmap } from "./hooks";
-import { capturedLate, debuts, multiDevice, perDay, ringRays, shares, staffPicks, topModels, type StaffRole, shortSpan } from "./model";
+import { timeCapsule, capturedLate, multiDevice, openingDays, perDay, ringRays, shares, shortSpan } from "./model";
 import type { ShareSpec, Tone } from "./shareCard";
 import { Chip, CountUp, fmtDate, fmtDay, hm, In, Kicker, lang, Tile } from "./ui";
+import { PriceScene, Projects } from "./Scenes";
 import { YearRing } from "./visuals";
 
 /**
@@ -63,30 +63,6 @@ export function localNote(w: YearWrapped, t: TFunction): string | null {
   if (multiDevice(w.devices)) return late ? t("wrapped.v2.localSince", { date: late }) : t("wrapped.v2.local");
   return late ? t("wrapped.v2.since", { date: late }) : null;
 }
-/**
- * A page whose data comes from the background transcript scan (0.26.2) while it is still running: a quiet note in
- * place of the numbers; the page fills in when `wrapped://updated` arrives. Static (no spinner).
- */
-export function ScanPending({ w, kicker }: { w: YearWrapped; kicker: string }) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex w-full flex-col gap-7">
-      <In>
-        <Kicker>
-          {kicker}
-          <LocalChip w={w} />
-        </Kicker>
-      </In>
-      <In i={1} className="flex max-w-[560px] items-start gap-4 rounded-[22px] bg-white/[0.06] px-6 py-5 ring-1 ring-white/10">
-        <Glyph icon={Hourglass} tint="#c9c3ff" />
-        <div>
-          <div className="text-[20px] leading-snug">{t("wrapped.v2.pending.title", { context: spanOf(w, true) })}</div>
-          <div className="mt-1.5 text-[13.5px] leading-relaxed text-white/60">{t("wrapped.v2.pending.sub")}</div>
-        </div>
-      </In>
-    </div>
-  );
-}
 
 export function LocalChip({ w }: { w: YearWrapped }) {
   const { t } = useTranslation();
@@ -131,22 +107,50 @@ export const Label = ({ children }: { children: React.ReactNode }) => <div class
 
 /* ─────────────── 1 开场 ─────────────── */
 /** The year ring's rays (all devices), or null under 7 active days or while loading. */
-export function useYearRing(year: number, enabled = true) {
-  const h = useWrappedHeatmap(year, enabled);
+export function useYearActivity(year: number, enabled = true, generation?: number) {
+  const h = useWrappedHeatmap(year, enabled, generation);
   return useMemo(() => {
     if (!h.data) return null;
     const r = ringRays(h.data, year);
-    return r.active >= 7 ? r.rays : null;
+    return { capsule: timeCapsule(h.data, year), rays: r.active >= 7 ? r.rays : null, half: r.half, days: openingDays(h.data, year) };
   }, [h.data, year]);
+}
+
+/** Some transcript imports only provide messages or tool counts. */
+export function openingMetric(w: YearWrapped, t: TFunction) {
+  const r = w.recap;
+  const total = yearTokens(w);
+  if (total > 0) return { value: total, unit: t("wrapped.v2.open.unit"), lead: t("wrapped.v2.open.lead"), format: (v: number) => tokens(v, 2) };
+  const choices: [number, string][] = [
+    [r.requests, t("wrapped.v2.labels.requests")],
+    [w.prompts, t("wrapped.habits.prompts")],
+    [w.tools?.totalCalls || w.autonomy?.toolCalls || 0, t("wrapped.v2.labels.steps")],
+    [w.code?.linesAdded ?? 0, t("wrapped.v2.code.unit")],
+    [r.sessions || w.longestSessions.length, t("wrapped.v2.labels.sessions")],
+    [r.activeDays, t("wrapped.v2.labels.days")],
+  ];
+  const [value, unit] = choices.find(([n]) => n > 0) ?? choices[0];
+  return { value, unit, lead: t("wrapped.v2.recorded"), format: int };
+}
+
+function openingFacts(w: YearWrapped, t: TFunction, unit: string) {
+  return [
+    { label: t("wrapped.v2.labels.requests"), value: w.recap.requests },
+    { label: t("wrapped.v2.labels.days"), value: w.recap.activeDays },
+  ].filter(f => f.value > 0 && f.label !== unit).map(f => ({ label: f.label, value: int(f.value) }));
 }
 
 export function OpenSlide({ w }: PageProps) {
   const { t } = useTranslation();
+  const metric = openingMetric(w, t);
+  const activity = useYearActivity(w.year, true, w.generatedMs);
   const r = w.recap;
   const dev = devicesNote(w, t);
-  const rays = useYearRing(w.year);
+  const half = activity?.half;
+  const capsule = activity?.capsule;
+  const first = r.firstEventMs != null ? fmtDate(r.firstEventMs) : activity?.days && fmtDay(activity.days.first.date);
   return (
-    <div className="grid w-full items-center gap-8 md:grid-cols-[1fr_minmax(0,420px)]">
+    <div className={cn("grid w-full items-center gap-8",activity?.rays ? "md:grid-cols-[1fr_minmax(0,420px)]" : "mx-auto max-w-3xl")}>
     <div className="flex flex-col gap-7">
       <In>
         <Kicker>
@@ -155,19 +159,16 @@ export function OpenSlide({ w }: PageProps) {
         </Kicker>
       </In>
       <In i={1}>
-        <div className="text-[20px] text-white/75">{t("wrapped.v2.open.lead")}</div>
+        <div className="text-[20px] text-white/75">{metric.lead}</div>
         <div className="mt-2 flex flex-wrap items-baseline gap-x-4">
           <Big>
-            <CountUp value={yearTokens(w)} format={(v) => tokens(v, 2)} duration={1.8} />
+            <CountUp value={metric.value} format={metric.format} duration={0.8} />
           </Big>
-          <span className="text-[22px] text-white/70">{t("wrapped.v2.open.unit")}</span>
+          <span className="text-[22px] text-white/70">{metric.unit}</span>
         </div>
       </In>
       <In i={3} className="flex flex-wrap gap-x-10 gap-y-3">
-        {[
-          [int(r.requests), t("wrapped.v2.labels.requests")],
-          [int(r.activeDays), t("wrapped.v2.labels.days")],
-        ].map(([v, l]) => (
+        {openingFacts(w, t, metric.unit).map(({ value: v, label: l }) => (
           <div key={l}>
             <span className="font-display text-[40px] leading-none font-light tabular-nums">{v}</span>
             <span className="ml-2 text-[15px] text-white/65">{l}</span>
@@ -184,23 +185,36 @@ export function OpenSlide({ w }: PageProps) {
               <HarnessLogo key={h} harness={h} size={22} />
             ))}
         </span>
-        {r.firstEventMs != null && t("wrapped.v2.open.first", { date: fmtDate(r.firstEventMs) })}
+        {first && t("wrapped.v2.open.first", { date: first })}
       </In>
     </div>
-      {rays ? <YearRing rays={rays} year={w.year} className="mx-auto w-full max-w-[420px]" /> : <div className="hidden md:block" />}
+      {activity?.rays ? (
+        <figure className="mx-auto w-full max-w-[420px]">
+          <YearRing rays={activity.rays} year={w.year} className="w-full" />
+          {capsule ? (
+            <figcaption className="mt-2 text-center text-[15px] text-white/80">
+              {t("wrapped.v2.capsule", { date: fmtDay(capsule.date), n: capsule.n })}
+            </figcaption>
+          ) : half && (
+            <figcaption className="mt-2 text-center text-[15px] text-white/80">
+              {t("wrapped.v2.concentration", { count: half.count, active: half.active, share: pct(half.share) })}
+            </figcaption>
+          )}
+        </figure>
+      ) : null}
     </div>
   );
 }
 export function openCard(w: YearWrapped, redact: boolean, t: TFunction): ShareSpec {
   const r = w.recap;
+  const metric = openingMetric(w, t);
   return {
     kicker: t("wrapped.v2.open.kicker", { context: spanOf(w) }),
-    lead: t("wrapped.v2.open.lead"),
-    hero: tokens(yearTokens(w), 2),
-    unit: t("wrapped.v2.open.unit"),
+    lead: metric.lead,
+    hero: metric.format(metric.value),
+    unit: metric.unit,
     tiles: [
-      { label: t("wrapped.v2.labels.requests"), value: int(r.requests) },
-      { label: t("wrapped.v2.labels.days"), value: int(r.activeDays) },
+      ...openingFacts(w, t, metric.unit),
       ...(redact || !priced(w) ? [] : [{ label: t("wrapped.v2.labels.cost"), value: money(w.money?.apiEquivalentUsd ?? r.costUsd, false, true) }]),
     ],
     note: devicesNote(w, t),
@@ -250,33 +264,36 @@ export function MoneySlide({ w, redact }: PageProps) {
     );
   }
   return (
-    <div className="flex w-full flex-col gap-7">
-      <In>
-        <Kicker>
-          {t("wrapped.v2.money.kicker")}
-          {dev && <Chip>{dev}</Chip>}
-        </Kicker>
-      </In>
-      <In i={1}>
-        <div className="text-[20px] text-white/75">{t("wrapped.v2.money.lead", { context: ctx })}</div>
-        <Big className="mt-2 block">{redact ? money(0, true) : <CountUp value={m.apiEquivalentUsd} format={(v) => usd(v, { decimals: 0 })} duration={1.6} />}</Big>
-        {day > 0 && <div className="mt-3 text-[18px] text-white/75">{t("wrapped.v2.money.perDay", { v: money(day, redact) })}</div>}
-      </In>
-      {m.priciestDay && (
-        <In i={4} className="max-w-[560px]">
-          <Tile>
-            <Label>{t("wrapped.v2.money.priciest")}</Label>
-            <div className="mt-2 font-display text-[36px] leading-none font-light">{money(m.priciestDay.costUsd, redact)}</div>
-            <div className="mt-2 text-[13.5px] text-white/70">{t("wrapped.v2.money.priciestSub", { date: fmtDay(m.priciestDay.date), project: projectName(m.priciestDayProject, redact, t) })}</div>
-          </Tile>
+    <div className="wb-scene">
+      <div className="flex min-w-0 flex-col gap-6">
+        <In>
+          <Kicker>
+            {t("wrapped.v2.money.kicker")}
+            {dev && <Chip>{dev}</Chip>}
+          </Kicker>
         </In>
-      )}
-      {m.cacheSavingsUsd > 0 && (
-        <In i={6} className="flex items-center gap-2.5 text-[14px] text-white/65">
-          <Glyph icon={PiggyBank} tint="#5ce1a6" />
-          {t("wrapped.v2.money.cache", { v: money(m.cacheSavingsUsd, redact) })}
+        <In i={1}>
+          <div className="text-[20px] text-white/75">{t("wrapped.v2.money.lead", { context: ctx })}</div>
+          <Big className="wb-amount mt-2 block">{redact ? money(0, true) : <CountUp value={m.apiEquivalentUsd} format={(v) => usd(v, { decimals: 0 })} duration={0.74} />}</Big>
+          {day > 0 && <div className="mt-3 text-[18px] text-white/75">{t("wrapped.v2.money.perDay", { v: money(day, redact) })}</div>}
         </In>
-      )}
+        {m.priciestDay && (
+          <In i={4} className="max-w-[560px]">
+            <Tile>
+              <Label>{t("wrapped.v2.money.priciest")}</Label>
+              <div className="mt-2 font-display text-[36px] leading-none font-light">{money(m.priciestDay.costUsd, redact)}</div>
+              <div className="mt-2 text-[13.5px] text-white/70">{t("wrapped.v2.money.priciestSub", { date: fmtDay(m.priciestDay.date), project: projectName(m.priciestDayProject, redact, t) })}</div>
+            </Tile>
+          </In>
+        )}
+        {m.cacheSavingsUsd > 0 && (
+          <In i={6} className="flex items-center gap-2.5 text-[14px] text-white/65">
+            <Glyph icon={PiggyBank} tint="#5ce1a6" />
+            {t("wrapped.v2.money.cache", { v: money(m.cacheSavingsUsd, redact) })}
+          </In>
+        )}
+      </div>
+      <PriceScene money={m} hide={redact} />
     </div>
   );
 }
@@ -297,136 +314,6 @@ export function moneyCard(w: YearWrapped, redact: boolean, t: TFunction): ShareS
   return { kicker: t("wrapped.v2.money.kicker"), lead: t("wrapped.v2.money.lead", { context: spanOf(w) }), hero: money(m.apiEquivalentUsd, redact), tiles, note: devicesNote(w, t), tone: TONES.money };
 }
 
-/* ─────────────── 3 你的 AI 团队 ─────────────── */
-const ROLE_TINT: Record<StaffRole, string> = { main: "#ffd166", priciest: "#ff7aa8", fastest: "#5ce1e6", rookie: "#5ce1a6" };
-export function TeamSlide({ w }: PageProps) {
-  const { t } = useTranslation();
-  const models = useMemo(() => topModels(w.models), [w.models]);
-  const cards = useMemo(() => staffPicks(models), [models]);
-  const list = useMemo(() => debuts(models), [models]);
-  const mix = useMemo(() => harnessMix(w), [w]);
-  const c = w.concurrency;
-  const main = cards.find((x) => x.roles.includes("main"));
-  return (
-    <div className="grid w-full gap-8 lg:grid-cols-[1.35fr_1fr]">
-      <div className="flex flex-col gap-6">
-        <In>
-          <Kicker>{t("wrapped.v2.team.kicker")}</Kicker>
-        </In>
-        {main && (
-          <In i={1}>
-            <div className="text-[18px] text-white/75">{t("wrapped.v2.team.lead", { context: spanOf(w) })}</div>
-            <div className="mt-1 font-display text-[clamp(44px,6.5vw,88px)] leading-none font-light">{shortModel(main.model.model)}</div>
-          </In>
-        )}
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-          {cards.map((card, i) => (
-            <motion.div key={card.model.model} initial={{ opacity: 0, y: 24, rotate: i % 2 ? 2 : -2 }} animate={{ opacity: 1, y: 0, rotate: 0 }} transition={{ ...spring.bouncy, delay: 0.3 + i * 0.12 }}>
-              <Tile className="flex h-full flex-col gap-2 !p-4">
-                <div className="flex flex-wrap gap-1.5">
-                  {card.roles.map((r) => (
-                    <span key={r} className="rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold text-[#160d28]" style={{ background: ROLE_TINT[r] }}>
-                      {t(`wrapped.v2.team.roles.${r}`)}
-                    </span>
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {card.model.harnesses.slice(0, 3).map((h) => (
-                    <HarnessLogo key={h} harness={h} size={18} />
-                  ))}
-                </div>
-                <div className="line-clamp-2 font-display text-[18px] leading-tight [overflow-wrap:anywhere]" title={card.model.model}>
-                  {shortModel(card.model.model)}
-                </div>
-                <div className="mt-auto flex flex-col gap-0.5 text-[12px] text-white/65">
-                  <span>{t("wrapped.v2.team.req", { n: int(card.model.requests) })}</span>
-                  {card.model.speed != null && <span>{t("wrapped.v2.team.speed", { n: Math.round(card.model.speed) })}</span>}
-                </div>
-              </Tile>
-            </motion.div>
-          ))}
-        </div>
-        {mix.length > 0 && (
-          <In i={6}>
-            <div className="mb-2">
-              <Label>{t("wrapped.v2.team.mix")}</Label>
-            </div>
-            <div className="flex h-3.5 overflow-hidden rounded-full bg-white/10">
-              {mix.map((m, i) => (
-                <motion.span key={m.label} style={{ background: m.color }} initial={{ width: 0 }} animate={{ width: `${m.share * 100}%` }} transition={{ ...spring.smooth, delay: 0.7 + i * 0.06 }} />
-              ))}
-            </div>
-            <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-white/75">
-              {mix.map((m) => (
-                <span key={m.label} className="flex items-center gap-1.5">
-                  {m.harness ? <HarnessLogo harness={m.harness} size={16} /> : <span className="size-2.5 rounded-full" style={{ background: m.color }} />}
-                  {m.label} <span className="text-white/50 tabular-nums">{pct(m.share)}</span>
-                </span>
-              ))}
-            </div>
-          </In>
-        )}
-        {c && c.peakSessions > 1 && (
-          <In i={8} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Glyph icon={Zap} tint="#ffd166" />
-            <span className="font-display text-[24px]">{t("wrapped.v2.team.peak", { n: c.peakSessions })}</span>
-            {c.peakMs != null && <span className="text-[13px] text-white/55">{t("wrapped.v2.team.peakAt", { date: fmtDate(c.peakMs), time: clock(c.peakMs) })}</span>}
-            <LocalChip w={w} />
-          </In>
-        )}
-      </div>
-      {list.length > 1 && (
-        <In i={4} className="self-center">
-          <div className="mb-3">
-            <Label>{t("wrapped.v2.team.debuts")}</Label>
-          </div>
-          <ol className="relative flex flex-col gap-3 border-l border-white/20 pl-5">
-            {list.map((m, i) => (
-              <motion.li key={m.model} className="relative" initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.smooth, delay: 0.6 + i * 0.08 }}>
-                <span className="absolute top-[7px] -left-[25px] size-2.5 rounded-full ring-2 ring-[#120c22]" style={{ background: RAINBOW[i % 8] }} />
-                <div className="flex items-baseline justify-between gap-4">
-                  <span className="truncate font-mono text-[14px]" title={m.model}>
-                    {shortModel(m.model)}
-                  </span>
-                  <span className="shrink-0 text-[12.5px] text-white/55 tabular-nums">{fmtDate(m.firstUsedMs)}</span>
-                </div>
-              </motion.li>
-            ))}
-          </ol>
-        </In>
-      )}
-    </div>
-  );
-}
-function harnessMix(w: YearWrapped) {
-  const rows = w.recap.byHarness.filter((b) => b.requests > 0);
-  const total = rows.reduce((a, b) => a + b.requests, 0);
-  if (!total) return [];
-  const sorted = [...rows].sort((a, b) => b.requests - a.requests);
-  const top = sorted.slice(0, 5).map((b) => ({ label: harnessMeta(b.harness).short, harness: b.harness, color: harnessMeta(b.harness).color, share: b.requests / total }));
-  const rest = sorted.slice(5).reduce((a, b) => a + b.requests, 0);
-  return rest ? [...top, { label: "…", harness: null, color: "rgba(255,255,255,0.35)", share: rest / total }] : top;
-}
-export function teamCard(w: YearWrapped, _redact: boolean, t: TFunction): ShareSpec | null {
-  const cards = staffPicks(topModels(w.models));
-  if (!cards.length) return null;
-  const main = cards.find((x) => x.roles.includes("main")) ?? cards[0];
-  const c = w.concurrency;
-  const tiles = cards
-    .filter((x) => x !== main)
-    .flatMap((card) => card.roles.map((r) => ({ label: t(`wrapped.v2.team.roles.${r}`), value: shortModel(card.model.model) })))
-    .slice(0, 3);
-  if (c && c.peakSessions > 1) tiles.push({ label: localLabel(w, t("wrapped.v2.team.peakLabel"), t), value: String(c.peakSessions) });
-  return {
-    kicker: t("wrapped.v2.team.kicker"),
-    lead: t("wrapped.v2.team.lead", { context: spanOf(w) }),
-    hero: shortModel(main.model.model),
-    stack: harnessMix(w).map((m) => ({ label: m.label, share: m.share, color: m.color })),
-    tiles,
-    tone: TONES.team,
-  };
-}
-
 /* ─────────────── 4 AI 替你干的活 ─────────────── */
 const workCalls = (w: YearWrapped) => w.tools?.totalCalls || w.autonomy?.toolCalls || 0;
 export function WorkSlide({ w, redact }: PageProps) {
@@ -436,6 +323,8 @@ export function WorkSlide({ w, redact }: PageProps) {
   const a = w.autonomy;
   const per = a && a.prompts > 0 ? a.toolCalls / a.prompts : null;
   const run = a?.longestRun ?? null;
+  const equivalent = run && a && a.prompts >= 20 && per && per >= 0.1 && run.toolCalls >= 10
+    ? Math.round(run.toolCalls / per) : 0;
   const d = run ? hm(run.activeMs) : null;
   const cmds = w.tools?.topCommands.slice(0, 3) ?? [];
   return (
@@ -464,7 +353,7 @@ export function WorkSlide({ w, redact }: PageProps) {
             </div>
             <div className="flex flex-wrap gap-2">
               {cmds.map((c, i) => (
-                <motion.span key={c.name} className="rounded-xl bg-black/30 px-3.5 py-2 font-mono text-[16px] ring-1 ring-white/15" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...spring.bouncy, delay: 0.5 + i * 0.07 }}>
+                <motion.span key={c.name} className="rounded-xl bg-black/30 px-3.5 py-2 font-mono text-[16px] ring-1 ring-white/15" initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...spring.bouncy, delay: 0.14 + i * 0.035 }}>
                   $ {c.name} <span className="text-[13px] text-white/50">×{int(c.count)}</span>
                 </motion.span>
               ))}
@@ -482,6 +371,7 @@ export function WorkSlide({ w, redact }: PageProps) {
                 <HarnessLogo harness={run.harness} size={18} />
                 <span>{t("wrapped.v2.work.runSub", { steps: int(run.toolCalls), project: projectName(run.projectName, redact, t), date: fmtDate(run.startedMs) })}</span>
               </div>
+              {equivalent >= 3 && <p className="mt-2 text-[14px] text-[#ffdcaa]">{t("wrapped.v2.equivalent", { n: int(equivalent) })}</p>}
             </Tile>
           </In>
         )}
@@ -523,56 +413,50 @@ export function CodeSlide({ w, redact }: PageProps) {
   const c = w.code;
   if (!c || c.linesAdded <= 0) return null;
   const langs = shares(c.languages, 7);
-  const top = c.topProjects[0];
+  const projects = c.topProjects.filter(p => p.count > 0);
   return (
-    <div className="flex w-full flex-col gap-7">
-      <In>
-        <Kicker>
-          {t("wrapped.v2.code.kicker")}
-          <LocalChip w={w} />
-        </Kicker>
-      </In>
-      <In i={1}>
-        <div className="text-[20px] text-white/75">{t("wrapped.v2.code.lead")}</div>
-        <div className="mt-2 flex flex-wrap items-baseline gap-x-3">
-          <Big className="text-[#b8ffd4]">
-            <CountUp value={c.linesAdded} />
-          </Big>
-          <span className="text-[22px] text-white/70">{t("wrapped.v2.code.unit")}</span>
-        </div>
-        <div className="mt-3 text-[13.5px] text-white/55">
-          {t("wrapped.v2.code.files", { f: int(c.files) })} · {t("wrapped.v2.code.hint")}
-        </div>
-      </In>
-      {langs.length > 0 && (
-        <In i={3} className="max-w-[860px]">
-          <div className="mb-2">
-            <Label>{t("wrapped.v2.code.langs")}</Label>
+    <div className={projects.length ? "wb-scene" : "w-full"}>
+      <div className="flex min-w-0 flex-col gap-6">
+        <In>
+          <Kicker>
+            {t("wrapped.v2.code.kicker")}
+            <LocalChip w={w} />
+          </Kicker>
+        </In>
+        <In i={1}>
+          <div className="text-[20px] text-white/75">{t("wrapped.v2.code.lead")}</div>
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-3">
+            <Big className="wb-amount text-[#b8ffd4]">
+              <CountUp value={c.linesAdded} />
+            </Big>
+            <span className="text-[22px] text-white/70">{t("wrapped.v2.code.unit")}</span>
           </div>
-          <div className="flex h-4 overflow-hidden rounded-full">
-            {langs.map((l, i) => (
-              <motion.span key={l.name} style={{ background: RAINBOW[l.other ? 8 : i] }} initial={{ width: 0 }} animate={{ width: `${l.share * 100}%` }} transition={{ ...spring.smooth, delay: 0.5 + i * 0.07 }} />
-            ))}
-          </div>
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-white/75">
-            {langs.map((l, i) => (
-              <span key={l.name} className="flex items-center gap-1.5">
-                <span className="size-2.5 rounded-full" style={{ background: RAINBOW[l.other ? 8 : i] }} />
-                {l.other ? t("wrapped.v2.team.other") : l.name} <span className="text-white/50 tabular-nums">{pct(l.share)}</span>
-              </span>
-            ))}
+          <div className="mt-3 text-[13.5px] text-white/55">
+            {t("wrapped.v2.code.files", { f: int(c.files) })} · {t("wrapped.v2.code.hint")}
           </div>
         </In>
-      )}
-      {top && (
-        <In i={5} className="max-w-[460px]">
-          <Tile>
-            <Label>{t("wrapped.v2.code.project")}</Label>
-            <div className="mt-2 truncate font-display text-[28px] leading-tight">{projectName(top.name, redact, t)}</div>
-            <div className="mt-1 text-[13px] text-white/60">{t("wrapped.v2.code.lines", { n: int(top.count) })}</div>
-          </Tile>
-        </In>
-      )}
+        {langs.length > 0 && (
+          <In i={3} className="max-w-[860px]">
+            <div className="mb-2">
+              <Label>{t("wrapped.v2.code.langs")}</Label>
+            </div>
+            <div className="flex h-4 overflow-hidden rounded-full">
+              {langs.map((l, i) => (
+                <motion.span key={l.name} style={{ background: RAINBOW[l.other ? 8 : i] }} initial={{ width: 0 }} animate={{ width: `${l.share * 100}%` }} transition={{ ...spring.smooth, delay: 0.14 + i * 0.035 }} />
+              ))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-white/75">
+              {langs.map((l, i) => (
+                <span key={l.name} className="flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-full" style={{ background: RAINBOW[l.other ? 8 : i] }} />
+                  {l.other ? t("wrapped.v2.team.other") : l.name} <span className="text-white/50 tabular-nums">{pct(l.share)}</span>
+                </span>
+              ))}
+            </div>
+          </In>
+        )}
+      </div>
+      {projects.length > 0 && <Projects projects={projects} hide={redact} />}
     </div>
   );
 }
@@ -624,7 +508,7 @@ export function WaitSlide({ w }: PageProps) {
               </div>
             </In>
             <div className={cn("flex h-9 w-full", i === 0 ? "justify-end" : "justify-start")}>
-              <motion.span className="h-full" style={{ background: s.color, borderRadius: i === 0 ? "999px 0 0 999px" : "0 999px 999px 0" }} initial={{ width: 0 }} animate={{ width: `${(s.h / max) * 100}%` }} transition={{ ...spring.smooth, delay: 0.6 + i * 0.15 }} />
+              <motion.span className="h-full" style={{ background: s.color, borderRadius: i === 0 ? "999px 0 0 999px" : "0 999px 999px 0" }} initial={{ width: 0 }} animate={{ width: `${(s.h / max) * 100}%` }} transition={{ ...spring.smooth, delay: 0.14 + i * 0.035 }} />
             </div>
           </div>
         ))}

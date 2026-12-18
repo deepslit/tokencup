@@ -5,7 +5,8 @@ import { Toggle } from "@/components/ui/form";
 import { Modal } from "@/components/ui/Modal";
 import { usePngExport } from "@/components/ui/usePngExport";
 import { cn } from "@/lib/cn";
-import { drawPageCard, drawPoster, WRAP_SIZE, type PosterSpec, type ShareSpec, type WrapFormat } from "./shareCard";
+import { drawPoster } from "./printPoster";
+import { drawPageCard, WRAP_SIZE, type PosterSpec, type ShareSpec, type WrapFormat } from "./shareCard";
 
 export type CardOf = { kind: "page"; spec: ShareSpec } | { kind: "poster"; spec: PosterSpec };
 
@@ -21,13 +22,13 @@ export function useCardExport(card: CardOf | null, year: number, id: string) {
   const name = `tokencup-wrapped-${year}-${id}-${format === "story" ? "9x16" : "1x1"}.png`;
   const png = usePngExport(draw, name);
   const { w, h } = WRAP_SIZE[format];
-  return { ...png, setFormat, format, aspectRatio: `${w} / ${h}` };
+  return { ...png, poster: card?.kind === "poster", setFormat, format, aspectRatio: `${w} / ${h}` };
 }
 
 type Export = ReturnType<typeof useCardExport>;
 type Redaction = { redact: boolean; setRedact: (v: boolean) => void };
 
-export function ExportControls({ png, redact, setRedact, disabled }: Redaction & { png: Export; disabled?: boolean }) {
+export function ExportControls({ png, redact, setRedact, disabled, canRedact=true }: Redaction & { png: Export; disabled?: boolean; canRedact?: boolean }) {
   const { t } = useTranslation();
   return (
     <>
@@ -39,10 +40,10 @@ export function ExportControls({ png, redact, setRedact, disabled }: Redaction &
             </button>
           ))}
         </div>
-        <label className="flex items-center justify-between gap-3 text-[13.5px] text-white/90">
-          {t("wrapped.v2.redact")}
-          <Toggle checked={redact} onChange={setRedact} label={t("wrapped.v2.redact")} />
-        </label>
+        {canRedact && <label className="flex items-center justify-between gap-3 text-[13.5px] text-white/90">
+          {t(png.poster ? "wrapped.v2.poster.hide" : "wrapped.v2.redact")}
+          <Toggle checked={redact} onChange={setRedact} label={t(png.poster ? "wrapped.v2.poster.hide" : "wrapped.v2.redact")} />
+        </label>}
         <button type="button" disabled={!png.ready || png.busy} onClick={() => void png.save()} className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-white text-[14.5px] font-semibold text-[#221a3a] shadow-lg active:scale-[0.97] disabled:opacity-50">
           <Download size={16} /> {t(png.busy ? "recap.saving" : "wrapped.share.save")}
         </button>
@@ -74,7 +75,7 @@ export function ShareSheet({ id, year, build, redact, setRedact, onClose }: Reda
               <X size={15} />
             </button>
           </div>
-          <ExportControls png={png} redact={redact} setRedact={setRedact} />
+          <ExportControls canRedact={card?.kind !== "poster" || card.spec.canCompare} png={png} redact={redact} setRedact={setRedact} />
         </div>
       </div>
     </Modal>

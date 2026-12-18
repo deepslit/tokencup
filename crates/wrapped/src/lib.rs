@@ -1,6 +1,7 @@
 //! Local Year Wrapped statistics and the optional agent handoff.
 
 mod agent;
+mod checkpoint;
 mod logs;
 mod text;
 mod v2;
@@ -9,6 +10,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
@@ -121,6 +123,8 @@ struct Cached {
     logs: LogFingerprint,
     report: YearWrapped,
     sample_sources: Vec<(SessionKey, u64)>,
+    #[serde(default)]
+    native_time_axes: bool,
     local_recap: RecapReport,
     local_usage: v2::LocalUsage,
     peer_version: String,
@@ -134,26 +138,102 @@ struct Deadline<'a> {
     background: Option<&'a ScanControl>,
 }
 
-/// Cooperative cancellation and thread priority for an on-demand transcript job.
-pub struct ScanControl {
-    cancelled: AtomicBool,
-    lower_priority: fn(),
+/// Shared only by the dedicated Wrapped workers and window event handler.
+/// A floating usage widget does not count as a visible report window.
+#[derive(Default)]
+pub struct ScanVisibility {
+    hidden: AtomicBool,
+    lock: Mutex<()>,
+    paused: Mutex<(Option<Instant>, u64)>,
+    wake: Condvar,
 }
 
-impl ScanControl {
-    pub fn new(lower_priority: fn()) -> Self {
-        Self {
-            cancelled: AtomicBool::new(false),
-            lower_priority,
+impl ScanVisibility {
+    pub fn set_visible(&self, visible: bool) {
+        let mut pause = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        if self.hidden.swap(!visible, Ordering::AcqRel) == !visible {
+            return;
+        }
+        if visible {
+            if let Some(start) = pause.0.take() {
+                pause.1 += start.elapsed().as_millis() as u64;
+            }
+            self.notify();
+        } else {
+            pause.0 = Some(Instant::now());
         }
     }
 
+    fn paused_ms(&self) -> u64 {
+        let pause = self.paused.lock().unwrap_or_else(|e| e.into_inner());
+        pause.1
+            + pause
+                .0
+                .map_or(0, |start| start.elapsed().as_millis() as u64)
+    }
+
+    fn notify(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.wake.notify_all();
+    }
+
+    fn wait(&self, control: &ScanControl) {
+        if !self.hidden.load(Ordering::Acquire) {
+            return;
+        }
+        let guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self
+            .wake
+            .wait_while(guard, |_| {
+                self.hidden.load(Ordering::Acquire) && !control.is_cancelled()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Cooperative cancellation and thread priority for an on-demand transcript job.
+pub struct ScanControl {
+    cancelled: AtomicBool,
+    visibility: Arc<ScanVisibility>,
+    lower_priority: fn(),
+    observer: Option<checkpoint::Observer>,
+}
+pub use checkpoint::ScanProgress;
+
+impl ScanControl {
+    pub fn new(lower_priority: fn()) -> Self {
+        Self::with_visibility(lower_priority, Arc::default())
+    }
+
+    pub fn with_visibility(lower_priority: fn(), visibility: Arc<ScanVisibility>) -> Self {
+        Self {
+            visibility,
+            cancelled: AtomicBool::new(false),
+            lower_priority,
+            observer: None,
+        }
+    }
+
+    /// Opt into bounded checkpoints in Tokencup's database, only for this scan.
+    pub fn with_checkpoints(
+        mut self,
+        db: std::path::PathBuf,
+        emit: impl Fn(ScanProgress) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(checkpoint::Observer {
+            db,
+            emit: Box::new(emit),
+        });
+        self
+    }
+
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Release);
+        self.visibility.notify();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Acquire)
     }
 }
 
@@ -188,6 +268,9 @@ impl Deadline<'_> {
     }
 
     fn expired(self) -> bool {
+        if let Some(control) = self.background {
+            control.visibility.wait(control);
+        }
         self.background.is_some_and(ScanControl::is_cancelled)
             || self.until.is_some_and(|until| Instant::now() >= until)
     }
@@ -195,6 +278,10 @@ impl Deadline<'_> {
 
 fn cache_key(year: i32) -> String {
     format!("wrapped:{year}")
+}
+
+fn index_key(year: i32) -> String {
+    format!("wrapped:{year}:offsets")
 }
 
 fn agent_key(year: i32) -> String {
@@ -280,7 +367,8 @@ fn merge_recap(ctx: &Ctx<'_>, report: &mut YearWrapped) -> tokencup_store::Store
         let local = &mut report.recap;
         recap.latest_night_ms = local.latest_night_ms;
         recap.latest_night_project = local.latest_night_project.take();
-        recap.rhythm = std::mem::take(&mut local.rhythm);
+        // Keep the all-device grid already computed by recap(). The local
+        // grid remains in local_recap for the private agent digest.
         recap.longest_session = local.longest_session.take();
         report.recap = recap;
     }
@@ -324,7 +412,7 @@ fn cached_report(
             && supplied_stamp.is_none_or(|stamp| stamp == cached.logs)
     }) {
         Some(mut cached) => {
-            if refresh_peers(&ctx, &mut cached)? {
+            if refresh_cached(&ctx, &mut cached)? {
                 store.kv_set(&key, &cached)?;
             }
             cached
@@ -361,6 +449,24 @@ fn read_cache(store: &Store, year: i32) -> Result<Option<Cached>> {
         .filter(|value| matches!(value["version"].as_u64(), Some(4..=6)))
         .map(serde_json::from_value)
         .transpose()?)
+}
+
+fn refresh_cached(ctx: &Ctx<'_>, cached: &mut Cached) -> Result<bool> {
+    // Upgrade missing axes from the database once, keeping the expensive
+    // transcript aggregates and the separate all-device recap intact.
+    let upgrade = !cached.native_time_axes;
+    if upgrade {
+        if cached.report.concurrency.is_none() && cached.local_recap.requests > 0 {
+            ctx.store
+                .read_snapshot(|| v2::populate(ctx, &mut cached.report))?;
+        }
+        cached.native_time_axes = true;
+    }
+    let peers_changed = refresh_peers(ctx, cached)?;
+    if upgrade && !peers_changed && cached.report.devices.is_some_and(|n| n > 1) {
+        cached.report.recap.rhythm = tokencup_insights::rhythm(ctx, cached.report.recap.range)?;
+    }
+    Ok(peers_changed || upgrade)
 }
 
 fn refresh_peers(ctx: &Ctx<'_>, cached: &mut Cached) -> Result<bool> {
@@ -444,7 +550,7 @@ pub fn load_collected_year(
     {
         return Ok(None);
     }
-    if refresh_peers(
+    if refresh_cached(
         &Ctx {
             store,
             now_ms,
@@ -499,10 +605,17 @@ impl PendingYear {
         deadline.check()?;
         let logs = discover();
         deadline.check()?;
+        // This separate key is never deserialized on a normal cache hit.
+        if let Ok(Some(index)) = store.kv_get(&index_key(self.0.report.year)) {
+            logs::restore_index(&logs.0, index);
+        }
         let samples = attach_transcripts(store, &mut self.0, &logs, deadline)?;
         let mut agent = AgentCache::default();
-        agent.remember(&self.0.agent_input(), samples);
+        if !samples.is_empty() || self.0.sample_sources.is_empty() {
+            agent.remember(&self.0.agent_input(), samples);
+        }
         Ok(ScannedYear {
+            index: logs::take_index(logs.0),
             cache: self.0,
             agent,
         })
@@ -510,6 +623,7 @@ impl PendingYear {
 }
 
 pub struct ScannedYear {
+    index: logs::LineIndex,
     cache: Cached,
     agent: AgentCache,
 }
@@ -532,6 +646,8 @@ impl ScannedYear {
         )?;
         let year = cache.report.year;
         store.kv_set(&cache_key(year), &cache)?;
+        // A failed optimization must not discard the finished story.
+        let _ = store.kv_set(&index_key(year), &self.index);
         load_display_fields(store, &mut cache.report)?;
         *agent = self.agent;
         Ok(cache.report)
@@ -588,7 +704,9 @@ struct Aggregate {
     prompt_chars: u64,
     longest_prompt_chars: u64,
     total_compactions: u64,
-    phrases: HashMap<String, u64>,
+    phrases: HashMap<u64, u64>,
+    names: HashMap<u64, String>,
+    origins: HashMap<u64, u64>,
     habits: HashMap<String, u64>,
     swears: HashMap<String, u64>,
     swear_total: u64,
@@ -601,23 +719,38 @@ struct Aggregate {
     scanned: BTreeSet<Harness>,
 }
 
-impl Aggregate {
-    fn record(&mut self, harness: Harness, session: Session, source: u64, deadline: Deadline<'_>) {
-        let (Some(started_ms), Some(ended_ms)) = (session.first, session.last) else {
-            return;
-        };
-        if !session.in_year {
-            return;
-        }
-        let key = (harness, session.id);
-        let user_turns = session.prompts.len().try_into().unwrap_or(u32::MAX);
-        let mut swears = 0;
-        let sample = self
-            .sampling
-            .rank(&key, session.active_ms, session.compactions);
-        let mut prompts = sample.then(Vec::new);
-        let mut examples = Vec::new();
-        let mut raw = session.prompts;
+// Numeric file summaries survive a restart. Message text, lexical samples
+// and examples live only for the duration of this process.
+#[derive(Default, Serialize, Deserialize)]
+struct SessionStats {
+    prompts: u64,
+    prompt_chars: u64,
+    longest_prompt_chars: u64,
+    phrases: HashMap<u64, u64>,
+    habits: HashMap<String, u64>,
+    swears: HashMap<String, u64>,
+    swear_total: u64,
+    swear_days: BTreeMap<String, u64>,
+    night: Option<(u32, i64)>,
+    hours: [u64; 24],
+    #[serde(skip)]
+    names: HashMap<u64, String>,
+    #[serde(skip)]
+    samples: Vec<String>,
+    #[serde(skip)]
+    examples: Vec<String>,
+}
+
+fn phrase_id(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
+}
+
+impl SessionStats {
+    fn collect(&mut self, raw: &mut Vec<(i64, String)>, deadline: Deadline<'_>) {
+        let samples = &mut self.samples;
+        let mut raw = std::mem::take(raw);
         raw.sort_by_key(|(ms, _)| *ms);
         for (ms, prompt) in raw {
             if deadline.expired() {
@@ -643,15 +776,18 @@ impl Aggregate {
             self.longest_prompt_chars = self.longest_prompt_chars.max(chars);
             // Long pasted text can contribute length, but isn't used for
             // catchphrases, habits, or lexical content analysis.
-            if let Some(prompts) = prompts.as_mut().filter(|_| chars > 0) {
-                prompts.push(agent::sample_text(&normalized));
+            if chars > 0 {
+                samples.push(agent::sample_text(&normalized));
             }
             if chars == 0 || chars > 200 {
                 continue;
             }
             let folded = fold(&normalized);
             if folded.chars().count() <= 20 && !folded.contains("[redacted]") {
-                *self.phrases.entry(text::mask_swears(&folded)).or_default() += 1;
+                let name = text::mask_swears(&folded);
+                let hash = phrase_id(&name);
+                self.names.insert(hash, name);
+                *self.phrases.entry(hash).or_default() += 1;
             }
             for name in habit_names(&folded) {
                 *self.habits.entry(name.to_owned()).or_default() += 1;
@@ -662,18 +798,92 @@ impl Aggregate {
                 count += 1;
             }
             if count > 0 {
-                agent::record_example(&mut examples, &normalized);
+                agent::record_example(&mut self.examples, &normalized);
                 if let Some(time) = local {
                     *self
                         .swear_days
                         .entry(time.date_naive().to_string())
                         .or_default() += count;
                 }
-                swears += count;
+                self.swear_total += count;
             }
+        }
+        agent::bound_samples(samples);
+    }
+}
+
+impl Aggregate {
+    fn record(
+        &mut self,
+        harness: Harness,
+        mut session: Session,
+        source: u64,
+        deadline: Deadline<'_>,
+    ) {
+        let (Some(started_ms), Some(ended_ms)) = (session.first, session.last) else {
+            return;
+        };
+        if !session.in_year {
+            return;
+        }
+        let user_turns = session.turn_count().try_into().unwrap_or(u32::MAX);
+        let key = (harness, session.id);
+        // Forked logs may start with the same native session ID. File readers
+        // finish in arbitrary order, so rank a stable representative and
+        // keep its sample source together with it. Count all records as before.
+        let preferred = self.sessions.get(&key).is_none_or(|(old, _)| {
+            (
+                session.active_ms,
+                session.compactions,
+                user_turns,
+                ended_ms,
+                source,
+            ) > (
+                old.duration_ms,
+                old.compactions,
+                old.user_turns,
+                old.ended_ms,
+                self.sources[&key],
+            )
+        });
+        let stats = session.stats.unwrap_or_else(|| {
+            let mut stats = Box::<SessionStats>::default();
+            stats.collect(&mut session.prompts, deadline);
+            stats
+        });
+        let sample = preferred
+            && self
+                .sampling
+                .rank(&key, session.active_ms, session.compactions);
+        let prompts = sample.then_some(stats.samples);
+        let examples = stats.examples;
+        let swears = stats.swear_total;
+        self.prompts += stats.prompts;
+        self.prompt_chars += stats.prompt_chars;
+        self.longest_prompt_chars = self.longest_prompt_chars.max(stats.longest_prompt_chars);
+        self.night = self.night.max(stats.night);
+        for (dst, n) in self.hours.iter_mut().zip(stats.hours) {
+            *dst += n;
+        }
+        self.names.extend(stats.names);
+        for (hash, count) in stats.phrases {
+            *self.phrases.entry(hash).or_default() += count;
+            self.origins.entry(hash).or_insert(source);
+        }
+        for (key, n) in stats.habits {
+            *self.habits.entry(key).or_default() += n;
+        }
+        for (key, n) in stats.swears {
+            *self.swears.entry(key).or_default() += n;
+        }
+        for (key, n) in stats.swear_days {
+            *self.swear_days.entry(key).or_default() += n;
         }
         self.total_compactions += u64::from(session.compactions);
         self.swear_total += swears;
+        if !preferred {
+            return;
+        }
         self.sampling.record(&key, swears, prompts, examples);
         self.sources.insert(key.clone(), source);
         self.sessions.insert(
@@ -717,27 +927,35 @@ fn attach_transcripts(
         .collect();
     let mut store_error = None;
     let sources: Vec<_> = logs.0.iter().map(Input::source_key).collect();
-    logs::visit(&logs.0, range, deadline, |index, harness, session| {
-        aggregate.scanned.insert(harness);
-        if !hidden.is_empty() {
-            match store.get_session(harness, &session.id) {
-                Ok(meta)
-                    if meta
-                        .as_ref()
-                        .and_then(|row| row.project_id.as_ref())
-                        .is_some_and(|id| hidden.contains(id)) =>
-                {
-                    return
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    store_error = Some(error);
-                    return;
+    let mut resume =
+        checkpoint::Resume::new(report.year, report.generated_ms, range, logs, deadline);
+    logs::visit(
+        &logs.0,
+        range,
+        deadline,
+        &mut resume,
+        |index, harness, session| {
+            aggregate.scanned.insert(harness);
+            if !hidden.is_empty() {
+                match store.get_session(harness, &session.id) {
+                    Ok(meta)
+                        if meta
+                            .as_ref()
+                            .and_then(|row| row.project_id.as_ref())
+                            .is_some_and(|id| hidden.contains(id)) =>
+                    {
+                        return
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        store_error = Some(error);
+                        return;
+                    }
                 }
             }
-        }
-        aggregate.record(harness, session, sources[index], deadline);
-    });
+            aggregate.record(harness, session, sources[index], deadline);
+        },
+    );
     deadline.check()?;
     if let Some(error) = store_error {
         return Err(error.into());
@@ -848,7 +1066,15 @@ fn attach_transcripts(
     report.prompts = aggregate.prompts;
     report.prompt_chars = aggregate.prompt_chars;
     report.longest_prompt_chars = aggregate.longest_prompt_chars;
-    report.top_phrases = top_counts(aggregate.phrases, 3, 10);
+    report.top_phrases = checkpoint::top_phrases(
+        aggregate.phrases,
+        aggregate.names,
+        aggregate.origins,
+        store,
+        report.year,
+        logs,
+        deadline,
+    )?;
     report.habits = top_counts(aggregate.habits, 1, 6);
     report.swearing = WrappedSwearing {
         total: aggregate.swear_total,
@@ -869,10 +1095,15 @@ fn attach_transcripts(
     if let Some(session) = &mut cache.local_recap.longest_session {
         session.title = None;
     }
-    let samples = aggregate
-        .sampling
-        .finish()
-        .complete(report, &sources, logs, deadline)?;
+    let samples = if resume.reused() {
+        // Rebuild only the winning examples if an agent digest is requested.
+        agent::Samples::default()
+    } else {
+        aggregate
+            .sampling
+            .finish()
+            .complete(report, &sources, logs, deadline)?
+    };
     deadline.check()?;
     cache.sample_sources = sources.into_iter().collect();
     cache.logs = logs.fingerprint();
@@ -947,6 +1178,7 @@ fn database_report(year: i32, ctx: &Ctx<'_>) -> Result<Cached> {
         logs: LogFingerprint::default(),
         report,
         sample_sources: Vec::new(),
+        native_time_axes: true,
         local_recap,
         local_usage,
         peer_version,

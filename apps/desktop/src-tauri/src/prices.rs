@@ -12,7 +12,7 @@ use tokencup_model::{
 };
 use tokencup_pricing::schedule::{Schedule, DAY_MS};
 use tokencup_pricing::{
-    fetch_snapshot, CatalogFetcher, CatalogSource, ModelPrice, PriceBook, PriceSnapshot,
+    fetch_snapshot_for, CatalogFetcher, CatalogSource, ModelPrice, PriceBook, PriceSnapshot,
     PriceTable, PublicFetcher,
 };
 use tokencup_store::prices::Catalog;
@@ -375,7 +375,8 @@ impl Worker<'_> {
         self.attempt.ms = Some(now);
         self.attempt.error = None;
         self.persist_attempt()?;
-        match fetch_snapshot(true, now, fetcher) {
+        let fetched = fetch_snapshot_for(true, now, fetcher, self.schedule.pending_public(now));
+        match fetched {
             Ok(mut snapshot) if self.state.prices.online() => {
                 snapshot.fetched_ms = now_ms();
                 self.accept_snapshot(snapshot, false)?;

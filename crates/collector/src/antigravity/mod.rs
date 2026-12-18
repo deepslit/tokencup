@@ -124,7 +124,19 @@ pub fn visit_transcript(
     paths: &[PathBuf],
     mut visit: impl FnMut(Option<i64>, &str, Option<&str>),
 ) -> std::io::Result<()> {
-    for step in transcript::read_steps(paths)?.values() {
+    visit_transcript_until(paths, || false, &mut visit)
+}
+
+/// Yield to the Wrapped window's pause and cancellation gate between batches.
+pub fn visit_transcript_until(
+    paths: &[PathBuf],
+    mut stop: impl FnMut() -> bool,
+    mut visit: impl FnMut(Option<i64>, &str, Option<&str>),
+) -> std::io::Result<()> {
+    for step in transcript::read_steps(paths, &mut stop)?.values() {
+        if stop() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
         let prompt = step
             .content
             .as_ref()

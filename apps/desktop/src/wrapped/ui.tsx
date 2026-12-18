@@ -1,13 +1,14 @@
-import { animate, motion, useReducedMotion } from "motion/react";
+import { animate, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import i18n from "@/i18n";
+import { useReducedMotion } from "@/lib/motionPref";
 import { cn } from "@/lib/cn";
 import { easeOutExpo, spring } from "@/lib/motion";
 
 export const lang = () => (i18n.language?.startsWith("zh") ? "zh-CN" : "en-US");
 
 /** Count up from 0 once the slide is shown. */
-export function CountUp({ value, format = (v) => Math.round(v).toLocaleString(lang()), duration = 1.4, delay = 0 }: { value: number; format?: (v: number) => string; duration?: number; delay?: number }) {
+export function CountUp({ value, format = (v) => Math.round(v).toLocaleString(lang()), duration = 0.62, delay = 0 }: { value: number; format?: (v: number) => string; duration?: number; delay?: number }) {
   const reduce = useReducedMotion();
   const [v, setV] = useState(reduce ? value : 0);
   useEffect(() => {
@@ -28,7 +29,7 @@ export function In({ i = 0, children, className, y = 18 }: { i?: number; childre
       className={className}
       initial={{ opacity: 0, y }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ ...spring.smooth, delay: 0.12 + i * 0.09 }}
+      transition={{ ...spring.smooth, delay: Math.min(i, 6) * 0.035 }}
     >
       {children}
     </motion.div>

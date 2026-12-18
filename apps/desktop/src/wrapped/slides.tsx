@@ -7,15 +7,17 @@ import { useWindowActive } from "@/hooks";
 import { useTranslation } from "react-i18next";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { cn } from "@/lib/cn";
-import { int, pct, tokens, totalTokens } from "@/lib/format";
+import { int, pct, tokens } from "@/lib/format";
 import { spring } from "@/lib/motion";
 import { personaText } from "@/lib/recapText";
-import { useSessionRidge, useWrappedRhythm } from "./hooks";
-import { multiDevice, perDay, personaPalette, phrasesWorth, starField, topHabit } from "./model";
+import { useSessionRidge } from "./hooks";
+import { purchasingPower, focusHours, measuredCode, perDay, personaPalette, phrasesWorth, starField, wordHighlight } from "./model";
 import { unmask } from "./reveal";
 import type { PosterSpec, ShareSpec } from "./shareCard";
-import { Big, clock, Glyph, Label, LocalChip, localLabel, localNote, money, priced, projectName, ScanPending, spanOf, TONES, type PageProps } from "./story";
+import { openingMetric, Big, clock, Glyph, Label, LocalChip, localNote, money, projectName, spanOf, TONES, type PageProps } from "./story";
 import { CountUp, fmtDate, fmtDay, hm, In, Kicker, lang, quote, Tile } from "./ui";
+import { Messages, objectName } from "./Scenes";
+import { collectible, posterAmount } from "./collection";
 import { Ridge, StarField } from "./visuals";
 
 const fact = (w: YearWrapped, name: string) => w.sessionFacts?.find((f) => f.name === name)?.count ?? 0;
@@ -30,13 +32,14 @@ export function MountainSlide({ w, redact }: PageProps) {
   // longestSessions[0] is ranked by active time; recap.longestSession is the v1 wall-clock pick (v2.1)
   const top = w.longestSessions[0];
   // context per request of that session (this device); no visual when the requests carry no context size
-  const ridge = useSessionRidge(top, useWindowActive()).data;
+  const { points: ridge, partial } = useSessionRidge(top, useWindowActive());
   // the log-based sessions come with the background transcript scan (0.26.2)
-  if (!top) return w.transcriptsPending ? <ScanPending w={w} kicker={t("wrapped.mountain.kicker")} /> : null;
+  if (!top) return null;
   const others = w.longestSessions.slice(1, 3);
+  const folded = w.mostCompactedSessions[0];
   const subagents = fact(w, "subagent_spawn");
   return (
-    <div className="grid w-full items-center gap-10 md:grid-cols-[1fr_0.95fr]">
+    <div className={cn("grid w-full items-center gap-10 [&>*]:min-w-0", (ridge || others.length) && "md:grid-cols-[1fr_0.95fr]")}>
       <div className="flex flex-col gap-5">
         <In>
           <Kicker>
@@ -49,10 +52,10 @@ export function MountainSlide({ w, redact }: PageProps) {
           <div className="mt-1 font-display text-[clamp(48px,7.5vw,96px)] leading-none font-light">{hoursText(top.durationMs, t)}</div>
         </In>
         <In i={2}>
-          <div className="text-[19px] leading-snug">“{redact ? projectName(top.projectName, true, t) : (top.title ?? projectName(top.projectName, false, t))}”</div>
+          <div className="line-clamp-2 break-words text-[19px] leading-snug">“{redact ? projectName(top.projectName, true, t) : (top.title ?? projectName(top.projectName, false, t))}”</div>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13.5px] text-white/65">
             <HarnessLogo harness={top.harness} size={18} />
-            <span>{projectName(top.projectName, redact, t)}</span>
+            <span className="max-w-full truncate">{projectName(top.projectName, redact, t)}</span>
             <span>· {fmtDate(top.startedMs)}</span>
           </div>
         </In>
@@ -77,12 +80,17 @@ export function MountainSlide({ w, redact }: PageProps) {
             </span>
           )}
         </In>
+        {folded && folded.compactions >= 3 && folded.userTurns > 0 && folded.requests > 0 && (
+          <p className="text-[15px] leading-relaxed text-[#ffd8b5]">
+            {t("wrapped.v2.folded", { date: fmtDate(folded.startedMs), n: int(folded.compactions), turns: int(folded.userTurns), calls: int(folded.requests) })}
+          </p>
+        )}
         {others.length > 0 && (
           <In i={5}>
             <div className="mt-1 text-[12px] font-semibold tracking-[0.16em] text-white/50 uppercase">{t("wrapped.mountain.runnersUp")}</div>
             <div className="mt-2 flex flex-col gap-1.5">
               {others.map((s) => (
-                <SessionRow key={s.sessionId} s={s} redact={redact} />
+                <SessionRow key={s.harness+s.sessionId} s={s} redact={redact} />
               ))}
             </div>
           </In>
@@ -91,11 +99,19 @@ export function MountainSlide({ w, redact }: PageProps) {
       {ridge ? (
         <div className="flex flex-col gap-2">
           <Ridge points={ridge} className="h-[min(38vh,300px)] w-full" />
-          <div className="text-[12px] text-white/50">{t("wrapped.v2.mountain.ridge")}</div>
+          <div className="text-[12px] text-white/50">{t(partial ? "wrapped.v2.ridgeStart" : "wrapped.v2.mountain.ridge")}</div>
         </div>
-      ) : (
-        <div className="hidden md:block" />
-      )}
+      ) : others.length ? (
+        <figure className="grid gap-5">
+          <figcaption className="text-sm text-white/80">{t("wrapped.v2.loading.sessions")}</figcaption>
+          {w.longestSessions.map(s => <div key={s.harness + s.sessionId}>
+            <div className="mb-2 flex items-center gap-2 text-sm"><HarnessLogo harness={s.harness} size={18} />
+              {fmtDate(s.startedMs)}<span className="ml-auto">{hoursText(s.durationMs,t)}</span>
+            </div>
+            <div className="wb-track"><div style={{background:"#ffbb86",width:Math.min(100,100*s.durationMs/Math.max(1,top.durationMs))+"%"}} /></div>
+          </div>)}
+        </figure>
+      ) : null}
     </div>
   );
 }
@@ -137,13 +153,13 @@ function SessionRow({ s, redact }: { s: WrappedSession; redact: boolean }) {
 export function WordsSlide({ w, redact }: PageProps) {
   const { t } = useTranslation();
   const [shown, setShown] = useState<Set<string>>(new Set());
-  const top = topHabit(w.habits);
-  if (!top) return w.transcriptsPending ? <ScanPending w={w} kicker={t("wrapped.v2.words.kicker")} /> : null;
-  const phrases = redact ? [] : phrasesWorth(w.topPhrases).slice(0, 8);
+  const top = wordHighlight(w);
+  if (!top) return null;
+  const phrases = phrasesWorth(w.topPhrases).slice(0, 8);
   const s = w.swearing;
   const thanks = w.habits.find((h) => h.name === "thanks")?.count ?? 0;
   return (
-    <div className="grid w-full items-start gap-10 md:grid-cols-[1.1fr_1fr]">
+    <div className={cn("grid w-full items-center gap-10", phrases.length > 0 && "md:grid-cols-[1.1fr_1fr]")}>
       <div className="flex flex-col gap-5">
         <In>
           <Kicker>
@@ -157,68 +173,59 @@ export function WordsSlide({ w, redact }: PageProps) {
             <Big>
               <CountUp value={top.count} />
             </Big>
-            <span className="text-[24px] text-white/80">{t(`wrapped.habits.names.${top.name}`, { defaultValue: top.name })}</span>
+            <span className="text-[24px] text-white/80">{top.name ? t(`wrapped.habits.names.${top.name}`, { defaultValue: top.name }) : t("wrapped.habits.prompts")}</span>
           </div>
           <div className="mt-3 text-[14px] text-white/60">{t("wrapped.phrase.sub", { d: perDay(top.count, w.recap.activeDays).toFixed(1) })}</div>
         </In>
-        {phrases.length > 0 && (
-          <In i={3}>
-            <div className="mb-2.5">
-              <Label>{t("wrapped.v2.words.phrases")}</Label>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {phrases.map((p, i) => (
-                <motion.span key={p.name} className={cn("rounded-full bg-white/[0.12] px-3.5 py-1.5 ring-1 ring-white/15", i === 0 ? "text-[18px]" : "text-[14px]")} initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...spring.bouncy, delay: 0.5 + i * 0.05 }}>
-                  {quote(p.name)} <span className="text-[12px] text-white/55 tabular-nums">×{int(p.count)}</span>
-                </motion.span>
-              ))}
-            </div>
-          </In>
-        )}
         {thanks >= 20 && (
           <In i={4} className="text-[14px] text-white/70">
             {t("wrapped.habits.polite", { n: Math.max(1, Math.round(w.prompts / thanks)) })}
           </In>
         )}
+
+        <In i={4} className="flex flex-col gap-3">
+          <div className="flex items-baseline gap-2">
+            <span className="font-display text-[56px] leading-none font-light text-[#ff9a9a]">
+              <CountUp value={s.total} delay={0.5} />
+            </span>
+            <span className="text-[16px] text-white/70">{s.total ? t("wrapped.swear.total") : t("wrapped.swear.none")}</span>
+          </div>
+          {!redact && s.top.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {s.top.map((x) => {
+                const open = shown.has(x.name);
+                return (
+                  <button key={x.name} type="button" title={t("wrapped.swear.tap")} onClick={() => setShown((p) => new Set(p).add(x.name))} className={cn("flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[15px] ring-1 transition-colors", open ? "bg-white text-[#7a0f1e] ring-white" : "bg-black/25 ring-white/20 hover:bg-black/35")}>
+                    <span className="font-display font-semibold">{open ? unmask(x.name) : x.name}</span>
+                    <span className={cn("text-[12px] tabular-nums", open ? "text-[#7a0f1e]/60" : "text-white/55")}>×{x.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {s.angriestDay && (
+            <div className="flex items-center gap-2.5 text-[13px] text-white/65">
+              <Glyph icon={Flame} tint="#ff7a7a" />
+              {t("wrapped.swear.angriest")} · {fmtDay(s.angriestDay)} · {t("wrapped.swear.angriestCount", { n: s.angriestDayCount })}
+            </div>
+          )}
+        </In>
       </div>
-      <In i={4} className="flex flex-col gap-3 md:pt-10">
-        <div className="flex items-baseline gap-2">
-          <span className="font-display text-[56px] leading-none font-light text-[#ff9a9a]">
-            <CountUp value={s.total} delay={0.5} />
-          </span>
-          <span className="text-[16px] text-white/70">{s.total ? t("wrapped.swear.total") : t("wrapped.swear.none")}</span>
-        </div>
-        {!redact && s.top.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {s.top.map((x) => {
-              const open = shown.has(x.name);
-              return (
-                <button key={x.name} type="button" title={t("wrapped.swear.tap")} onClick={() => setShown((p) => new Set(p).add(x.name))} className={cn("flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[15px] ring-1 transition-colors", open ? "bg-white text-[#7a0f1e] ring-white" : "bg-black/25 ring-white/20 hover:bg-black/35")}>
-                  <span className="font-display font-semibold">{open ? unmask(x.name) : x.name}</span>
-                  <span className={cn("text-[12px] tabular-nums", open ? "text-[#7a0f1e]/60" : "text-white/55")}>×{x.count}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-        {s.angriestDay && (
-          <div className="flex items-center gap-2.5 text-[13px] text-white/65">
-            <Glyph icon={Flame} tint="#ff7a7a" />
-            {t("wrapped.swear.angriest")} · {fmtDay(s.angriestDay)} · {t("wrapped.swear.angriestCount", { n: s.angriestDayCount })}
-          </div>
-        )}
-      </In>
+      {phrases.length > 0 && <div className="min-w-0 self-center">
+        <Label>{t("wrapped.v2.words.phrases")}</Label>
+        <Messages phrases={phrases} hide={redact} />
+      </div>}
     </div>
   );
 }
 export function wordsCard(w: YearWrapped, redact: boolean, t: TFunction): ShareSpec | null {
-  const top = topHabit(w.habits);
+  const top = wordHighlight(w);
   if (!top) return null;
   return {
     kicker: t("wrapped.v2.words.kicker"),
     lead: t("wrapped.v2.words.lead", { context: spanOf(w, true) }),
     hero: int(top.count),
-    unit: t(`wrapped.habits.names.${top.name}`, { defaultValue: top.name }),
+    unit: top.name ? t(`wrapped.habits.names.${top.name}`, { defaultValue: top.name }) : t("wrapped.habits.prompts"),
     chips: redact ? [] : phrasesWorth(w.topPhrases)
       .slice(0, 6)
       .map((p) => `${quote(p.name)}×${int(p.count)}`),
@@ -241,14 +248,16 @@ export function RhythmSlide({ w }: PageProps) {
   const { t } = useTranslation();
   const latest = w.latestNightPromptMs ?? w.recap.latestNightMs;
   const byHour = byHourOf(w);
+  const focus = focusHours(byHour);
   const max = Math.max(1, ...byHour);
   const peak = peakOf(w, byHour);
   const wk = w.busiestWeek;
-  // the star field (all devices, the year's range); the hour bars stand in while it loads or when it is empty
-  const rhythm = useWrappedRhythm(w.year, true).data;
+  // The peak, three-hour window, chart and share card use the same cells.
+  const rhythm = w.recap.rhythm;
   const stars = useMemo(() => (rhythm ? starField(rhythm) : null), [rhythm]);
+  const darkSlots = stars?.flat().filter(v => v === 0).length;
   return (
-    <div className="flex w-full flex-col gap-7">
+    <div className="flex w-full flex-col gap-[clamp(12px,2.4vh,28px)]">
       <In>
         <Kicker>{t("wrapped.v2.rhythm.kicker")}</Kicker>
       </In>
@@ -263,6 +272,11 @@ export function RhythmSlide({ w }: PageProps) {
           </div>
         </In>
         <In i={3}>
+          {focus && (
+            <p className="mb-2 text-[16px] text-[#ffdfa2]">
+              {t("wrapped.v2.focusHours", { start: String(focus.start).padStart(2, "0") + ":00", end: String(focus.end).padStart(2, "0") + ":00", share: pct(focus.share) })}
+            </p>
+          )}
           <div className="flex items-baseline justify-between">
             <span className="text-[14px] text-white/70">{t("wrapped.night.peak")}</span>
             <span className="font-display text-[24px]">{t("wrapped.night.peakAt", { h: peak })}</span>
@@ -270,13 +284,15 @@ export function RhythmSlide({ w }: PageProps) {
           {stars ? (
             <>
               <StarField grid={stars} className="mt-2 w-full" />
-              <div className="mt-1 text-[12px] text-white/50">{t("wrapped.v2.rhythm.stars")}</div>
+              <div className="mt-1 text-[13px] text-white/70">{darkSlots != null && darkSlots <= 24
+                ? t("wrapped.v2.quietSlots", { n: darkSlots })
+                : t("wrapped.v2.rhythm.stars")}</div>
             </>
           ) : (
             <>
           <div className="mt-2 flex h-[110px] items-end gap-[4px]">
             {byHour.map((v, h) => (
-              <motion.div key={h} className={cn("flex-1 rounded-t-[5px]", h === peak ? "bg-[#ffd166]" : "bg-white/25")} initial={{ height: 0 }} animate={{ height: `${Math.max(3, (v / max) * 100)}%` }} transition={{ ...spring.smooth, delay: 0.5 + h * 0.02 }} />
+              <motion.div key={h} className={cn("flex-1 rounded-t-[5px]", h === peak ? "bg-[#ffd166]" : "bg-white/25")} initial={{ height: 0 }} animate={{ height: `${Math.max(3, (v / max) * 100)}%` }} transition={{ ...spring.smooth, delay: 0.12 + h * 0.009 }} />
             ))}
           </div>
           <div className="mt-1 flex justify-between text-[11px] text-white/45 tabular-nums">
@@ -291,21 +307,19 @@ export function RhythmSlide({ w }: PageProps) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {latest && (
           <In i={5}>
-            <Tile className="h-full">
+            <Tile className="h-full !p-4">
               <div className="flex items-center gap-2.5">
                 <Glyph icon={Moon} tint="#a99bff" />
                 <Label>{t("wrapped.night.latest")}</Label>
               </div>
               <div className="mt-2 font-display text-[34px] leading-none font-light tabular-nums">{clock(latest)}</div>
               <div className="mt-1.5 text-[12.5px] text-white/60">{fmtDate(latest, true)}</div>
-              {/* request times until the transcript scan gives the prompt times (0.26.2) */}
-              {w.transcriptsPending && <div className="mt-1.5 text-[12px] text-white/45">{t("wrapped.v2.pending.rhythm")}</div>}
             </Tile>
           </In>
         )}
         {wk && (
           <In i={6}>
-            <Tile className="h-full">
+            <Tile className="h-full !p-4">
               <div className="flex items-center gap-2.5">
                 <Glyph icon={CalendarRange} tint="#8fb8ff" />
                 <Label>{t("wrapped.v2.rhythm.busiestWeek")}</Label>
@@ -317,7 +331,7 @@ export function RhythmSlide({ w }: PageProps) {
         )}
         {w.weekendShare != null && (
           <In i={7}>
-            <Tile className="h-full">
+            <Tile className="h-full !p-4">
               <div className="flex items-center gap-2.5">
                 <Glyph icon={Sun} tint="#ffd166" />
                 <Label>{t("wrapped.v2.labels.weekend")}</Label>
@@ -380,6 +394,14 @@ export function personaCopy(w: YearWrapped, t: TFunction): PersonaCopy {
       valueText: v == null ? null : t(`wrapped.v2.persona.axes.${id}.value`, { v }),
     };
   });
+  if (!measuredCode(p)) {
+    return {
+      code: "",
+      name: t("wrapped.v2.persona.partial"),
+      roast: t("wrapped.v2.persona.incomplete"),
+      axes: axes.filter((a) => a.value != null),
+    };
+  }
   // the roast's numbers come from this user's own axes (tool calls per prompt, characters per prompt)
   const val = (id: string) => p.axes.find((x) => x.id === id)?.value;
   const steps = val("autonomy");
@@ -408,7 +430,7 @@ function PersonaGlow({ code }: { code: string }) {
     { x: "50%", y: "0%", w: "100%", h: "120%" },
   ];
   return (
-    <motion.div aria-hidden className="pointer-events-none absolute inset-0 -z-10" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 1.4, delay: 0.2 }}>
+    <motion.div aria-hidden className="pointer-events-none absolute inset-0 -z-10" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.6 }}>
       {spots.slice(0, layers).map((s, i) => (
         <span key={i} className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full blur-2xl" style={{ left: s.x, top: s.y, width: s.w, height: s.h, background: `radial-gradient(closest-side, ${colors[i % 3]}55, transparent)` }} />
       ))}
@@ -425,81 +447,63 @@ export function PersonaSlide({ w }: PageProps) {
         <Kicker>{t("wrapped.v2.persona.kicker")}</Kicker>
       </In>
       {p.code && (
-        <div className="relative mt-5 flex gap-[0.08em] font-display text-[clamp(64px,11vw,140px)] leading-none font-bold">
+        <div className="relative mt-3 flex gap-[0.08em] font-display text-[clamp(64px,min(11vw,15vh),140px)] leading-none font-bold">
           <PersonaGlow code={p.code} />
           {[...p.code].map((ch, i) => (
-            <motion.span key={i} className="wb-shine inline-block" style={{ backgroundImage: shineOf(p.code) }} initial={{ opacity: 0, y: 40, rotateX: 90 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} transition={{ ...spring.bouncy, delay: 0.25 + i * 0.18 }}>
+            <motion.span key={i} className="wb-shine inline-block" style={{ backgroundImage: shineOf(p.code) }} initial={{ opacity: 0, y: 40, rotateX: 90 }} animate={{ opacity: 1, y: 0, rotateX: 0 }} transition={{ ...spring.bouncy, delay: 0.04 + i * 0.065 }}>
               {ch}
             </motion.span>
           ))}
         </div>
       )}
-      <motion.div className="mt-3 font-display text-[clamp(34px,5.5vw,64px)] leading-tight font-semibold" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...spring.gentle, delay: p.code ? 1.05 : 0.2 }}>
+      <motion.div className="mt-2 font-display text-[clamp(34px,min(5.5vw,7.5vh),64px)] leading-tight font-semibold" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} transition={{ ...spring.gentle, delay: p.code ? 0.23 : 0.04 }}>
         {p.name}
       </motion.div>
       {p.roast && (
-        <In i={p.code ? 10 : 3} className="mt-3 max-w-[640px] text-[17px] leading-relaxed text-white/80">
+        <In i={p.code ? 10 : 3} className="mt-2 max-w-[680px] text-[17px] leading-relaxed text-balance text-white/80">
           {p.roast}
         </In>
       )}
       {p.axes.length > 0 && (
-        <div className="mt-8 flex w-full max-w-[640px] flex-col gap-4 text-left">
+        <div className="mt-6 flex w-full max-w-[640px] flex-col gap-3.5 text-left">
           {p.axes.map((a, i) => (
             <In key={a.id} i={11 + i}>
               <div className="flex items-center justify-between text-[13.5px]">
                 <span className={a.hiWins ? "font-semibold text-white" : "text-white/50"}>{a.hi}</span>
-                <span className="text-[12px] text-white/55">{a.valueText ?? t("wrapped.v2.persona.noData")}</span>
+                <span className="text-[12px] text-white/55">{a.valueText}</span>
                 <span className={!a.hiWins ? "font-semibold text-white" : "text-white/50"}>{a.lo}</span>
               </div>
               <div className="relative mt-1.5 h-2 rounded-full bg-white/15">
-                <motion.span className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#ffd166] shadow-[0_0_0_4px_rgb(255_209_102/0.25)]" initial={{ left: "50%" }} animate={{ left: `${(1 - a.score) * 100}%` }} transition={{ ...spring.bouncy, delay: 1.4 + i * 0.12 }} />
+                <motion.span className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#ffd166] shadow-[0_0_0_4px_rgb(255_209_102/0.25)]" initial={{ left: "50%" }} animate={{ left: `${(1 - a.score) * 100}%` }} transition={{ ...spring.bouncy, delay: 0.24 + i * 0.04 }} />
               </div>
             </In>
           ))}
-          {multiDevice(w.devices) && (
-            <In i={15} className="text-center text-[11.5px] text-white/45">
-              {localNote(w, t)}
-            </In>
-          )}
+          <In i={15} className="text-center text-[12px] text-white/60">
+            {[localNote(w, t), p.axes.some((a) => a.id === "hours" || a.id === "parallel") && t("wrapped.v2.persona.scope")].filter(Boolean).join(" · ")}
+          </In>
         </div>
       )}
     </div>
   );
 }
 
-/**
- * The poster (v2.1): what people brag about. Total tokens, then the API-equivalent value (or tokens per active day
- * when money is hidden); requests, active days, the longest session, peak concurrent agents; the persona name as a
- * badge only.
- */
-export function posterSpec(w: YearWrapped, redact: boolean, t: TFunction, ring?: number[] | null): PosterSpec {
-  // no persona (no capture data): a numbers-only poster, no badge
-  const p = w.personaV2 ? personaCopy(w, t) : { code: "", name: "" };
-  const r = w.recap;
-  const tok = totalTokens(r.tokens);
-  const value = w.money?.apiEquivalentUsd ?? r.costUsd;
-  const tiles: PosterSpec["tiles"] = [
-    { label: t("wrapped.v2.labels.requests"), value: int(r.requests) },
-    { label: t("wrapped.v2.labels.days"), value: int(r.activeDays) },
-  ];
-  const top = w.longestSessions[0];
-  if (top) {
-    const d = hm(top.durationMs);
-    tiles.push({ label: localLabel(w, t("wrapped.v2.poster.longest"), t), value: `${d.h}h ${String(d.m).padStart(2, "0")}m` });
-  }
-  if (w.concurrency && w.concurrency.peakSessions > 1) tiles.push({ label: localLabel(w, t("wrapped.v2.poster.peak"), t), value: String(w.concurrency.peakSessions) });
-  // light or imported-only users miss the session tiles: fill up to 4 with numbers every user has
-  if (tiles.length < 4 && r.longestStreakDays > 1) tiles.push({ label: t("wrapped.v2.labels.streak"), value: int(r.longestStreakDays) });
-  if (tiles.length < 4 && r.sessions > 0) tiles.push({ label: t("wrapped.v2.labels.sessions"), value: int(r.sessions) });
+/** The private variant never passes a price, object or message to the painter. */
+export function posterSpec(w: YearWrapped, redact: boolean, t: TFunction, ring?: number[] | null, figure?: HTMLImageElement): PosterSpec {
+  const zh = lang() === "zh-CN";
+  const metric = openingMetric(w, t);
+  const edition = collectible(measuredCode(w.personaV2));
+  const power = !redact && w.money ? purchasingPower(w.money.apiEquivalentUsd) : null;
+  const memento = power ? {
+    item: power.item, count: power.count,
+    text: (zh ? "按 API 价约合 " : "At API rates ≈ ") + objectName(power.item, power.count)
+      + (power.extra ? " + " + objectName(power.extra.item, power.extra.count) : ""),
+    extra: power.extra ? { item: power.extra.item, count: power.extra.count } : undefined,
+  } : null;
   return {
-    kicker: t("wrapped.v2.poster.kicker", { year: w.year }),
-    code: p.code,
-    badge: p.name,
-    hero: tokens(tok, 2),
-    unit: t("wrapped.v2.poster.unit"),
-    second: redact || !priced(w) ? t("wrapped.v2.poster.perDay", { t: tokens(perDay(tok, r.activeDays), 1) }) : t("wrapped.v2.poster.value", { v: money(value, false) }),
-    tiles: tiles.slice(0, 4),
-    ...(p.code ? { palette: personaPalette(p.code).colors, glow: personaPalette(p.code).layers } : {}),
-    ring: ring ?? null,
+    edition, figure, memento, zh, ring, canCompare: !!purchasingPower(w.money?.apiEquivalentUsd ?? 0),
+    title: edition ? t(`wrapped.v2.persona.types.${edition.code}.name`) : (zh ? "我的编程年轮" : "My year in code"),
+    line: edition ? (zh ? edition.zh : edition.en)
+      : !w.recap.activeDays ? t("wrapped.v2.recorded") : (zh ? "写下代码的 " + int(w.recap.activeDays) + " 天" : int(w.recap.activeDays) + " days of coding"),
+    unit: metric.unit, ...posterAmount(metric.value, zh),
   };
 }

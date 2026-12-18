@@ -113,6 +113,7 @@ The model id in `UsageEvent`, request detail, prices, rollups and sync denotes a
 | `quota://updated` | – | provider quota snapshots changed: invalidate `get_quotas`, `get_live` (not shares) |
 | `quota-shares://updated` | – | quota-share allocations changed (0.27.1): invalidate `get_quota_shares`, `get_quota_weights` |
 | `wrapped://agent-imported` | `WrappedAgentInsights` | refetch `get_year_wrapped` |
+| `wrapped://progress` | `WrappedProgress` | Optional local event during an explicit scan. Match `year` and `generatedMs` to the pending report. `doneFiles` includes `reusedFiles`. `doneBytes` measures source coverage including reused or skipped data, up to `totalBytes`. `remainingMs` estimates active scanning time only and is null until measurable or once finished. File counts are relative to `totalFiles`. Only `wrapped://updated` delivers a complete report. |
 | `wrapped://updated` | `YearWrapped` | the background transcript scan finished (0.26.2); replace the cached report |
 | `app://navigate` | `string` (route) | main window navigates, e.g. `/settings` |
 | `sessions://live` | `LiveSession[]` | replace live-session state (widget, Sessions page) |

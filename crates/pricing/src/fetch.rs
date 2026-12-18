@@ -56,15 +56,26 @@ pub fn fetch_snapshot(
     fetched_ms: i64,
     fetcher: &mut impl CatalogFetcher,
 ) -> Result<PriceSnapshot, PriceError> {
+    fetch_snapshot_for(online, fetched_ms, fetcher, std::iter::empty())
+}
+
+pub fn fetch_snapshot_for<'a>(
+    online: bool,
+    fetched_ms: i64,
+    fetcher: &mut impl CatalogFetcher,
+    mut pending: impl Iterator<Item = (tokencup_model::Harness, &'a str)>,
+) -> Result<PriceSnapshot, PriceError> {
     if !online {
         return Err(PriceError::Disabled);
     }
     let primary = read(fetcher, CatalogSource::ModelsDev);
-    let fallback = read(fetcher, CatalogSource::LiteLlmCdn).or_else(|cdn_error| {
+    let cdn = read(fetcher, CatalogSource::LiteLlmCdn);
+    let check_missing = cdn.is_ok();
+    let fallback = cdn.or_else(|cdn_error| {
         read(fetcher, CatalogSource::LiteLlmRaw)
             .map_err(|raw_error| combine_error(cdn_error, raw_error))
     });
-    let (rows, source) = match (primary, fallback) {
+    let (mut rows, source) = match (primary, fallback) {
         (Ok(mut rows), backup) => {
             if let Ok(backup) = backup {
                 rows.fill_missing(backup);
@@ -74,6 +85,13 @@ pub fn fetch_snapshot(
         (Err(_), Ok(rows)) => (rows, PriceTableSource::Litellm),
         (Err(primary), Err(backup)) => return Err(combine_error(primary, backup)),
     };
+    // A successful CDN response can lag main on launch day. At most one
+    // raw request per refresh, even when the CDN itself failed.
+    if check_missing && pending.any(|(harness, id)| rows.lookup(harness, id).is_none()) {
+        if let Ok(raw) = read(fetcher, CatalogSource::LiteLlmRaw) {
+            rows.fill_missing(raw);
+        }
+    }
     rows.validate().map_err(|_| PriceError::BadResponse)?;
     Ok(PriceSnapshot {
         rows,

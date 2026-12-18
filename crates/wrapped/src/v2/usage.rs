@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
+use chrono::{Datelike, Days, Local, NaiveDate, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use tokencup_insights::{breakdown, model_days, overview, series, Ctx, ModelDays};
 use tokencup_model::{
@@ -20,7 +20,12 @@ pub(super) struct Requests {
     active_minutes: u64,
     multi_minutes: u64,
     peak: Option<(usize, Reverse<i64>)>,
+    night_minute: bool,
+    day: Option<NaiveDate>,
+    pub(super) edges: HashMap<String, ModelEdges>,
+    night_requests: u64,
     pub(super) native_requests: u64,
+    pub(super) native_harnesses: HashSet<tokencup_model::Harness>,
     pub(super) model_spans: HashMap<String, (i64, i64)>,
 }
 
@@ -34,15 +39,43 @@ impl Requests {
         } else {
             model
         };
-        let span = self.model_spans.entry(model).or_insert((ms, ms));
-        span.1 = ms;
         self.native_requests += 1;
+        self.native_harnesses.insert(session.0);
         let minute = ms.div_euclid(MINUTE) * MINUTE;
         if self.minute != Some(minute) {
             self.finish_minute();
             self.minute = Some(minute);
+            // Requests arrive ordered. Convert once per active minute, even
+            // when many sessions are issuing requests in that same minute.
+            let local = Local.timestamp_millis_opt(ms).single();
+            self.day = local.map(|t| t.date_naive());
+            self.night_minute = local.is_some_and(|time| !(6..22).contains(&time.hour()));
         }
+        // Count both boundary days in this same ordered pass. This avoids
+        // up to sixteen more day scans for the eight featured models.
+        if let Some(day) = self.day.map(|d| d.num_days_from_ce()) {
+            let edges = self.edges.entry(model.clone()).or_insert(ModelEdges {
+                first: day,
+                last: day,
+                first_count: 0,
+                last_count: 0,
+            });
+            if day == edges.first {
+                edges.first_count += 1;
+            }
+            if day != edges.last {
+                edges.last = day;
+                edges.last_count = 0;
+            }
+            edges.last_count += 1;
+        }
+        self.model_spans.entry(model).or_insert((ms, ms)).1 = ms;
+        self.night_requests += u64::from(self.night_minute);
         self.sessions.insert(session);
+    }
+
+    pub(super) fn night_share(&self) -> Option<f64> {
+        share(self.night_requests, self.native_requests)
     }
 
     fn finish_minute(&mut self) {
@@ -66,7 +99,17 @@ impl Requests {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct ModelEdges {
+    first: i32,
+    last: i32,
+    first_count: u64,
+    last_count: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(crate) struct LocalUsage {
+    #[serde(default)]
+    pub(super) edges: HashMap<String, ModelEdges>,
     pub(super) lines: [u64; 12],
     pub(crate) model_spans: HashMap<String, (i64, i64)>,
 }
@@ -108,6 +151,7 @@ fn model_use_ms(
     points: &[UsagePoint],
     index: usize,
     local_ms: Option<i64>,
+    edges: Option<&ModelEdges>,
     range: TimeRange,
 ) -> StoreResult<i64> {
     let day = &points[index];
@@ -118,7 +162,17 @@ fn model_use_ms(
                 .get(index + 1)
                 .map_or(range.to_ms, |day| day.start_ms),
         };
-        if ctx.store.wrapped_model_requests(model, bounds)? == day.requests {
+        let count = match edges {
+            Some(edge) if Some(edge.first) == date(ms).map(|d| d.num_days_from_ce()) => {
+                edge.first_count
+            }
+            Some(edge) if Some(edge.last) == date(ms).map(|d| d.num_days_from_ce()) => {
+                edge.last_count
+            }
+            // A report produced by an older version may be refreshed for peers.
+            _ => ctx.store.wrapped_model_requests(model, bounds)?,
+        };
+        if count == day.requests {
             return Ok(ms);
         }
     }
@@ -142,6 +196,7 @@ pub(crate) fn populate_scoped(
         let (first_used_ms, last_used_ms) = if let Some((first, _)) = used.next() {
             let last = used.next_back().map_or(first, |(index, _)| index);
             let span = local.model_spans.get(&row.key);
+            let edges = local.edges.get(&row.key);
             (
                 model_use_ms(
                     ctx,
@@ -149,9 +204,18 @@ pub(crate) fn populate_scoped(
                     &points,
                     first,
                     span.map(|&(ms, _)| ms),
+                    edges,
                     range,
                 )?,
-                model_use_ms(ctx, &row.key, &points, last, span.map(|&(_, ms)| ms), range)?,
+                model_use_ms(
+                    ctx,
+                    &row.key,
+                    &points,
+                    last,
+                    span.map(|&(_, ms)| ms),
+                    edges,
+                    range,
+                )?,
             )
         } else {
             (range.from_ms, range.from_ms)

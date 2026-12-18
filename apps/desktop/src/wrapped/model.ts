@@ -1,4 +1,4 @@
-import type { NamedCount, WrappedModel } from "@tokencup/contract";
+import type { NamedCount, WrappedModel, WrappedPersona, WrappedProgress, YearWrapped } from "@tokencup/contract";
 
 /**
  * Pure helpers for Year Wrapped v2.1 (docs/design/YEAR-WRAPPED.md "v2.1"). No React, no i18n: tested with `node --test`.
@@ -81,6 +81,38 @@ export const perDay = (total: number, days: number) => (days > 0 ? total / days 
 
 /* ─────────────── data-drawn visuals (v2.1 "Art (decided)") ─────────────── */
 
+/** Older reports assigned a low-pole letter even to unmeasured axes. */
+export function measuredCode(persona?: WrappedPersona | null): string {
+  return persona && ["autonomy", "hours", "parallel", "verbosity"].every(
+    (id) => persona.axes.some((axis) => axis.id === id && axis.value != null),
+  ) ? persona.code : "";
+}
+
+/** Fewest highest-volume days accounting for half the tokens in the heatmap. */
+export function halfVolume(days: readonly number[]) {
+  const ranked = days.filter((v) => v > 0).sort((a, b) => b - a);
+  if (ranked.length < 7) return null;
+  const total = ranked.reduce((sum, v) => sum + v, 0);
+  let sum = 0;
+  let count = 0;
+  while (sum < total / 2) sum += ranked[count++];
+  return { count, active: ranked.length, share: sum / total };
+}
+
+/** The opening is independent of the full report and the transcript reader. */
+export function openingDays(cells: readonly { date: string; requests: number; tokens: number }[], year: number) {
+  const days = cells.filter(d => d.date.startsWith(year + "-") && (d.requests > 0 || d.tokens > 0))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (!days.length) return null;
+  return {
+    first: days[0], last: days[days.length - 1],
+    peak: days.reduce((a, b) => a.tokens >= b.tokens ? a : b),
+    active: days.length,
+    requests: days.reduce((v, d) => v + d.requests, 0),
+    tokens: days.reduce((v, d) => v + d.tokens, 0),
+  };
+}
+
 /** Days in a calendar year. */
 export const daysInYear = (year: number) => Math.round((new Date(year + 1, 0, 1).getTime() - new Date(year, 0, 1).getTime()) / 86_400_000);
 
@@ -88,7 +120,7 @@ export const daysInYear = (year: number) => Math.round((new Date(year + 1, 0, 1)
  * The year ring: one ray per day (Jan 1 first), length 0–1 on a sqrt scale so one huge day doesn't flatten the rest.
  * `active` counts days with tokens; the ring is skipped under 7.
  */
-export function ringRays(cells: readonly { date: string; tokens: number }[], year: number): { rays: number[]; active: number } {
+export function ringRays(cells: readonly { date: string; tokens: number }[], year: number) {
   const n = daysInYear(year);
   const raw = new Array<number>(n).fill(0);
   const start = new Date(year, 0, 1).getTime();
@@ -99,7 +131,7 @@ export function ringRays(cells: readonly { date: string; tokens: number }[], yea
     if (i >= 0 && i < n) raw[i] += c.tokens;
   }
   const max = Math.sqrt(Math.max(0, ...raw));
-  return { rays: raw.map((v) => (max > 0 ? Math.sqrt(v) / max : 0)), active: raw.filter((v) => v > 0).length };
+  return { rays: raw.map((v) => (max > 0 ? Math.sqrt(v) / max : 0)), active: raw.filter((v) => v > 0).length, half: halfVolume(raw) };
 }
 
 /** 7×24 star field: brightness 0–1 per cell (weekday 0 = Monday), sqrt scale. Null when there is no activity. */
@@ -181,4 +213,102 @@ export function shortSpan(sinceMs: number | null | undefined, year: number, nowM
   if (sinceMs == null) return false;
   const end = Math.min(nowMs, new Date(year + 1, 0, 1).getTime());
   return end - sinceMs < SHORT_SPAN_DAYS * 86_400_000;
+}
+
+/** Rolling local three-hour window. A peak can straddle midnight. */
+export function focusHours(hourly: readonly number[]) {
+  const total = hourly.reduce((sum, v) => sum + v, 0);
+  if (hourly.length !== 24 || total < 20) return null;
+  const counts = hourly.map((v, h) => v + hourly[(h + 1) % 24] + hourly[(h + 2) % 24]);
+  const max = Math.max(...counts);
+  const start = counts.indexOf(max);
+  if (start !== counts.lastIndexOf(max)) return null;
+  return { start, end: (start + 3) % 24, share: max / total };
+}
+
+/** One day overtook the preceding N active days combined. Ignore calendar
+ * gaps and require at least a week of activity as a basis for comparison. */
+export function timeCapsule(cells: readonly { date: string; tokens: number }[], year: number) {
+  const days = cells.filter(d => d.date.startsWith(year + "-") && d.tokens > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (days.length < 8) return null;
+  let best = null;
+  for (let i = 3; i < days.length; i++) {
+    let first = i;
+    let sum = 0;
+    while (first > 0 && sum + days[first - 1].tokens < days[i].tokens) sum += days[--first].tokens;
+    const n = i - first;
+    if (n >= 3 && (!best || n > best.n || (n === best.n && days[i].tokens > best.tokens))) {
+      best = { n, date: days[i].date, tokens: days[i].tokens, first: days[first].date, sum };
+    }
+  }
+  return best;
+}
+
+/** Workers finish independently. Wait for every detected source on a
+ * first import, including the gap before the final syncing flag clears. */
+export function firstImportCount(sync?: {
+  syncing: boolean; sources: { lastSyncMs: number | null; eventsTotal: number; detected?: boolean }[];
+}, waiting = false) {
+  if (!sync?.syncing) return null;
+  const active = sync.sources.filter(s => s.detected !== false);
+  if (!waiting && active.length && active.every(s => s.lastSyncMs != null)) return null;
+  return sync.sources.reduce((total, s) => total + s.eventsTotal, 0);
+}
+
+/** Transcript-only history is valid even if the tracker has no token rows. */
+export function hasAnnualActivity(w: YearWrapped) {
+  const r = w.recap;
+  return r.requests > 0 || r.activeDays > 0 || r.sessions > 0 || w.prompts > 0 ||
+    w.longestSessions.length > 0 || !!(w.tools?.totalCalls || w.autonomy?.toolCalls || w.code?.linesAdded) ||
+    Object.values(r.tokens).some(n => n > 0);
+}
+
+/** The story is a single snapshot. Imported/older reports may omit the pending flag. */
+export function storyReady(report: { transcriptsPending?: boolean | null } | undefined, ...pending: boolean[]) {
+  return !!report && !report.transcriptsPending && !pending.some(Boolean);
+}
+
+// Illustrative USD prices, not vendor quotes or actual spending. Prefer a
+// recognizable milestone (e.g. ten phones) and use at most two scales.
+const references = [
+  ["car", 40_000], ["mac", 2_000], ["phone", 1_000],
+  ["headset", 200], ["gamepad", 50], ["coffee", 5],
+] as const;
+export type ReferenceItem = typeof references[number][0];
+
+export function purchasingPower(usd: number) {
+  if (!Number.isFinite(usd) || usd < 5) return null;
+  const options = references.filter(([, price]) => usd >= price);
+  const [item, price] = options.find(([item, price]) => item === "phone" && Math.floor(usd / price) === 10) ?? options[0];
+  const count = Math.floor(usd / price);
+  let bundle = 1;
+  while (count / bundle > 20) bundle *= 10;
+  const drawings = Math.floor(count / bundle);
+  // A substantial remainder earns a second illustration. Never draw more
+  // than twenty items, and don't explain the change with tiny loose items.
+  const left = usd - count * price;
+  const second = bundle === 1 && left >= usd * 0.15
+    ? options.find(([, unit]) => unit <= left && Math.floor(left / unit) <= Math.min(6, 20 - drawings))
+    : undefined;
+  const extra = second ? { item: second[0], price: second[1], count: Math.floor(left / second[1]) } : null;
+  return { item, price, count, bundle, drawings, rest: count % bundle, extra };
+}
+
+/** Repeated messages can qualify on their own, even without a recognized habit. */
+export function wordHighlight(w: { habits: NamedCount[]; topPhrases: NamedCount[]; prompts: number }) {
+  const habit = topHabit(w.habits);
+  if (habit) return habit;
+  return w.prompts > 0 && phrasesWorth(w.topPhrases).length ? { name: "", count: w.prompts } : null;
+}
+
+/** Coverage only measures the scan, not chart rendering or the initial import. */
+export function scanCoverage(w?: YearWrapped, p?: WrappedProgress) {
+  if (!p || !w?.transcriptsPending || w.year !== p.year || w.generatedMs !== p.generatedMs || !p.totalFiles) return null;
+  if (p.doneFiles < p.reusedFiles || p.doneFiles > p.totalFiles || p.doneBytes < 0 || p.doneBytes > p.totalBytes) return null;
+  const finished = p.doneFiles === p.totalFiles;
+  const ratio = p.totalBytes ? p.doneBytes / p.totalBytes : p.doneFiles / p.totalFiles;
+  const percent = finished ? 100 : Math.min(99, Math.floor(ratio * 100));
+  const seconds = !finished && p.remainingMs && p.remainingMs > 0 ? Math.ceil(p.remainingMs / 1000) : 0;
+  return { ...p, percent, seconds, finished };
 }

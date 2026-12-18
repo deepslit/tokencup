@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{RecommendedWatcher, RecursiveMode};
@@ -14,6 +14,7 @@ use tokencup_wrapped::{
 
 use crate::state::{now_ms, on_worker, store_error, AppState, CommandResult};
 
+pub const PROGRESS: &str = "wrapped://progress";
 pub const UPDATED: &str = "wrapped://updated";
 pub const AGENT_IMPORTED: &str = "wrapped://agent-imported";
 
@@ -49,6 +50,7 @@ impl Default for WrappedState {
 }
 
 struct ActiveScan {
+    progress: Arc<Mutex<Option<tokencup_wrapped::ScanProgress>>>,
     pending: YearWrapped,
     control: Arc<ScanControl>,
 }
@@ -83,12 +85,17 @@ impl WrappedState {
         }
     }
 
-    pub fn shutdown(&mut self) {
-        self.stopped = true;
+    pub(super) fn projects_changed(&mut self) {
+        self.agent = AgentCache::default();
         self.queued.clear();
         if let Some(active) = &self.active {
             active.control.cancel();
         }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stopped = true;
+        self.projects_changed();
     }
 }
 
@@ -127,6 +134,15 @@ fn open_year<R: Runtime>(
     }
     if !refresh {
         if let Some(pending) = wrapped.pending(year) {
+            if let Some(active) = wrapped
+                .active
+                .as_ref()
+                .filter(|a| a.pending.year == year && !a.control.is_cancelled())
+            {
+                if let Some(last) = active.progress.lock().ok().and_then(|guard| *guard) {
+                    let _ = app.emit(PROGRESS, last);
+                }
+            }
             return Ok(pending.clone());
         }
     }
@@ -164,6 +180,22 @@ fn open_year<R: Runtime>(
     Ok(pending)
 }
 
+// Only dedicated, short-lived transcript readers enter background mode.
+// The coordinator acquires application locks and retains normal I/O priority.
+fn lower_reader_priority() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+        };
+        // The pseudo-handle is valid only for the current reader thread.
+        if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok() {
+            return;
+        }
+    }
+    crate::devices::lower_priority();
+}
+
 fn scan_worker<R: Runtime>(app: AppHandle<R>) {
     crate::devices::lower_priority();
     let state = app.state::<AppState>();
@@ -176,8 +208,23 @@ fn scan_worker<R: Runtime>(app: AppHandle<R>) {
                 wrapped.running = false;
                 return;
             };
-            let control = Arc::new(ScanControl::new(crate::devices::lower_priority));
+            let progress = Arc::new(Mutex::new(None));
+            let latest = progress.clone();
+            let handle = app.clone();
+            let control = Arc::new(
+                ScanControl::with_visibility(
+                    lower_reader_priority,
+                    state.wrapped_visibility.clone(),
+                )
+                .with_checkpoints(state.db.clone(), move |value| {
+                    if let Ok(mut last) = latest.lock() {
+                        *last = Some(value);
+                    }
+                    let _ = handle.emit(PROGRESS, value);
+                }),
+            );
             wrapped.active = Some(ActiveScan {
+                progress,
                 pending: job.pending,
                 control: control.clone(),
             });
@@ -304,8 +351,8 @@ pub async fn clear_year_wrapped<R: Runtime>(app: AppHandle<R>, year: i32) -> Com
             .wrapped
             .lock()
             .map_err(|_| "Wrapped state unavailable")?;
-        tokencup_wrapped::clear_year_wrapped(year, &state.db).map_err(|error| error.to_string())?;
         wrapped.cancel(year);
+        tokencup_wrapped::clear_year_wrapped(year, &state.db).map_err(|error| error.to_string())?;
         wrapped.watchers.remove(&year);
         wrapped.agent.clear(year);
         Ok(())

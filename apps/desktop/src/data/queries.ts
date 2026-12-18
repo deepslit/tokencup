@@ -124,6 +124,8 @@ export function useProjectActions() {
   const done = {
     mutationKey: ["project-edit"] as const,
     onSuccess: () => {
+      // A report and its derived charts can contain project names and phrases.
+      qc.removeQueries({ queryKey: ["wrapped"] });
       for (const queryKey of [["usage"], ["week"], qk.live]) void qc.invalidateQueries({ queryKey });
     },
   };
