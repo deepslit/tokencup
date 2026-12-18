@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.6 - 2026-12-19
+
+- Year in Review compares your coding tools and models, tells the stories behind your longest sessions, and includes illustrated Tokencup cards to share. Music is optional and remembers your choice.
+- Follow scan progress while using the dashboard. The report reuses completed files after a restart and opens when its pages are ready. Large histories take less time to summarize.
+- Added Gemini Helium pricing, including Antigravity effort levels. Price refreshes now check a fallback source for missing launch-day rates.
+
 ## 0.1.5 - 2026-12-17
 
 - The dashboard has a new glass finish with the same layout. A subtle highlight follows the pointer along card edges and turns off with reduced motion.
