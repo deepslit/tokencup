@@ -4,14 +4,13 @@ import { useTranslation } from "react-i18next";
 import { useQuotas, useSettings } from "@/data/queries";
 import { cn } from "@/lib/cn";
 import { useSelectedSub, useSetSub } from "@/lib/subscriptionView";
-import { planLabel, subscriptionTags, visibleSubscriptions } from "@/lib/visibleSubs";
+import { planLabel, subscriptionTags, usageSubscriptions } from "@/lib/visibleSubs";
 import { HarnessLogo } from "./HarnessLogo";
 import { Select, type SelectOption } from "./Select";
 
 /**
  * Overview header: "全部订阅 / Claude Max 5x / …" (contract 0.17.0, SUBSCRIPTION-VIEW.md). Writes `?sub=`.
- * Renders nothing until a subscription is configured. Subscriptions whose account is hidden on 订阅 or "已失效" are
- * left out, except the one `?sub=` points at (visibleSubs.ts).
+ * Hidden accounts remain selectable for history without enabling their live quota cards.
  */
 export function SubscriptionFilter() {
   const { t } = useTranslation();
@@ -19,12 +18,16 @@ export function SubscriptionFilter() {
   const { id, sub } = useSelectedSub();
   const views = useQuotas().data;
   const tags = subscriptionTags(settings?.subscriptions ?? [], views, settings?.accountLabels, (x) => t("share.account", { x }));
-  const subs = visibleSubscriptions(settings?.subscriptions ?? [], { hidden: settings?.hiddenAccounts, views }, id);
+  const subs = usageSubscriptions(settings?.subscriptions ?? [], { hidden: settings?.hiddenAccounts, views }, id);
   const setSub = useSetSub();
   if (!subs.length && !id) return null;
   const options: SelectOption<string>[] = [
     { value: "", label: t("subView.all"), icon: <CreditCard size={13} /> },
-    ...subs.map((s) => ({ value: s.id, label: planLabel(s, tags), icon: s.harnesses[0] ? <HarnessLogo harness={s.harnesses[0]} size={16} /> : <CreditCard size={13} /> })),
+    ...subs.map(({ sub: s, state }) => ({
+      value: s.id,
+      label: state === "hidden" ? `${planLabel(s, tags)} · ${t("settings.hiddenSub")}` : planLabel(s, tags),
+      icon: s.harnesses[0] ? <HarnessLogo harness={s.harnesses[0]} size={16} /> : <CreditCard size={13} />,
+    })),
     ...(id && !sub ? [{ value: id, label: t(sub === undefined ? "subView.hud" : "subView.unavailable"), icon: <CreditCard size={13} /> }] : []),
   ];
   return <Select value={id ?? ""} options={options} onChange={(v) => setSub(v || null)} label={t("subView.label")} className={cn("tc-subscription-filter max-w-[170px]", id && "text-ink")} />;

@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.1.7 - 2026-12-20
+
+- You can now select a hidden account in Overview to see its past usage and expand its billing history in Payback. Hidden accounts stay out of the widget and Payback totals.
+
 ## 0.1.6 - 2026-12-19
 
 - Year in Review compares your coding tools and models, tells the stories behind your longest sessions, and includes illustrated Tokencup cards to share. Music is optional and remembers your choice.

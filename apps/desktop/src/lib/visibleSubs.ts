@@ -54,15 +54,7 @@ export function subscriptionTags(subs: readonly Pick<Subscription, "id" | "label
 export const planLabel = (sub: Pick<Subscription, "id" | "label">, tags: ReadonlyMap<string, string>) =>
   tags.has(sub.id) ? `${tags.get(sub.id)} · ${sub.label}` : sub.label;
 
-/**
- * Hidden and dead subscriptions. An auto-added subscription's id is `"<harness>:<accountKey>"`, a key of its account
- * (lib/accountKeys). Where usage is browsed (the overview's 订阅 filter, 订阅回本 with its totals):
- * - hidden: its account is hidden on 订阅 (every key of the view), or — no view for it — its id is in
- *   `hiddenAccounts`. Left out.
- * - stale: its account is "已失效" (0.25.0). Left out of the filter; 订阅回本 folds it into "已失效 (n)".
- * Settings → 订阅 still lists both, marked. Unhiding (or the account coming back to life) brings it back. Pure.
- */
-
+/** Hiding an account removes it from live summaries, but its usage history stays accessible. */
 export type SubState = "shown" | "hidden" | "stale";
 
 export interface SubCtx {
@@ -79,24 +71,24 @@ export function subscriptionState(id: string, ctx: SubCtx): SubState {
   return isStale(v) ? "stale" : "shown";
 }
 
-/**
- * The subscriptions to browse: neither hidden nor stale, in their order. `keep` (the one `?sub=` points at) stays
- * either way, so the current selection never vanishes from its own filter.
- */
-export function visibleSubscriptions<S extends { id: string }>(subs: readonly S[], ctx: SubCtx, keep?: string | null): S[] {
-  return subs.filter((s) => s.id === keep || subscriptionState(s.id, ctx) === "shown");
+/** Widget totals only. A dashboard selection must never affect these. */
+export function visibleSubscriptions<S extends { id: string }>(subs: readonly S[], ctx: SubCtx): S[] {
+  return subs.filter((s) => subscriptionState(s.id, ctx) === "shown");
 }
 
-/** 订阅回本: the cards shown, and the stale ones folded below; hidden ones are in neither. */
-export function splitSubscriptions<S extends { id: string }>(subs: readonly S[], ctx: SubCtx): { shown: S[]; stale: S[] } {
-  const shown: S[] = [];
-  const stale: S[] = [];
-  for (const s of subs) {
-    const st = subscriptionState(s.id, ctx);
-    if (st === "shown") shown.push(s);
-    else if (st === "stale") stale.push(s);
-  }
-  return { shown, stale };
+/** Payback folds the two inactive groups separately and sums only the shown group. */
+export function splitSubscriptions<S extends { id: string }>(subs: readonly S[], ctx: SubCtx): Record<SubState, S[]> {
+  const groups: Record<SubState, S[]> = { shown: [], hidden: [], stale: [] };
+  for (const sub of subs) groups[subscriptionState(sub.id, ctx)].push(sub);
+  return groups;
+}
+
+/** Overview also lists hidden accounts for history. Keep a stale deep link selectable until cleared. */
+export function usageSubscriptions<S extends { id: string }>(subs: readonly S[], ctx: SubCtx, selected?: string | null) {
+  return subs.flatMap((sub) => {
+    const state = subscriptionState(sub.id, ctx);
+    return state === "stale" && sub.id !== selected ? [] : [{ sub, state }];
+  });
 }
 
 /** Rows (cycles, ROI…) of the given subscriptions only, so totals add up to the cards they sum. */

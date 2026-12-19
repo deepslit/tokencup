@@ -42,7 +42,6 @@ export function PaybackPage() {
   const ready = !!history.data && !!settings.data && (!!views || quotas.isError);
   const failed = (settings.isError && !settings.data) || (history.isError && !history.data);
   useRouteReady(ready || failed);
-  const [showStale, setShowStale] = useState(false);
 
   const bySub = useMemo(() => {
     const m = new Map<string, SubscriptionRoi[]>();
@@ -51,12 +50,14 @@ export function PaybackPage() {
     return m;
   }, [history.data]);
 
-  // subscriptions whose account is hidden on 订阅 are left out; "已失效" ones (0.25.0) fold below, their past cycles
-  // still there. The totals sum the cards shown (visibleSubs.ts)
+  // Expanding history never changes the totals.
   const all = settings.data?.subscriptions ?? [];
-  const { shown: subs, stale } = splitSubscriptions(all, { hidden: settings.data?.hiddenAccounts, views });
+  const { shown: subs, stale, hidden } = splitSubscriptions(all, { hidden: settings.data?.hiddenAccounts, views });
   const tags = subscriptionTags(all, views, settings.data?.accountLabels, (x) => t("share.account", { x }));
   const current = subs.map((s) => bySub.get(s.id)?.at(-1)).filter((x): x is SubscriptionRoi => !!x);
+  const card = (s: Subscription, index: number) => (
+    <SubscriptionCard key={s.id} displayName={planLabel(s, tags)} index={index + 1} sub={s} cycles={bySub.get(s.id) ?? []} />
+  );
 
   return (
     <div className="px-2 pb-6">
@@ -78,30 +79,44 @@ export function PaybackPage() {
             <Skeleton className="h-[260px]" />
           </Card>
         </div>
-      ) : subs.length + stale.length === 0 ? (
-        <Empty allHidden={all.length > 0} />
+      ) : !all.length ? (
+        <Empty />
       ) : (
         <div className="grid grid-cols-12 gap-4">
           {subs.length > 0 && <Totals current={current} history={rowsOfVisible(history.data, subs)} />}
-          {subs.map((s, i) => (
-            <SubscriptionCard key={s.id} displayName={planLabel(s, tags)} index={i + 1} sub={s} cycles={bySub.get(s.id) ?? []} />
-          ))}
+          {subs.map(card)}
           {stale.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowStale((x) => !x)}
-              aria-expanded={showStale}
-              title={t("quotas.staleHint")}
-              className="col-span-12 mt-1 inline-flex items-center gap-1.5 justify-self-start px-1 text-[12.5px] text-ink-3 hover:text-ink"
-            >
-              <ChevronDown size={14} className={cn("transition-transform", showStale && "rotate-180")} />
-              {t("quotas.staleSection", { count: stale.length })}
-            </button>
+            <HistoryGroup label={t("quotas.staleSection", { count: stale.length })} hint={t("quotas.staleHint")}>
+              {() => stale.map((s, i) => card(s, subs.length + i))}
+            </HistoryGroup>
           )}
-          {showStale && stale.map((s, i) => <SubscriptionCard key={s.id} displayName={planLabel(s, tags)} index={subs.length + i + 1} sub={s} cycles={bySub.get(s.id) ?? []} />)}
+          {hidden.length > 0 && (
+            <HistoryGroup label={t("payback.hiddenHistory", { count: hidden.length })} hint={t("settings.hiddenSubHint")}>
+              {() => hidden.map((s, i) => card(s, subs.length + stale.length + i))}
+            </HistoryGroup>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+function HistoryGroup({ label, hint, children }: { label: string; hint: string; children: () => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen((x) => !x)}
+        aria-expanded={open}
+        title={hint}
+        className="col-span-12 mt-1 inline-flex items-center gap-1.5 justify-self-start px-1 text-[12.5px] text-ink-3 hover:text-ink"
+      >
+        <ChevronDown size={14} className={cn("transition-transform", open && "rotate-180")} />
+        {label}
+      </button>
+      {open && children()}
+    </>
   );
 }
 
@@ -430,8 +445,7 @@ function DetectedBanner() {
   );
 }
 
-/** No subscription configured; or all of them hidden on 订阅 (`allHidden`), then it points there. */
-function Empty({ allHidden = false }: { allHidden?: boolean }) {
+function Empty() {
   const { t } = useTranslation();
   return (
     <Card className="flex min-h-[320px] items-center justify-center" glow={[{ tone: "amber", className: "-top-20 left-1/3", size: 380 }]}>
@@ -439,10 +453,10 @@ function Empty({ allHidden = false }: { allHidden?: boolean }) {
         <span className="sunken flex size-14 items-center justify-center rounded-full text-ink-3">
           <PiggyBank size={22} />
         </span>
-        <div className="font-display text-[18px] font-light text-ink">{t(allHidden ? "payback.allHiddenTitle" : "payback.emptyTitle")}</div>
-        <p className="max-w-[360px] text-[12.5px] text-ink-3">{t(allHidden ? "payback.allHiddenDesc" : "payback.emptyDesc")}</p>
-        <Link to={allHidden ? "/quotas" : "/settings"} className="mt-1 inline-flex h-9 items-center gap-1 rounded-full bg-capsule px-4 text-[12.5px] text-on-ink shadow-pill">
-          {t(allHidden ? "payback.goQuotas" : "payback.goSettings")} <ArrowUpRight size={13} />
+        <div className="font-display text-[18px] font-light text-ink">{t("payback.emptyTitle")}</div>
+        <p className="max-w-[360px] text-[12.5px] text-ink-3">{t("payback.emptyDesc")}</p>
+        <Link to="/settings" className="mt-1 inline-flex h-9 items-center gap-1 rounded-full bg-capsule px-4 text-[12.5px] text-on-ink shadow-pill">
+          {t("payback.goSettings")} <ArrowUpRight size={13} />
         </Link>
       </div>
     </Card>
