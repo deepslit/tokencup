@@ -554,6 +554,7 @@ fn reprice_refreshes_stored_costs_by_model_for_quota_learning() {
         }],
         pending: BTreeSet::new(),
         separate_unknown: false,
+        before_zero: None,
     };
     store.save_quota_rate_pool(&pool.id, &pool).unwrap();
     store

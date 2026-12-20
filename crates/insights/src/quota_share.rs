@@ -36,7 +36,8 @@ const RESET_TOLERANCE_MS: i64 = 2 * 60_000;
 /// a vendor's rounding of the same one.
 const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
-const CURSOR_VERSION: u32 = 3;
+// Replay old snapshots once to remove rises from temporary undated zeroes.
+const CURSOR_VERSION: u32 = 4;
 /// 2 gives accelerated Codex requests their own weight.
 const FIT_VERSION: u32 = 2;
 const EVIDENCE_VERSION: u32 = 1;
@@ -299,6 +300,15 @@ struct Pool {
     pending: BTreeSet<String>,
     #[serde(default)]
     separate_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_zero: Option<WindowBaseline>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct WindowBaseline {
+    reading: Reading,
+    window_start: i64,
+    increase_ms: i64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -417,6 +427,28 @@ impl Pool {
         departed_unknown: &mut BTreeSet<PlanKey>,
     ) -> StoreResult<bool> {
         let different_plan = plan.is_some_and(|plan| plan != self.plan());
+        let previous_used = self.reading.last_used;
+        let previous_reset = self.reading.reset_ms;
+        if self.before_zero.is_some() && at >= self.reading.last_ms {
+            if different_plan {
+                self.before_zero = None;
+            } else if point.resets_at_ms.is_some() || point.used_percent > 0.0 {
+                if let Some(old) = self.before_zero.take().filter(|old| {
+                    old.reading
+                        .reset_ms
+                        .zip(point.resets_at_ms)
+                        .is_some_and(|(a, b)| a.abs_diff(b) <= RESET_TOLERANCE_MS as u64)
+                }) {
+                    if point.resets_at_ms.is_some_and(|end| end <= at) {
+                        self.before_zero = Some(old);
+                        return Ok(false);
+                    }
+                    self.reading = old.reading;
+                    self.window_start = old.window_start;
+                    self.increase_ms = old.increase_ms;
+                }
+            }
+        }
         // An identical percent/reset can still announce a different plan.
         let (reset, known_reset) = match self.reading.classify(at, point) {
             Observation::Duplicate if different_plan && at >= self.reading.last_ms => (false, None),
@@ -448,6 +480,21 @@ impl Pool {
         }
 
         if reset {
+            // Codex can temporarily return zero without a deadline. Publish
+            // zero immediately, but retain the old high-water mark across
+            // batches in case the same window returns.
+            if self.harness == Harness::Codex
+                && !different_plan
+                && point.used_percent == 0.0
+                && point.resets_at_ms.is_none()
+                && self.reading.reset_ms.is_some_and(|end| end > at)
+            {
+                self.before_zero = Some(WindowBaseline {
+                    reading: self.reading.clone(),
+                    window_start: self.window_start,
+                    increase_ms: self.increase_ms,
+                });
+            }
             if let Some(window) = known_reset.and_then(|_| self.expired_window(at)) {
                 store.record_quota_rate_closed_window(&self.id, window)?;
             }
@@ -455,8 +502,6 @@ impl Pool {
             self.window_start = boundary.unwrap_or(at);
             self.increase_ms = boundary.map_or(at, |start| start.saturating_sub(1));
         }
-        let previous_used = self.reading.last_used;
-        let previous_reset = self.reading.reset_ms;
         let baseline = if reset { 0.0 } else { self.reading.used };
         let from = self.increase_ms.saturating_add(1);
         if point.used_percent > baseline {
@@ -699,6 +744,7 @@ fn observe_snapshot(
                     }],
                     pending: BTreeSet::new(),
                     separate_unknown: false,
+                    before_zero: None,
                 },
             );
             changed = true;
