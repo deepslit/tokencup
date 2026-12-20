@@ -1,7 +1,7 @@
 {
-  "version": "0.1.8",
-  "tag": "v0.1.8",
-  "date": "2026-12-20",
+  "version": "0.1.9",
+  "tag": "v0.1.9",
+  "date": "2026-12-21",
   "repo": {
     "github": "deepslit/tokencup",
     "gitee": "deepslit/tokencup"
@@ -9,14 +9,15 @@
   "platforms": {
     "windows": {
       "pattern": "Tokencup_{version}_x64-setup.exe",
-      "file": "Tokencup_0.1.8_x64-setup.exe",
-      "size": 12986227
+      "file": "Tokencup_0.1.9_x64-setup.exe",
+      "size": 13265140
     },
     "macos": {
       "pattern": "Tokencup_{version}_universal.dmg",
       "preview": true,
-      "file": "Tokencup_0.1.8_universal.dmg",
-      "size": 32592099
+      "file": "Tokencup_0.1.9_universal.dmg",
+      "size": 33357497,
+      "gitee": false
     },
     "linux": {
       "pattern": "Tokencup_{version}_amd64.AppImage",
@@ -25,12 +26,14 @@
         {
           "pattern": "Tokencup_{version}_amd64.deb",
           "id": "deb",
-          "file": "Tokencup_0.1.8_amd64.deb",
-          "size": 19476928
+          "file": "Tokencup_0.1.9_amd64.deb",
+          "size": 19901838,
+          "gitee": false
         }
       ],
-      "file": "Tokencup_0.1.8_amd64.AppImage",
-      "size": 96561656
+      "file": "Tokencup_0.1.9_amd64.AppImage",
+      "size": 96909816,
+      "gitee": false
     }
   }
 }

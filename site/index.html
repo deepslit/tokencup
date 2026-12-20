@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tokencup · 看清 AI 编程额度花在了哪里</title>
-<meta name="description" content="Tokencup：Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。安装包 12.4 MB，空闲时只占单个核心 0.1%。开源，MIT 许可，数据留在你的电脑上。">
+<meta name="description" content="Tokencup：Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。Windows 安装包 12.7 MB，空闲时只占单个核心 0.1%。开源，MIT 许可，数据留在你的电脑上。">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#eef1f6" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1115" media="(prefers-color-scheme: dark)">
@@ -30,7 +30,7 @@
 })();
 </script>
 <link rel="stylesheet" href="style.css">
-<script src="main.js" defer></script>
+<script src="main.js?v=0.1.9" defer></script>
 </head>
 <body>
 <div class="glows" aria-hidden="true"><i class="g1"></i><i class="g2"></i><i class="g3"></i></div>
@@ -108,7 +108,7 @@
         <span lang="zh-CN">在 GitHub 查看源码</span><span lang="en">View on GitHub</span>
       </a>
     </div>
-    <p class="cta-meta" id="hero-meta"><span data-ver>v0.1.8</span> · Windows 10 / 11 · <span lang="zh-CN">免费</span><span lang="en">Free</span></p>
+    <p class="cta-meta" id="hero-meta"><span data-ver>v0.1.9</span> · Windows 10 / 11 · <span lang="zh-CN">免费</span><span lang="en">Free</span></p>
 
     <figure class="shot hero-shot glass reveal">
       <img lang="zh-CN" src="img/hero-zh.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="Tokencup 总览和浮窗">
@@ -224,18 +224,18 @@
         <p class="lede"><span lang="zh-CN">后台用 Rust 编写，只读取日志里新增的部分。界面使用 Windows 自带的网页组件，安装包里不用再塞一个浏览器。看板和浮窗都关掉后，网页组件会退出，Tokencup 继续在托盘里运行。</span><span lang="en">The engine is written in Rust and reads only what your tools just added to their logs. The interface uses the web view built into Windows, so the installer doesn't bring its own browser. When you close both windows, the web view exits and Tokencup carries on from the tray.</span></p>
       </div>
       <ul class="big-nums">
-        <li class="reveal"><b><span data-count="8.7" data-dec="1">8.7</span> MB</b><span lang="zh-CN">测试时的安装包，五个工具里最小</span><span lang="en">installer at the time of testing, the smallest of five</span></li>
+        <li class="reveal"><b><span data-count="8.7" data-dec="1">8.7</span> MB</b><span lang="zh-CN">v0.1.0 测试安装包，五款中最小</span><span lang="en">v0.1.0 installer, the smallest of five tested</span></li>
         <li class="reveal"><b><span data-count="51" data-dec="0">51</span> MB</b><span lang="zh-CN">空闲时的内存</span><span lang="en">memory when idle</span></li>
         <li class="reveal"><b><span data-count="0.1" data-dec="1">0.1</span>%</b><span lang="zh-CN">空闲时占单个核心</span><span lang="en">of one core when idle</span></li>
         <li class="reveal"><b><span data-count="5" data-dec="0">5</span> <small lang="zh-CN">秒内</small><small lang="en">s</small></b><span lang="zh-CN">读到新用量</span><span lang="en">to show new usage</span></li>
       </ul>
       <figure class="chart reveal">
-        <img lang="zh-CN" src="img/performance-zh.webp" width="1600" height="1130" loading="lazy" decoding="async" alt="Tokencup 与另外四个用量工具的对比。安装包：Tokencup 8.7 MB，cc-switch 21.9，TokenTracker 84.0，Token Monitor 122.0，CodeBurn 129.8。空闲时的内存：Tokencup 51 MB，cc-switch 60，Token Monitor 85，CodeBurn 150，TokenTracker 234。空闲时占单个核心：Tokencup 0.1%，Token Monitor 0.4%，cc-switch 1.3%，CodeBurn 1.6%，TokenTracker 11.5%。12 个会话同时写入时：cc-switch 1.3%，每 10 分钟读一次；CodeBurn 3.0%，每分钟读一次；Tokencup 3.1%，5 秒内读到；Token Monitor 9.1%，几秒内读到；TokenTracker 11.0%，每 5 分钟读一次。Tokencup 查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。">
-        <img lang="en" src="img/performance-en.webp" width="1600" height="1130" loading="lazy" decoding="async" alt="Tokencup next to four other trackers. Installer: Tokencup 8.7 MB, cc-switch 21.9, TokenTracker 84.0, Token Monitor 122.0, CodeBurn 129.8. Memory when idle: Tokencup 51 MB, cc-switch 60, Token Monitor 85, CodeBurn 150, TokenTracker 234. CPU when idle, share of one core: Tokencup 0.1%, Token Monitor 0.4%, cc-switch 1.3%, CodeBurn 1.6%, TokenTracker 11.5%. CPU while 12 sessions write: cc-switch 1.3%, reading every 10 minutes; CodeBurn 3.0%, every minute; Tokencup 3.1%, within 5 seconds; Token Monitor 9.1%, within seconds; TokenTracker 11.0%, every 5 minutes. Tokencup queries a 30-day overview in 8 ms and prints the status line in 29 ms.">
+        <img lang="zh-CN" src="img/performance-zh.webp" width="1600" height="1130" loading="lazy" decoding="async" alt="Tokencup 与另外四个用量工具的对比。安装包：Tokencup v0.1.0 8.7 MB，cc-switch 21.9，TokenTracker 84.0，Token Monitor 122.0，CodeBurn 129.8。空闲时的内存：Tokencup 51 MB，cc-switch 60，Token Monitor 85，CodeBurn 150，TokenTracker 234。空闲时占单个核心：Tokencup 0.1%，Token Monitor 0.4%，cc-switch 1.3%，CodeBurn 1.6%，TokenTracker 11.5%。12 个会话同时写入时：cc-switch 1.3%，每 10 分钟读一次；CodeBurn 3.0%，每分钟读一次；Tokencup 3.1%，5 秒内读到；Token Monitor 9.1%，几秒内读到；TokenTracker 11.0%，每 5 分钟读一次。Tokencup 查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。">
+        <img lang="en" src="img/performance-en.webp" width="1600" height="1130" loading="lazy" decoding="async" alt="Tokencup next to four other trackers. Installer: Tokencup v0.1.0 8.7 MB, cc-switch 21.9, TokenTracker 84.0, Token Monitor 122.0, CodeBurn 129.8. Memory when idle: Tokencup 51 MB, cc-switch 60, Token Monitor 85, CodeBurn 150, TokenTracker 234. CPU when idle, share of one core: Tokencup 0.1%, Token Monitor 0.4%, cc-switch 1.3%, CodeBurn 1.6%, TokenTracker 11.5%. CPU while 12 sessions write: cc-switch 1.3%, reading every 10 minutes; CodeBurn 3.0%, every minute; Tokencup 3.1%, within 5 seconds; Token Monitor 9.1%, within seconds; TokenTracker 11.0%, every 5 minutes. Tokencup queries a 30-day overview in 8 ms and prints the status line in 29 ms.">
       </figure>
       <p class="fine reveal">
-        <span lang="zh-CN">五个软件在同样的机器上读同一份日志。Tokencup 的安装包最小，空闲时占用的 CPU 和内存也最少。12 个会话同时写入时，cc-switch 的 CPU 和内存更低，不过它每 10 分钟才读一次新用量，Tokencup 5 秒内就能显示。CodeBurn 的 CPU 和 Tokencup 差不多，每分钟读一次。</span>
-        <span lang="en">We ran all five apps on the same machine with the same logs. Tokencup has the smallest installer and uses the least CPU and memory when idle. While 12 sessions write at once, cc-switch uses less CPU and memory, but it reads new usage every 10 minutes; Tokencup shows it within 5 seconds. CodeBurn uses about the same CPU as Tokencup and reads every minute.</span>
+        <span lang="zh-CN">五个软件在同样的机器上读同一份日志。这次测试中，Tokencup 的安装包最小，空闲时占用的 CPU 和内存也最少。12 个会话同时写入时，cc-switch 的 CPU 和内存更低，不过它每 10 分钟才读一次新用量，Tokencup 5 秒内就能显示。CodeBurn 的 CPU 和 Tokencup 差不多，每分钟读一次。</span>
+        <span lang="en">We ran all five apps on the same machine with the same logs. Tokencup had the smallest installer and used the least CPU and memory when idle. While 12 sessions write at once, cc-switch uses less CPU and memory, but it reads new usage every 10 minutes; Tokencup shows it within 5 seconds. CodeBurn uses about the same CPU as Tokencup and reads every minute.</span>
         <a href="https://github.com/deepslit/tokencup/blob/main/README.zh-CN.md#性能" lang="zh-CN" rel="noopener">完整结果和测法 →</a>
         <a href="https://github.com/deepslit/tokencup#performance" lang="en" rel="noopener">All results and how we measured →</a>
       </p>
@@ -294,7 +294,7 @@
           <svg class="plat-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zm8.5-1.2L21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>
           <div>
             <h3>Windows</h3>
-            <p class="plat-meta">Windows 10 / 11 · x64 · <span data-size>12.4 MB</span> · <span data-ver>v0.1.8</span></p>
+            <p class="plat-meta">Windows 10 / 11 · x64 · <span data-size>12.7 MB</span> · <span data-ver>v0.1.9</span></p>
           </div>
           <span class="badge ok"><span lang="zh-CN">可下载</span><span lang="en">Available</span></span>
         </div>
@@ -316,7 +316,7 @@
           <div>
             <h3>macOS</h3>
             <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
-            <p class="plat-meta when-ready"><span lang="zh-CN">Apple 芯片和 Intel 通用</span><span lang="en">Apple silicon and Intel</span> · <span data-size></span> · <span data-ver>v0.1.8</span></p>
+            <p class="plat-meta when-ready"><span lang="zh-CN">Apple 芯片和 Intel 通用</span><span lang="en">Apple silicon and Intel</span> · <span data-size></span> · <span data-ver>v0.1.9</span></p>
           </div>
           <span class="badge when-soon"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
           <span class="badge preview when-ready"><span lang="zh-CN">预览版</span><span lang="en">Preview</span></span>
@@ -344,7 +344,7 @@
           <div>
             <h3>Linux</h3>
             <p class="plat-meta when-soon"><span lang="zh-CN">尚未发布安装包</span><span lang="en">No installer yet</span></p>
-            <p class="plat-meta when-ready">x86_64 · AppImage · <span data-size></span> · <span data-ver>v0.1.8</span></p>
+            <p class="plat-meta when-ready">x86_64 · AppImage · <span data-size></span> · <span data-ver>v0.1.9</span></p>
           </div>
           <span class="badge when-soon"><span lang="zh-CN">即将推出</span><span lang="en">Coming soon</span></span>
           <span class="badge preview when-ready"><span lang="zh-CN">预览版</span><span lang="en">Preview</span></span>
@@ -362,12 +362,12 @@
             <span lang="zh-CN">GitHub 下载</span><span lang="en">Download from GitHub</span>
           </a>
         </div>
-        <p class="plat-note when-ready"><span lang="zh-CN">预览版，还没有人日常用过。AppImage 在 Ubuntu 22.04 及更新的系统上需要先装 <code>libfuse2</code>（Ubuntu 24.04 起叫 <code>libfuse2t64</code>），之后在应用里一键更新。也有 .deb 安装包（<a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · <a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>），但它不会自动更新，有新版本时会打开下载页。</span><span lang="en">Preview: nobody has used it day to day yet. On Ubuntu 22.04 and later the AppImage needs <code>libfuse2</code> (<code>libfuse2t64</code> from Ubuntu 24.04), and then updates from inside the app. There is also a .deb package (<a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · <a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>), but it doesn't update itself: for a new version it opens the download page.</span> <a href="https://github.com/deepslit/tokencup/blob/main/docs/INSTALL-linux.md" rel="noopener"><span lang="zh-CN">安装说明</span><span lang="en">Install guide</span></a></p>
+        <p class="plat-note when-ready"><span lang="zh-CN">预览版，还没有人日常用过。AppImage 在 Ubuntu 22.04 及更新的系统上需要先装 <code>libfuse2</code>（Ubuntu 24.04 起叫 <code>libfuse2t64</code>），之后在应用里一键更新。也有 .deb 安装包（<span data-mirror><a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · </span><a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>），但它不会自动更新，有新版本时会打开下载页。</span><span lang="en">Preview: nobody has used it day to day yet. On Ubuntu 22.04 and later the AppImage needs <code>libfuse2</code> (<code>libfuse2t64</code> from Ubuntu 24.04), and then updates from inside the app. There is also a .deb package (<span data-mirror><a data-dl="gitee" data-more="deb" href="https://gitee.com/deepslit/tokencup/releases" rel="noopener">Gitee</a> · </span><a data-dl="github" data-more="deb" href="https://github.com/deepslit/tokencup/releases" rel="noopener">GitHub</a>), but it doesn't update itself: for a new version it opens the download page.</span> <a href="https://github.com/deepslit/tokencup/blob/main/docs/INSTALL-linux.md" rel="noopener"><span lang="zh-CN">安装说明</span><span lang="en">Install guide</span></a></p>
       </div>
     </div>
 
     <p class="dl-meta reveal">
-      <span lang="zh-CN">当前版本</span><span lang="en">Current version</span> <b data-ver>v0.1.8</b> · <span data-date>2026-12-20</span> ·
+      <span lang="zh-CN">当前版本</span><span lang="en">Current version</span> <b data-ver>v0.1.9</b> · <span data-date>2026-12-21</span> ·
       <a data-notes href="https://github.com/deepslit/tokencup/releases" rel="noopener"><span lang="zh-CN">更新说明</span><span lang="en">Release notes</span></a> ·
       <a href="https://github.com/deepslit/tokencup/releases" rel="noopener"><span lang="zh-CN">全部版本</span><span lang="en">All releases</span></a>
     </p>
