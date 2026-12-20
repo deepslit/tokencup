@@ -11,6 +11,7 @@
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
 mod parser;
+pub use parser::remote_usage;
 
 use std::path::{absolute, Path, PathBuf};
 

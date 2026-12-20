@@ -15,6 +15,67 @@ the app is syncing and makes no network requests. `doctor` shows the DB path,
 schema version, last event, local source detection, retained event counts, and
 quota snapshot ages. It identifies accounts by number within each harness.
 
+## Remote runs
+
+Use this opt-in pipe when the **execution host** has the session logs and this
+computer only receives the result. Install the CLI and desktop app from the same
+revision and use the same data directory. The desktop app consumes new rows at
+startup and on file changes. Search Sessions for `Remote` under the executing tool.
+
+PowerShell examples for a single run, with the original JSON forwarded to the caller.
+Use the model ID you actually selected. Generate a fresh run ID for each invocation.
+
+```powershell
+$run = [guid]::NewGuid().ToString()
+agy --remote-agent --model $model --output-format json --print $task |
+    tokencup remote agy --run-id $run --model $model --caller codex --tee
+
+$run = [guid]::NewGuid().ToString()
+codex exec --cloud --json --model $model $task |
+    tokencup remote codex --run-id $run --model $model --tee
+```
+
+Use `--caller codex` when running under Codex. It picks up the thread ID from
+`CODEX_THREAD_ID` when available. The caller appears in the title. Only the
+executing tool gets usage. Omit `--tee` to consume the result silently. The
+pipeline status reflects the importer, so check the runner's status separately.
+
+For an existing UTF-8 result, supply its original completion time in epoch
+milliseconds. Replay the same stream in the same order with the same run ID
+and timestamp to preserve request identity and date. Use a distinct run ID
+for later turns in the same session. Native request IDs take precedence.
+Without a timestamp, receipt time is used. Supply `--session` if the runner
+does not provide one, otherwise the run ID also serves as the session ID.
+
+```sh
+tokencup remote claude --run-id job-42 --at-ms 1797777777000 < result.json
+```
+
+| Tool | Usage-bearing output accepted |
+| --- | --- |
+| Antigravity (`agy`) | [Headless JSON or final stream result](https://antigravity.google/docs/cli/headless/) with conversation ID and usage |
+| Codex | [Exec JSONL](https://developers.openai.com/codex/noninteractive/) with thread.started and turn.completed |
+| Claude Code | [Print JSON or stream-json](https://code.claude.com/docs/en/cli-reference) final result with aggregate usage |
+| OpenCode | [Run JSON](https://opencode.ai/docs/cli/commands/) step_finish with part.tokens |
+| GitHub Copilot | Exported session.usage_record events with IDs and token counts |
+| Gemini CLI | Headless JSON stats.models with per-model token counts |
+| Pi and Oh My Pi | [JSON events](https://docs.pi.dev/latest/json) with assistant message_end usage |
+
+This is an input format list. Cloud task links, acknowledgements, quota percentages
+and plain text do not provide counts. The command exits nonzero if no usable result
+arrives. A result can summarize several model calls. Costs use local pricing and
+are only estimates. Supply `--model` when the result omits it. A multi-model
+Claude aggregate without a selected model is marked unknown.
+
+Use one ingestion path per run. Local sessions, including [Claude Remote Control](https://code.claude.com/docs/en/remote-control)
+and [Kimi remote environments](https://moonshotai.github.io/kimi-code/en/guides/remote-environment),
+already have native collectors. Piping their output as well would count them twice.
+The importer does not log in to providers or fetch cloud history. It appends
+usage, identifiers, completion time and failure state to `remote-usage/<tool>.jsonl`
+beside the desktop database. These files persist independently of DB retention.
+Only pass non-sensitive IDs and model names. Prompts and answers stay out of
+the receipt files. Explicit `--tee` passes the complete input to stdout.
+
 ## Status formats
 
 ```sh

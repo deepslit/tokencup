@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use notify::{
     event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _,
 };
+use tokencup_collector::remote::DIRECTORY;
 use tokencup_collector::{antigravity, claude::ClaudeSource, codex::CodexSource};
 use tokencup_model::{Harness, UsageSource};
 
@@ -97,6 +98,22 @@ impl Batch {
                     let Ok(relative) = path.strip_prefix(root) else {
                         continue;
                     };
+                    if root.file_name().is_some_and(|name| name == DIRECTORY)
+                        && harnesses.contains(&Harness::Unknown)
+                    {
+                        if let Some(file) = relative.to_str().and_then(|s| s.strip_suffix(".jsonl"))
+                        {
+                            let h = Harness::parse(file);
+                            if h != Harness::Unknown && file == h.as_str() {
+                                if harnesses.contains(&h) {
+                                    self.affected.insert(h);
+                                } else {
+                                    self.full = true;
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let usage_path = harnesses
                         .contains(&Harness::Antigravity)
                         .then(|| antigravity::watch_path(relative))
@@ -176,6 +193,8 @@ impl Watcher {
         let visible = state.usage_visible.clone();
         let pending = Arc::new(Mutex::new(Batch::default()));
         let changes = pending.clone();
+        let receipts = state.db.with_file_name(DIRECTORY);
+        let _ = std::fs::create_dir_all(&receipts);
         thread::Builder::new()
             .name("usage-watch".into())
             .spawn(move || {
@@ -188,6 +207,17 @@ impl Watcher {
                             resolved.entry(root).or_default().extend(harnesses);
                         }
                     }
+                    if let Ok(root) = receipts.canonicalize() {
+                        // Mark the shared directory even before its first receipt. Never
+                        // schedule Unknown. A new file needs worker discovery just once.
+                        let mut tracked = BTreeSet::from([Harness::Unknown]);
+                        for h in Harness::ALL {
+                            if root.join(format!("{}.jsonl", h.as_str())).is_file() {
+                                tracked.insert(h);
+                            }
+                        }
+                        resolved.insert(root, tracked);
+                    }
                     let mut added = BTreeSet::new();
                     if watcher.is_none() || resolved != registered {
                         added.extend(
@@ -198,6 +228,7 @@ impl Watcher {
                                 })
                                 .flat_map(|(_, harnesses)| harnesses),
                         );
+                        added.remove(&Harness::Unknown);
                         if let Some((next, complete)) =
                             watch(&resolved, queue.clone(), changes.clone(), visible.clone())
                         {
@@ -316,6 +347,24 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_first_receipt_discovers_a_worker_then_routes_only_its_harness() {
+        let root = PathBuf::from(DIRECTORY);
+        for known in [false, true] {
+            let mut tracked = BTreeSet::from([Harness::Unknown]);
+            if known {
+                tracked.insert(Harness::Codex);
+            }
+            let roots = Roots::from([(root.clone(), tracked)]);
+            let mut batch = Batch::default();
+            let event = Event::new(notify::EventKind::Any).add_path(root.join("codex.jsonl"));
+            assert!(batch.add(event, &roots, true, Instant::now()));
+            assert_eq!(batch.full, !known);
+            assert_eq!(batch.affected.contains(&Harness::Codex), known);
+            assert!(batch.paths.is_empty());
+        }
+    }
 
     #[test]
     fn hidden_appends_use_one_fixed_window_and_become_due_on_show() {
