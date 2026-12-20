@@ -95,7 +95,7 @@ impl RemoteSource {
             file.seek(SeekFrom::End(-1))?;
             let mut tail = [0];
             file.read_exact(&mut tail)?;
-            if tail != [b'\n'] {
+            if tail[0] != b'\n' {
                 file.write_all(b"\n")?;
             }
         }
