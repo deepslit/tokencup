@@ -27,12 +27,33 @@ const SPEED_HISTOGRAM_PROGRESS: &str = "read.speed_histogram_v3";
 pub const UNTIMED_MIN_OUTPUT: u64 = 1_000;
 
 pub(crate) fn refresh(conn: &Connection) -> StoreResult<()> {
-    refresh_with(
-        conn,
-        "SELECT EXISTS(SELECT 1 FROM read_pending) OR EXISTS(SELECT 1 FROM read_dirty_days)
-             OR EXISTS(SELECT 1 FROM read_dirty_hours)",
-        include_str!("refresh_routed_reads.sql"),
-    )
+    let (has_pending, has_dirty_days, has_dirty_hours): (bool, bool, bool) = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM read_pending),
+                    EXISTS(SELECT 1 FROM read_dirty_days),
+                    EXISTS(SELECT 1 FROM read_dirty_hours)",
+        )?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    if !has_pending && !has_dirty_days && !has_dirty_hours {
+        return Ok(());
+    }
+    for sql in include_str!("refresh_routed_reads.sql").split_terminator(';') {
+        let sql = sql.trim();
+        if sql.is_empty() {
+            continue;
+        }
+        if !has_dirty_days && sql.contains("read_dirty_days") {
+            continue;
+        }
+        if !has_dirty_hours && sql.contains("read_dirty_hours") {
+            continue;
+        }
+        if !has_pending && sql == "DELETE FROM read_pending" {
+            continue;
+        }
+        conn.prepare_cached(sql)?.execute([])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn refresh_legacy(conn: &Connection) -> StoreResult<()> {
@@ -58,12 +79,55 @@ fn refresh_with(conn: &Connection, has_work: &str, statements: &str) -> StoreRes
     Ok(())
 }
 
+struct AggEfforts;
+
+impl Aggregate<Vec<String>, String> for AggEfforts {
+    fn init(&self, _ctx: &mut Context<'_>) -> rusqlite::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn step(&self, ctx: &mut Context<'_>, acc: &mut Vec<String>) -> rusqlite::Result<()> {
+        if let Some(raw) = ctx.get::<Option<String>>(0)? {
+            for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !acc.iter().any(|existing| existing == part) {
+                    acc.push(part.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        &self,
+        _ctx: &mut Context<'_>,
+        acc: Option<Vec<String>>,
+    ) -> rusqlite::Result<String> {
+        let Some(mut vals) = acc else {
+            return Ok(String::new());
+        };
+        if vals.is_empty() {
+            return Ok(String::new());
+        }
+        if vals.len() == 1 {
+            return Ok(vals.pop().unwrap_or_default());
+        }
+        vals.sort_unstable();
+        Ok(vals.join(","))
+    }
+}
+
 pub(crate) fn register(conn: &Connection) -> StoreResult<()> {
     conn.create_aggregate_function(
         "tokencup_timings",
         4,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
         PackTimings,
+    )?;
+    conn.create_aggregate_function(
+        "tokencup_agg_efforts",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        AggEfforts,
     )?;
     conn.create_scalar_function(
         "tokencup_event_order",

@@ -37,6 +37,7 @@ import { MergePicker } from "./MergePicker";
 import { LikelyPartBanner } from "./MergeSuggestions";
 import { useRouteReady } from "@/perf/marks";
 import { PoolTiles, ShareChips, useShareView, type ShareView } from "@/components/quota/QuotaShare";
+import { SessionTaskBadges } from "@/components/sessions/TaskBreakdownList";
 
 const ROWS_STEP = 30;
 
@@ -307,7 +308,7 @@ function ProjectRow({ p, i, max, share: quota, active, onClick }: { p: ProjectSu
 
 function ProjectDetail({ p, range, span, share, onHidden, onMerge }: { p: ProjectSummary; range: TimeRange; span: string | null; share: ShareView | null; onHidden: (name: string, ruleId: string) => void; onMerge: () => void }) {
   const { t, i18n } = useTranslation();
-  const sessions = useSessions({ range, harness: null, projectId: p.id, search: null, limit: 6, offset: 0 }, useScope());
+  const sessions = useSessions({ range, harness: null, projectId: p.id, search: null, groupByTask: true, limit: 6, offset: 0 }, useScope());
   const actions = useProjectActions();
   const [showPaths, setShowPaths] = useState(false);
   const zh = i18n.language.startsWith("zh");
@@ -458,7 +459,10 @@ function ProjectDetail({ p, range, span, share, onHidden, onMerge }: { p: Projec
                   className="flex items-center gap-2.5 rounded-lg px-1 py-2 text-[12.5px] hover:bg-[var(--hairline-2)]">
                   <HarnessLogo harness={s.harness} size={16} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-ink">{s.title || s.sessionId}</span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="truncate text-ink">{s.title || s.sessionId}</span>
+                      <SessionTaskBadges s={s} />
+                    </span>
                     {rel(s.cwd) && <span className="block truncate font-mono text-[10.5px] text-ink-4">{rel(s.cwd)}</span>}
                   </span>
                   <span className="text-[11px] text-ink-4">{relative(s.lastActiveMs)}</span>

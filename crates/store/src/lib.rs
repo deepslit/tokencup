@@ -23,6 +23,7 @@ pub mod quota_share;
 mod rollups;
 mod sessions;
 mod sync;
+mod task_groups;
 pub mod wrapped;
 
 use std::cell::RefCell;
@@ -50,10 +51,14 @@ pub use heavy_reads::{HourUsage, TimingSample, UNTIMED_MIN_OUTPUT};
 pub use live::{LiveEvent, LiveMetadata, LiveUsageTotals};
 pub use projects::{ProjectGitObservation, ProjectIdentitySink, ProjectRecord};
 pub use rollups::{DailyRollup, DailySession, RollupActivity};
-pub use sessions::SessionRow;
+pub use sessions::{ProjectActivityFast, SessionRow};
 pub use sync::{
     prepare_replays, run_replay, sync_indexed_claude, sync_live_source, sync_usage_source,
     ReplayJob, ReplayReport, SyncStorage,
+};
+pub use task_groups::{
+    run_codex_lineage_backfill_pass, LineageBackfillOptions, LineageBackfillProgress,
+    LineageBackfillStepReport, CODEX_LINEAGE_BACKFILL_KEY,
 };
 pub use tokencup_model::SessionQuery;
 
@@ -88,6 +93,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migration_24.sql"),
     include_str!("migration_25.sql"),
     include_str!("migration_26.sql"),
+    include_str!("migration_27.sql"),
+    include_str!("migration_28.sql"),
 ];
 const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
 const UNKNOWN_PROJECT: &str = "__unknown__";
@@ -371,6 +378,85 @@ impl Store {
                     if version == 9 {
                         heavy_reads::refresh_legacy(&tx)?;
                     }
+                    if version == 26 {
+                        task_groups::enqueue_codex_lineage_backfill(&tx)?;
+                    }
+                    if version == 27 {
+                        let has_col: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_lineages') WHERE name = 'parent_call_id')",
+                            [],
+                            |r| r.get(0),
+                        )?;
+                        if !has_col {
+                            tx.execute_batch(
+                                "ALTER TABLE session_lineages ADD COLUMN parent_call_id TEXT;",
+                            )?;
+                        }
+                        for tbl in ["read_session_hours", "read_session_hours_routes"] {
+                            let has_efforts: bool = tx.query_row(
+                                &format!(
+                                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('{tbl}') WHERE name = 'efforts')"
+                                ),
+                                [],
+                                |r| r.get(0),
+                            )?;
+                            if !has_efforts {
+                                tx.execute_batch(&format!(
+                                    "ALTER TABLE {tbl} ADD COLUMN efforts TEXT;"
+                                ))?;
+                            }
+                        }
+                        tx.execute_batch(
+                            "DROP VIEW IF EXISTS read_sessions_hours;
+                             CREATE VIEW read_sessions_hours AS
+                             WITH hours AS (
+                                 SELECT harness, session_id, hour_ms, local_date, project_key, model, first_ms, last_ms,
+                                        first_event, requests, tool_calls, cost_usd, input, output, cache_read, cache_write,
+                                        cache_write_1h, reasoning, 'unknown' AS route, estimated_cost_usd, unpriced_requests,
+                                        estimated_requests, efforts, 0 AS routed FROM read_session_hours
+                                 UNION ALL
+                                 SELECT harness, session_id, hour_ms, local_date, project_key, model, first_ms, last_ms,
+                                        first_event, requests, tool_calls, cost_usd, input, output, cache_read, cache_write,
+                                        cache_write_1h, reasoning, route, estimated_cost_usd, unpriced_requests,
+                                        estimated_requests, efforts, 1 AS routed FROM read_session_hours_routes
+                             )
+                             SELECT harness, session_id, hour_ms, local_date, project_key, model, first_ms, last_ms,
+                                    first_event, requests, tool_calls, cost_usd, input, output, cache_read, cache_write,
+                                    cache_write_1h, reasoning, route, NULLIF(project_key, '') AS project_id,
+                                    COALESCE(s.estimated_cost_usd, (
+                                        SELECT TOTAL(e.cost_usd) FROM routed_events e
+                                        WHERE (e.harness, e.session_id) = (s.harness, s.session_id)
+                                          AND e.ts_ms >= s.hour_ms AND e.ts_ms < s.hour_ms + 3600000
+                                          AND e.local_date = s.local_date AND e.model = s.model
+                                          AND COALESCE(e.project_id, '') = s.project_key
+                                          AND (NOT s.routed OR e.route = s.route) AND e.price_source = 2
+                                    )) AS estimated_cost_usd,
+                                    COALESCE(s.unpriced_requests, (
+                                        SELECT COUNT(*) FROM routed_events e
+                                        WHERE (e.harness, e.session_id) = (s.harness, s.session_id)
+                                          AND e.ts_ms >= s.hour_ms AND e.ts_ms < s.hour_ms + 3600000
+                                          AND e.local_date = s.local_date AND e.model = s.model
+                                          AND COALESCE(e.project_id, '') = s.project_key
+                                          AND (NOT s.routed OR e.route = s.route) AND COALESCE(e.price_source, e.priced) = 0
+                                    )) AS unpriced_requests,
+                                    s.efforts
+                             FROM hours s;
+                             INSERT OR IGNORE INTO event_only_sessions (harness, session_id)
+                             SELECT DISTINCT s.harness, s.session_id
+                             FROM read_session_hours_routes s
+                             WHERE NOT EXISTS (
+                                 SELECT 1 FROM sessions m
+                                 WHERE m.harness = s.harness AND m.session_id = s.session_id
+                             );
+                             INSERT OR IGNORE INTO event_only_sessions (harness, session_id)
+                             SELECT DISTINCT s.harness, s.session_id
+                             FROM read_session_hours s
+                             WHERE NOT EXISTS (
+                                 SELECT 1 FROM sessions m
+                                 WHERE m.harness = s.harness AND m.session_id = s.session_id
+                             );",
+                        )?;
+                    }
                     version += 1;
                     migrations_applied += 1;
                     tx.pragma_update(None, "user_version", version)?;
@@ -446,7 +532,7 @@ impl Store {
             "tokencup_lower",
             1,
             FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+            |ctx| Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase())),
         )?;
         conn.create_scalar_function(
             "tokencup_harness_rank",
@@ -482,6 +568,19 @@ impl Store {
             |ctx| {
                 let harness = Harness::parse(ctx.get_raw(0).as_str()?);
                 Ok(routes::official_model(harness, ctx.get_raw(1).as_str()?))
+            },
+        )?;
+        conn.create_scalar_function(
+            "tokencup_merge_efforts",
+            2,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let a = ctx.get::<Option<String>>(0)?;
+                let b = ctx.get::<Option<String>>(1)?;
+                Ok(tokencup_collector::codex::merge_effort_csv(
+                    a.as_deref(),
+                    b.as_deref(),
+                ))
             },
         )?;
         heavy_reads::register(conn)
@@ -731,25 +830,61 @@ impl UsageSink for Store {
         Ok(self.write_events(events)?)
     }
 
+    fn record_session_lineage(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        lineage: tokencup_model::SessionLineage,
+    ) -> ModelResult<()> {
+        self.write_session_lineage(harness, session_id, lineage)?;
+        Ok(())
+    }
+
+    fn record_event_agents(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        attributions: Vec<tokencup_model::EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        self.write_event_agents(harness, session_id, &attributions)?;
+        Ok(())
+    }
+
+    fn record_spawn_claims(
+        &mut self,
+        harness: Harness,
+        parent_session_id: &str,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    ) -> ModelResult<()> {
+        self.write_spawn_claims(harness, parent_session_id, &claims)?;
+        Ok(())
+    }
+
     fn record_turns(
         &mut self,
         harness: Harness,
         session_id: &str,
         totals_ms: Option<(u64, u64)>,
     ) -> ModelResult<()> {
-        let (busy, awaiting) = totals_ms.unzip();
-        self.conn
-            .prepare_cached(
-                "UPDATE sessions SET busy_ms = ?1, awaiting_user_ms = ?2
-                 WHERE harness = ?3 AND session_id = ?4
-                   AND (busy_ms IS NOT ?1 OR awaiting_user_ms IS NOT ?2)",
-            )
-            .and_then(|mut stmt| {
-                stmt.execute(params![busy, awaiting, harness.as_str(), session_id])
-            })
-            .map_err(StoreError::from)?;
+        write_turns_conn(&self.conn, harness, session_id, totals_ms)?;
         Ok(())
     }
+}
+
+pub(crate) fn write_turns_conn(
+    conn: &Connection,
+    harness: Harness,
+    session_id: &str,
+    totals_ms: Option<(u64, u64)>,
+) -> StoreResult<()> {
+    let (busy, awaiting) = totals_ms.unzip();
+    conn.prepare_cached(
+        "UPDATE sessions SET busy_ms = ?1, awaiting_user_ms = ?2
+         WHERE harness = ?3 AND session_id = ?4
+           AND (busy_ms IS NOT ?1 OR awaiting_user_ms IS NOT ?2)",
+    )
+    .and_then(|mut stmt| stmt.execute(params![busy, awaiting, harness.as_str(), session_id]))?;
+    Ok(())
 }
 
 #[cfg(test)]

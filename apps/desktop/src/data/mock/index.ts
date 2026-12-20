@@ -47,6 +47,8 @@ import { DAY, HOUR, isHourly, startOfDay } from "@/lib/range";
 import { totalTokens } from "@/lib/format";
 import { ALL_HARNESSES, harnessMeta } from "@/lib/harness";
 import { addSums, type Priced } from "@/lib/price";
+import { computeTaskStatsFromSummaries, sortSessionSummaries } from "@/lib/projectSessionsView";
+import { groupSessionSummaries, nodeMatchesQuery } from "@/lib/taskGroups";
 import { MODEL_BY_ID } from "./catalog";
 import { addPriced, mockPriceStatus, mockRefreshPrices, mockSetManualPrice, priceFields, roundPriced } from "./prices";
 import { BOOT, addTokens, eachSlice, emptyTokens, hash, rng, sessionsIn, setSessionFilter, type MockSession } from "./generator";
@@ -416,6 +418,11 @@ function summarize(s: MockSession, now: number): SessionSummary {
     awaitingUserMs: TURN_MARKERS.has(s.harness) ? Math.round((last - s.start) * (0.12 + (hash(s.id) % 15) / 100)) : null,
     deviceId: deviceOfSession(s) === LOCAL_ID ? null : deviceOfSession(s),
     importedFrom: null,
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : null),
+    ...(s.agentRole ? { agentRole: s.agentRole } : null),
+    ...(s.agentPath ? { agentPath: s.agentPath } : null),
+    ...(s.sessionKind ? { sessionKind: s.sessionKind } : null),
+    ...(s.efforts?.length ? { efforts: s.efforts } : null),
     ...roundPriced(gaps),
     ...(importedFrom(s) ? IMPORTED : null),
   };
@@ -632,7 +639,21 @@ export const mockSource: DataSource = {
   getProjects: ({ range, scope }) => delay(withScope(scope, () => projects(range, Date.now())), 120),
   getProject: ({ id, range, scope }) => {
     const cid = canonicalId(id);
-    return delay(withScope(scope, () => projects(range, Date.now(), true).find((p) => p.id === cid) ?? null));
+    return delay(
+      withScope(scope, () => {
+        const now = Date.now();
+        const found = projects(range, now, true).find((p) => p.id === cid);
+        if (!found) return null;
+        const raw = sessionsIn(range.fromMs, Math.min(range.toMs, now))
+          .filter((s) => s.start < now && projectOf(s)?.id === cid)
+          .map((s) => summarize(s, now));
+        const grouped = groupSessionSummaries(raw);
+        return {
+          ...found,
+          taskStats: computeTaskStatsFromSummaries(raw, grouped, range),
+        };
+      }),
+    );
   },
   mergeProjects: async ({ ids, name }) => changed(addRule({ kind: "merge", projectIds: ids.map(canonicalId), name: name ?? null })),
   splitProject: async ({ path }) => changed(addRule({ kind: "split", path: normPath(path) })),
@@ -920,15 +941,28 @@ export function mockNavigateMain(path: string) {
 function sessions(query: SessionQuery): SessionSummary[] {
   const now = Date.now();
   const r = query.range ?? { fromMs: now - 30 * DAY, toMs: now + DAY };
-  const q = query.search?.toLowerCase().trim();
-  const rows = sessionsIn(r.fromMs, Math.min(r.toMs, now))
+  const q = query.search?.toLowerCase().trim() ?? "";
+  const base = sessionsIn(r.fromMs, Math.min(r.toMs, now))
     .filter((s) => s.start < now)
     .filter((s) => !query.harness || s.harness === query.harness)
-    .filter((s) => query.sessionId == null || s.id === query.sessionId)
     .filter((s) => !query.projectId || projectOf(s)?.id === canonicalId(query.projectId))
-    .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.cwd ?? "").includes(q) || (projectOf(s)?.name.toLowerCase().includes(q) ?? false) || s.models.some((m) => m.includes(q)))
-    .map((s) => summarize(s, now))
-    .sort((a, b) => b.lastActiveMs - a.lastActiveMs);
+    .map((s) => summarize(s, now));
+  if (query.groupByTask) {
+    const grouped = sortSessionSummaries(
+      groupSessionSummaries(base, {
+        search: q || null,
+        sessionId: query.sessionId ?? null,
+      }),
+      query.sort,
+    );
+    return grouped.slice(query.offset, query.offset + query.limit);
+  }
+  const rows = sortSessionSummaries(
+    base
+      .filter((s) => query.sessionId == null || s.sessionId === query.sessionId)
+      .filter((s) => !q || nodeMatchesQuery(s, q)),
+    query.sort,
+  );
   return rows.slice(query.offset, query.offset + query.limit);
 }
 

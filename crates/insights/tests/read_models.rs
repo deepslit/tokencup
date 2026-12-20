@@ -48,7 +48,14 @@ fn full_project_lists_match_individual_timestamp_reads_on_all_chart_grains() {
             let project_requests = all.iter().map(|p| p.requests).sum::<u64>();
             for summary in all {
                 let scoped = project(&ctx, &summary.id, period).unwrap().unwrap();
-                assert_eq!(summary, scoped);
+                assert!(scoped.task_stats.is_some());
+                assert_eq!(
+                    summary,
+                    tokencup_model::ProjectSummary {
+                        task_stats: None,
+                        ..scoped
+                    }
+                );
                 assert_eq!(
                     summary.series.iter().map(|p| p.requests).sum::<u64>(),
                     summary.requests
@@ -172,9 +179,14 @@ fn long_range_trims_both_edges_and_fills_empty_days() {
         [1, 1, 0, 0]
     );
     assert_eq!(first.sessions, 1);
+    let scoped = project(&ctx, &first.id, query).unwrap().unwrap();
+    assert!(scoped.task_stats.is_some());
     assert_eq!(
-        project(&ctx, &first.id, query).unwrap().as_ref(),
-        Some(first)
+        tokencup_model::ProjectSummary {
+            task_stats: None,
+            ..scoped
+        },
+        *first
     );
     let beta = f
         .store
@@ -241,7 +253,15 @@ fn project_series_uses_auto_buckets_and_clips_both_edges() {
             card.tokens.total()
         );
         close(card.series.iter().map(|p| p.cost_usd).sum(), card.cost_usd);
-        assert_eq!(project(&ctx, &card.id, query).unwrap().as_ref(), Some(card));
+        let scoped = project(&ctx, &card.id, query).unwrap().unwrap();
+        assert!(scoped.task_stats.is_some());
+        assert_eq!(
+            tokencup_model::ProjectSummary {
+                task_stats: None,
+                ..scoped
+            },
+            *card
+        );
 
         let scope = DeviceScope {
             project_id: Some(card.id.clone()),
@@ -1219,9 +1239,13 @@ fn project_summary_splits_cross_harness_usage_and_resolves_aliases() {
         800
     );
     close(merged.series.iter().map(|point| point.cost_usd).sum(), 11.0);
+    assert!(merged.task_stats.is_some());
     assert_eq!(
         projects(&ctx, active).unwrap().as_slice(),
-        std::slice::from_ref(&merged)
+        std::slice::from_ref(&tokencup_model::ProjectSummary {
+            task_stats: None,
+            ..merged.clone()
+        })
     );
     let listed = sessions(
         &ctx,

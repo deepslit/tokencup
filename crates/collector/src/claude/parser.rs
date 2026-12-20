@@ -24,6 +24,7 @@ struct Line<'a> {
     kind: &'a str,
     timestamp: Option<&'a str>,
     session_id: Option<String>,
+    agent_id: Option<&'a str>,
     cwd: Option<String>,
     git_branch: Option<String>,
     uuid: Option<&'a str>,
@@ -354,6 +355,8 @@ pub(super) struct State {
     captured: CaptureState,
     #[serde(default)]
     last_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -369,6 +372,10 @@ pub(super) struct CaptureState {
 }
 
 impl State {
+    pub(super) fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
+    }
+
     pub(super) fn take_responses(&mut self) -> HashMap<String, Box<RawValue>> {
         std::mem::take(&mut self.responses)
     }
@@ -440,6 +447,13 @@ impl State {
                 .as_ref()
                 .filter(|id| !id.is_empty())
                 .cloned();
+        }
+        if self.agent_id.is_none() {
+            self.agent_id = line
+                .agent_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned);
         }
         if let Some(cwd) = line.cwd.as_deref().and_then(normalize_project_path) {
             self.cwd = Some(cwd);

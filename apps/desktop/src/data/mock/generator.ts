@@ -5,7 +5,7 @@
  * overlap "now" are clipped proportionally, so today's numbers grow every
  * second without any stored state.
  */
-import type { Harness, TokenCounts } from "@tokencup/contract";
+import type { Harness, SessionKind, TokenCounts } from "@tokencup/contract";
 import { DAY, HOUR, startOfDay, dayStart as localDay } from "@/lib/range";
 import { HARNESS_MODELS, HOUR_WEIGHT, MOCK_LARGE, MODEL_BY_ID, PROFILE, PROJECTS, TITLES, WEEKDAY_FACTOR, type Price } from "./catalog";
 
@@ -69,6 +69,11 @@ export interface MockSession {
   models: string[];
   tools: string[];
   slices: Slice[];
+  parentSessionId?: string;
+  agentRole?: string;
+  agentPath?: string;
+  sessionKind?: SessionKind;
+  efforts?: string[];
 }
 
 export const BOOT = Date.now();

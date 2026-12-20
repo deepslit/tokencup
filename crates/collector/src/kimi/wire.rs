@@ -18,6 +18,10 @@ pub(super) struct Parser {
     pub last_active_ms: Option<i64>,
     pub project: Option<String>,
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spawned_agents: BTreeMap<String, (Option<String>, Option<String>)>,
     #[serde(default)]
     capture: capture::Timeline,
     step: Option<Step>,
@@ -200,6 +204,34 @@ impl Parser {
                 self.last_active_ms = self.last_active_ms.max(Some(time));
             }
             let raw = match record["type"].as_str() {
+                Some("profile.bind") => {
+                    if let Some(role) = record["profileName"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        self.agent_role = Some(role.to_owned());
+                    }
+                    None
+                }
+                Some("agent.spawned" | "agent.created") => {
+                    if let Some(child_id) = record["childAgentId"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != agent)
+                    {
+                        let parent_agent = (agent != "main").then(|| agent.to_owned());
+                        let role = record["subagentType"]
+                            .as_str()
+                            .or_else(|| record["role"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        self.spawned_agents
+                            .insert(child_id.to_owned(), (parent_agent, role));
+                    }
+                    None
+                }
                 Some("agent.switched" | "agent.turn.started" | "turn.step.interrupted") => {
                     self.step = None;
                     None

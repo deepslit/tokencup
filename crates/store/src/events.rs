@@ -703,6 +703,7 @@ impl Store {
             let mut upsert = tx.prepare_cached(include_str!("upsert_event.sql"))?;
             let mut rollups = RollupWriter::new(&tx)?;
             let mut samples = crate::capture::SessionModels::default();
+            let mut session_efforts: BTreeMap<(Harness, String), String> = BTreeMap::new();
             for event in events.take(limit) {
                 let previous = previous
                     .query_row([&event.id], |row| {
@@ -784,6 +785,22 @@ impl Store {
                 ])?;
                 if capture {
                     samples.observe(&event);
+                    if let Some(eff) = event
+                        .capture
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let key = (event.harness, event.session_id.clone());
+                        let merged = tokencup_collector::codex::merge_effort_csv(
+                            session_efforts.get(&key).map(String::as_str),
+                            Some(eff),
+                        );
+                        if let Some(m) = merged {
+                            session_efforts.insert(key, m);
+                        }
+                    }
                 }
                 if let (Some(seen), Some(id)) = (seen_projects.as_mut(), project_id) {
                     if !seen.contains(id) {
@@ -820,6 +837,17 @@ impl Store {
                 }
             }
             samples.write(&tx)?;
+            for ((harness, sid), effort) in session_efforts {
+                crate::task_groups::upsert_session_lineage_conn(
+                    &tx,
+                    harness,
+                    &sid,
+                    &tokencup_model::SessionLineage {
+                        effort: Some(effort),
+                        ..Default::default()
+                    },
+                )?;
+            }
         }
         let history_changed = has_history
             && crate::history::reconcile(
@@ -837,6 +865,315 @@ impl Store {
         Ok(inserted)
     }
 
+    pub(crate) fn apply_sync_batch(
+        &mut self,
+        ops: Vec<PendingSyncOp>,
+        offset: FixedOffset,
+        mut seen_projects: Option<&mut BTreeSet<String>>,
+    ) -> StoreResult<usize> {
+        if ops.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let project_ids = {
+            let cwds = ops.iter().flat_map(|op| match op {
+                PendingSyncOp::UpsertSession(s) => {
+                    let mut v = Vec::with_capacity(1);
+                    if let Some(c) = s.cwd.as_deref() {
+                        v.push(c);
+                    }
+                    v
+                }
+                PendingSyncOp::Events(ev) => ev.iter().filter_map(|e| e.cwd.as_deref()).collect(),
+                _ => Vec::new(),
+            });
+            projects::ensure_cwds(&tx, &mut self.resolver, cwds)?
+        };
+        let mut inserted = 0usize;
+        let mut replaced_import = false;
+        let mut affected = crate::history::Affected::default();
+        let has_history = crate::history::has_candidates(&tx)?;
+        {
+            let mut previous = tx.prepare_cached(&format!(
+                "SELECT {PREVIOUS_COLUMNS}, imported FROM events WHERE id = ?"
+            ))?;
+            let mut upsert = tx.prepare_cached(include_str!("upsert_event.sql"))?;
+            let mut rollups = RollupWriter::new(&tx)?;
+            let mut samples = crate::capture::SessionModels::default();
+            let mut session_efforts: BTreeMap<(Harness, String), String> = BTreeMap::new();
+            let mut saw_events = false;
+
+            for op in ops {
+                match op {
+                    PendingSyncOp::UpsertSession(session) => {
+                        crate::sessions::write_session_conn(&tx, &project_ids, session)?;
+                    }
+                    PendingSyncOp::Lineage {
+                        harness,
+                        session_id,
+                        lineage,
+                    } => {
+                        crate::task_groups::upsert_session_lineage_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &lineage,
+                        )?;
+                    }
+                    PendingSyncOp::Turns {
+                        harness,
+                        session_id,
+                        totals_ms,
+                    } => {
+                        crate::write_turns_conn(&tx, harness, &session_id, totals_ms)?;
+                    }
+                    PendingSyncOp::Events(batch) => {
+                        for event in batch {
+                            saw_events = true;
+                            let prev = previous
+                                .query_row([&event.id], |row| {
+                                    Ok((read_previous(row)?, row.get::<_, bool>(18)?))
+                                })
+                                .optional()?;
+                            let old = prev.map(|(event, imported)| {
+                                replaced_import |= imported;
+                                event
+                            });
+                            if has_history {
+                                affected
+                                    .collector_event(&event, old.as_ref().map(|(_, ts, ..)| *ts));
+                            }
+                            let (local_date, hour, weekday) = match &old {
+                                Some((c, ts, hour, weekday)) if *ts == event.ts_ms => {
+                                    (c.bucket.local_date.clone(), *hour, *weekday)
+                                }
+                                _ => {
+                                    let time = local_time(event.ts_ms, offset)?;
+                                    (
+                                        time.date().to_string(),
+                                        time.hour(),
+                                        time.weekday().num_days_from_monday(),
+                                    )
+                                }
+                            };
+                            let (computed_cost, savings, source, from) = price(
+                                self.pricer.as_deref(),
+                                event.harness,
+                                &event.model,
+                                &event.tokens,
+                                event.cost_usd,
+                            )?;
+                            let t = &event.tokens;
+                            let tool_names = serde_json::to_string(&event.tool_names)?;
+                            let project_id = event
+                                .cwd
+                                .as_deref()
+                                .and_then(|cwd| project_ids.get(cwd))
+                                .and_then(Option::as_deref);
+                            upsert.execute(params![
+                                event.id,
+                                event.harness.as_str(),
+                                event.session_id,
+                                event.cwd,
+                                event.git_branch,
+                                event.model,
+                                event.ts_ms,
+                                t.input,
+                                t.output,
+                                t.cache_read,
+                                t.cache_write,
+                                t.cache_write_1h,
+                                t.reasoning,
+                                computed_cost,
+                                event.latency_ms,
+                                event.ttft_ms,
+                                event.timing_estimated,
+                                event.tool_calls,
+                                tool_names,
+                                event.is_error,
+                                event.is_subagent,
+                                local_date,
+                                hour,
+                                weekday,
+                                savings,
+                                computed_cost.is_some(),
+                                project_id,
+                                false,
+                                event.capture.observed.then_some(true),
+                                event
+                                    .capture
+                                    .error_kind
+                                    .filter(|_| event.is_error)
+                                    .map(crate::capture::error_code),
+                                event.capture.effort.as_ref(),
+                                crate::prices::source_code(source),
+                                from,
+                            ])?;
+                            samples.observe(&event);
+                            if let Some(eff) = event
+                                .capture
+                                .effort
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let key = (event.harness, event.session_id.clone());
+                                let merged = tokencup_collector::codex::merge_effort_csv(
+                                    session_efforts.get(&key).map(String::as_str),
+                                    Some(eff),
+                                );
+                                if let Some(m) = merged {
+                                    session_efforts.insert(key, m);
+                                }
+                            }
+                            if let (Some(seen), Some(id)) = (seen_projects.as_mut(), project_id) {
+                                if !seen.contains(id) {
+                                    seen.insert(id.to_owned());
+                                }
+                            }
+                            let contribution = Contribution {
+                                bucket: Bucket {
+                                    local_date,
+                                    harness: event.harness,
+                                    model: event.model,
+                                    cwd: event.cwd.unwrap_or_else(|| UNKNOWN_PROJECT.to_owned()),
+                                },
+                                session_id: event.session_id,
+                                tokens: event.tokens,
+                                is_error: event.is_error,
+                                cost: computed_cost.unwrap_or(0.0),
+                                price_source: Some(source),
+                                savings,
+                            };
+                            match old {
+                                Some((old, ..)) if old != contribution => {
+                                    rollups.remove(&old)?;
+                                    rollups.add(&contribution)?;
+                                }
+                                None => {
+                                    inserted += 1;
+                                    rollups.add(&contribution)?;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    PendingSyncOp::EventAgents {
+                        harness,
+                        session_id,
+                        entries,
+                    } => {
+                        crate::task_groups::write_event_agents_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &entries,
+                        )?;
+                    }
+                    PendingSyncOp::SpawnClaims {
+                        harness,
+                        parent_session_id,
+                        claims,
+                    } => {
+                        crate::task_groups::write_spawn_claims_conn(
+                            &tx,
+                            harness,
+                            &parent_session_id,
+                            &claims,
+                        )?;
+                    }
+                    PendingSyncOp::Capture {
+                        cursor,
+                        harness,
+                        session_id,
+                        source_id,
+                        batch,
+                    } => {
+                        crate::capture::write_capture_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &source_id,
+                            batch,
+                            false,
+                        )?;
+                        if let Some(cursor) = cursor {
+                            crate::write_cursor(&tx, cursor)?;
+                        }
+                    }
+                    PendingSyncOp::SetCursor(cursor) => {
+                        crate::write_cursor(&tx, cursor)?;
+                    }
+                }
+            }
+            if saw_events {
+                samples.write(&tx)?;
+                for ((harness, sid), effort) in session_efforts {
+                    crate::task_groups::upsert_session_lineage_conn(
+                        &tx,
+                        harness,
+                        &sid,
+                        &tokencup_model::SessionLineage {
+                            effort: Some(effort),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+            }
+        }
+        let history_changed = has_history
+            && crate::history::reconcile(
+                &tx,
+                &mut self.resolver,
+                self.pricer.as_deref(),
+                affected,
+            )?
+            .changed();
+        crate::heavy_reads::refresh(&tx)?;
+        tx.commit()?;
+        if history_changed || replaced_import {
+            self.collected_history_revision = self.collected_history_revision.wrapping_add(1);
+        }
+        Ok(inserted)
+    }
+}
+
+pub(crate) enum PendingSyncOp {
+    UpsertSession(tokencup_model::SessionMeta),
+    Lineage {
+        harness: Harness,
+        session_id: String,
+        lineage: tokencup_model::SessionLineage,
+    },
+    Turns {
+        harness: Harness,
+        session_id: String,
+        totals_ms: Option<(u64, u64)>,
+    },
+    Events(Vec<UsageEvent>),
+    EventAgents {
+        harness: Harness,
+        session_id: String,
+        entries: Vec<tokencup_model::EventAgentAttribution>,
+    },
+    SpawnClaims {
+        harness: Harness,
+        parent_session_id: String,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    },
+    Capture {
+        cursor: Option<tokencup_model::FileCursor>,
+        harness: Harness,
+        session_id: String,
+        source_id: String,
+        batch: tokencup_model::CaptureBatch,
+    },
+    SetCursor(tokencup_model::FileCursor),
+}
+
+impl Store {
     /// Remove the collector rows of one session that a usage replay read again but did
     /// not produce again, such as a response counted twice by an older parser. The
     /// replay marks each row it produced in `kv` as `marks` + event id. Rows from

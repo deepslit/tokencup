@@ -95,6 +95,11 @@ impl UsageSource for KimiSource {
                 } else {
                     dir.join("wire.jsonl")
                 };
+                let mut session_spawns: std::collections::HashMap<
+                    String,
+                    (Option<String>, Option<String>),
+                > = std::collections::HashMap::new();
+                let mut pending_agents: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
                 for (agent, path) in std::iter::once(("main".to_owned(), main)).chain(
                     subdirs(&dir.join("agents"), &canonical, &mut stats)
                         .into_iter()
@@ -107,8 +112,45 @@ impl UsageSource for KimiSource {
                         continue;
                     }
                     stats.files_scanned += 1;
-                    if let Err(error) = sync_wire(id, &agent, &path, &state, sink, &mut stats) {
-                        stats.errors.push(format!("Kimi {id}/{agent}: {error}"));
+                    match sync_wire(
+                        id,
+                        &agent,
+                        &path,
+                        &state,
+                        &mut session_spawns,
+                        sink,
+                        &mut stats,
+                    ) {
+                        Ok(Some((role, event_ids))) => {
+                            pending_agents.push((agent, role, event_ids));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            stats.errors.push(format!("Kimi {id}/{agent}: {error}"));
+                        }
+                    }
+                }
+                if !pending_agents.is_empty() {
+                    let mut attrs = Vec::new();
+                    for (agent, parser_role, event_ids) in pending_agents {
+                        let (parent_agent_id, spawned_role) =
+                            session_spawns.get(&agent).cloned().unwrap_or((None, None));
+                        let agent_role = parser_role.or(spawned_role);
+                        let agent_path = Some(format!("agents/{agent}/wire.jsonl"));
+                        for event_id in event_ids {
+                            attrs.push(tokencup_model::EventAgentAttribution {
+                                event_id,
+                                agent_id: agent.clone(),
+                                parent_agent_id: parent_agent_id.clone(),
+                                agent_role: agent_role.clone(),
+                                agent_path: agent_path.clone(),
+                            });
+                        }
+                    }
+                    if let Err(error) = sink.record_event_agents(HARNESS, id, attrs) {
+                        stats
+                            .errors
+                            .push(format!("Kimi {id} agent breakdown: {error}"));
                     }
                 }
             }
@@ -216,17 +258,21 @@ struct CursorState {
     state_last_prompt: Option<String>,
     state_started_ms: Option<i64>,
     state_updated_ms: Option<i64>,
+    #[serde(default)]
+    agent_attribution: bool,
     parser: wire::Parser,
 }
 
+#[allow(clippy::type_complexity)]
 fn sync_wire(
     session_id: &str,
     agent: &str,
     path: &Path,
     state: &SessionState,
+    session_spawns: &mut std::collections::HashMap<String, (Option<String>, Option<String>)>,
     sink: &mut dyn UsageSink,
     stats: &mut SyncStats,
-) -> Result<(), String> {
+) -> Result<Option<(Option<String>, Vec<String>)>, String> {
     let key = cursor_key(HARNESS, path);
     let mut previous = sink.get_cursor(&key).map_err(|error| error.to_string())?;
     // Usage replay 1 changes only wires with model steps.
@@ -234,7 +280,7 @@ fn sync_wire(
         && !crate::common::tier_scan::needs_parse(HARNESS, path, &mut previous, sink)
             .map_err(|error| error.to_string())?
     {
-        return Ok(());
+        return Ok(None);
     }
     let backfill = agent == "main" && crate::live::Timeline::needs_backfill(previous.as_ref());
     let mut context: Option<CursorState> = previous
@@ -242,7 +288,9 @@ fn sync_wire(
         .and_then(|cursor| cursor.parser_state.as_deref())
         .and_then(|state| serde_json::from_str(state).ok());
     let dimensions_match = context.as_ref().is_some_and(|context| {
-        context.state_project == state.project && context.branch == state.branch
+        context.agent_attribution
+            && context.state_project == state.project
+            && context.branch == state.branch
     });
     // If cwd/branch arrived after the wire, replay to fill those dimensions on old events.
     let mut read = read_new_lines(
@@ -255,12 +303,15 @@ fn sync_wire(
         context = None;
     }
     let mut context = context.unwrap_or_default();
+    for (child, info) in &context.parser.spawned_agents {
+        session_spawns.insert(child.clone(), info.clone());
+    }
     let meta_changed = context.state_title != state.title
         || context.state_last_prompt != state.last_prompt
         || context.state_started_ms != state.started_ms
         || context.state_updated_ms != state.updated_ms;
     if read.unchanged && !meta_changed && !backfill {
-        return Ok(());
+        return Ok(None);
     }
     if !read.unchanged
         && read.lines.is_empty()
@@ -269,9 +320,9 @@ fn sync_wire(
         && !meta_changed
         && !backfill
     {
-        return sink
-            .set_cursor(line_cursor(read.cursor, read.checkpoint))
-            .map_err(|error| error.to_string());
+        sink.set_cursor(line_cursor(read.cursor, read.checkpoint))
+            .map_err(|error| error.to_string())?;
+        return Ok(None);
     }
     context.state_project.clone_from(&state.project);
     context.branch.clone_from(&state.branch);
@@ -279,6 +330,7 @@ fn sync_wire(
     context.state_last_prompt.clone_from(&state.last_prompt);
     context.state_started_ms = state.started_ms;
     context.state_updated_ms = state.updated_ms;
+    context.agent_attribution = true;
     if agent == "main" {
         context
             .turns
@@ -297,6 +349,17 @@ fn sync_wire(
         state.branch.as_deref(),
         &mut capture,
     );
+    for (child, info) in &context.parser.spawned_agents {
+        session_spawns.insert(child.clone(), info.clone());
+    }
+    let subagent_event_ids = if agent != "main" && !events.is_empty() {
+        Some((
+            context.parser.agent_role.clone(),
+            events.iter().map(|event| event.id.clone()).collect(),
+        ))
+    } else {
+        None
+    };
     stats.files_changed += 1;
     if !events.is_empty() {
         stats.events_inserted += sink
@@ -354,7 +417,8 @@ fn sync_wire(
     } else {
         sink.commit_capture(cursor, HARNESS, session_id, agent, capture)
     }
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(subagent_event_ids)
 }
 
 #[cfg(test)]

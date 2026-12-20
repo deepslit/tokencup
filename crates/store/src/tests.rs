@@ -432,6 +432,7 @@ fn sessions_merge_like_memory_sink_and_support_filtered_aggregates() -> TestResu
         search: Some("ÉCRIRE".into()),
         limit: 10,
         offset: 0,
+        ..Default::default()
     };
     let rows = store.sessions(&query)?;
     assert_eq!(rows.len(), 1);
@@ -1521,6 +1522,7 @@ fn live_history_migrates_and_replays_without_resurrecting_pruned_usage() -> Test
         search: None,
         limit: 10,
         offset: 0,
+        ..Default::default()
     };
     assert_eq!(store.sessions(&query)?[0].busy_ms, None);
     let replay = source.sync(&mut ProjectIdentitySink::new(&mut store)?);
@@ -1580,6 +1582,7 @@ fn opencode_history_uses_native_message_boundaries() -> TestResult {
         search: None,
         limit: 10,
         offset: 0,
+        ..Default::default()
     })?;
     assert_eq!(
         (rows[0].busy_ms, rows[0].awaiting_user_ms),
@@ -1674,7 +1677,7 @@ fn session_pages_keep_legacy_prices_and_route_boundaries() -> TestResult {
         "INSERT INTO read_session_hours
          SELECT harness, session_id, hour_ms, local_date, project_key, model, first_ms, last_ms,
                 first_event, requests, tool_calls, cost_usd, input, output, cache_read, cache_write,
-                cache_write_1h, reasoning, NULL, NULL, NULL
+                cache_write_1h, reasoning, NULL, NULL, NULL, NULL
          FROM read_session_hours_routes WHERE route = 'unknown';
          DELETE FROM read_session_hours_routes WHERE route = 'unknown';
          UPDATE read_session_hours_routes SET estimated_cost_usd = NULL, unpriced_requests = NULL;",
@@ -1848,6 +1851,8 @@ pub(crate) const UNDO_CAPTURE_SCHEMA: &str = "
     DROP VIEW routed_changed_events;
     DROP TABLE read_dirty_hours;
     DROP INDEX events_error_kind_time;
+    DROP INDEX IF EXISTS events_session_effort;
+    DROP TRIGGER IF EXISTS read_event_effort_update;
     DROP VIEW read_error_hours;
     DROP TABLE read_hour_error_kinds;
     DROP TABLE archived_daily_error_kinds;
@@ -1882,6 +1887,14 @@ CREATE VIEW read_tools AS SELECT *, NULLIF(project_key, '') AS project_id FROM r
 DROP TABLE read_hour_usage_routes;
 DROP TABLE read_hour_tools_routes;
 DROP TABLE read_timing_chunks_routes;
+DROP TRIGGER IF EXISTS event_only_sessions_route_insert;
+DROP TRIGGER IF EXISTS event_only_sessions_route_delete;
+DROP TRIGGER IF EXISTS event_only_sessions_legacy_insert;
+DROP TRIGGER IF EXISTS event_only_sessions_legacy_delete;
+DROP TRIGGER IF EXISTS event_only_sessions_meta_insert;
+DROP TRIGGER IF EXISTS event_only_sessions_meta_delete;
+DROP TABLE IF EXISTS event_only_sessions;
+DROP INDEX IF EXISTS sessions_null_cwd;
 DROP TABLE read_session_hours_routes;
 DROP TABLE route_logins;
 DROP TABLE route_labels;
@@ -2040,5 +2053,545 @@ fn legacy_file_reopens_in_place_with_events_and_settings() -> TestResult {
         0
     );
     assert!(!temp.path().join("tokencup.db").exists());
+    Ok(())
+}
+
+#[test]
+fn large_session_search_null_columns_unicode_wildcards_event_only_and_hidden() -> TestResult {
+    let mut store = Store::open_in_memory()?;
+    let hour = DAY / 24;
+    let alpha_cwd = "g:/work/alpha";
+    let beta_cwd = "g:/work/beta";
+    let hidden_cwd = "g:/work/secret-hidden";
+
+    // Seed 540 sessions (> 512 threshold so `try_sessions_raw_search_fast` and grouped search
+    // closure both activate) with widespread NULL metadata (`title`, `git_branch`, `cwd`, lineage).
+    let mut batch_events = Vec::with_capacity(560);
+    let mut batch_sessions = Vec::with_capacity(560);
+    for i in 0..540_i64 {
+        let sid = format!("bulk-sess-{i:04}");
+        let ts = START + (i % 48) * hour;
+        let cwd = if i % 2 == 0 { alpha_cwd } else { beta_cwd };
+        let null_title = i % 3 == 0;
+        let null_branch = i % 2 == 0;
+        batch_sessions.push(SessionMeta {
+            harness: Harness::Codex,
+            session_id: sid.clone(),
+            project_id: None,
+            cwd: Some(cwd.into()),
+            git_branch: (!null_branch).then(|| "main".into()),
+            title: (!null_title).then(|| format!("Bulk item {i}")),
+            started_ms: ts,
+            last_active_ms: ts + 100,
+            source_path: None,
+        });
+        batch_events.push(UsageEvent {
+            session_id: sid,
+            cwd: Some(cwd.into()),
+            git_branch: (!null_branch).then(|| "main".into()),
+            ..event(&format!("ev-bulk-{i:04}"), ts)
+        });
+    }
+
+    // 1. Session with NULL `title` and NULL `git_branch` in `sessions`, matching ONLY via
+    // event-level `git_branch` (ASCII + non-ASCII Unicode).
+    batch_sessions.push(SessionMeta {
+        harness: Harness::Codex,
+        session_id: "null-branch-ev-ascii".into(),
+        project_id: None,
+        cwd: Some(alpha_cwd.into()),
+        git_branch: None,
+        title: None,
+        started_ms: START + 10 * hour,
+        last_active_ms: START + 10 * hour + 50,
+        source_path: None,
+    });
+    batch_events.push(UsageEvent {
+        session_id: "null-branch-ev-ascii".into(),
+        cwd: Some(alpha_cwd.into()),
+        git_branch: Some("feat/EventBranchMarker".into()),
+        ..event("ev-null-branch-ascii", START + 10 * hour)
+    });
+
+    batch_sessions.push(SessionMeta {
+        harness: Harness::Codex,
+        session_id: "null-branch-ev-unicode".into(),
+        project_id: None,
+        cwd: Some(alpha_cwd.into()),
+        git_branch: None,
+        title: None,
+        started_ms: START + 11 * hour,
+        last_active_ms: START + 11 * hour + 50,
+        source_path: None,
+    });
+    batch_events.push(UsageEvent {
+        session_id: "null-branch-ev-unicode".into(),
+        cwd: Some(alpha_cwd.into()),
+        git_branch: Some("ÉCRIRE-BRANCHE".into()),
+        ..event("ev-null-branch-unicode", START + 11 * hour)
+    });
+
+    // 2. Session with NULL `cwd`, NULL `git_branch`, NULL `title` in `sessions`, resolved
+    // to project alpha via its event's `cwd` + `git_branch`.
+    batch_sessions.push(SessionMeta {
+        harness: Harness::Codex,
+        session_id: "null-cwd-sess".into(),
+        project_id: None,
+        cwd: None,
+        git_branch: None,
+        title: None,
+        started_ms: START + 12 * hour,
+        last_active_ms: START + 12 * hour + 50,
+        source_path: None,
+    });
+    batch_events.push(UsageEvent {
+        session_id: "null-cwd-sess".into(),
+        cwd: Some(alpha_cwd.into()),
+        git_branch: Some("NullCwdBranchToken".into()),
+        ..event("ev-null-cwd", START + 12 * hour)
+    });
+
+    // 3. Event-only session (NO `sessions` row at all!) belonging to project alpha.
+    batch_events.push(UsageEvent {
+        session_id: "event-only-orphan-77".into(),
+        cwd: Some(alpha_cwd.into()),
+        git_branch: Some("OrphanEventBranch99".into()),
+        ..event("ev-orphan-77", START + 13 * hour)
+    });
+
+    // 4. Literal `%`, `_`, `!` title cases + near-miss decoys to verify LIKE escaping.
+    for (sid, title) in [
+        ("lit-pct-hit", "Progress 100% done"),
+        ("lit-pct-miss", "Progress 1000 done"),
+        ("lit-under-hit", "Token foo_bar check"),
+        ("lit-under-miss", "Token fooXbar check"),
+        ("lit-bang-hit", "Alert wow!%end"),
+        ("lit-bang-miss", "Alert wow!Xend"),
+        ("uni-title-hit", "ÉCRIRE LE RAPPORT ÜBER МОСКВА"),
+    ] {
+        batch_sessions.push(SessionMeta {
+            harness: Harness::Codex,
+            session_id: sid.into(),
+            project_id: None,
+            cwd: Some(alpha_cwd.into()),
+            git_branch: None,
+            title: Some(title.into()),
+            started_ms: START + 14 * hour,
+            last_active_ms: START + 14 * hour + 50,
+            source_path: None,
+        });
+        batch_events.push(UsageEvent {
+            session_id: sid.into(),
+            cwd: Some(alpha_cwd.into()),
+            git_branch: None,
+            ..event(&format!("ev-{sid}"), START + 14 * hour)
+        });
+    }
+
+    // 5. Hidden project session + hidden event-only session containing matching terms.
+    batch_sessions.push(SessionMeta {
+        harness: Harness::Codex,
+        session_id: "hidden-meta-sess".into(),
+        project_id: None,
+        cwd: Some(hidden_cwd.into()),
+        git_branch: Some("feat/EventBranchMarker".into()),
+        title: Some("ÉCRIRE 100% foo_bar".into()),
+        started_ms: START + 15 * hour,
+        last_active_ms: START + 15 * hour + 50,
+        source_path: None,
+    });
+    batch_events.push(UsageEvent {
+        session_id: "hidden-meta-sess".into(),
+        cwd: Some(hidden_cwd.into()),
+        git_branch: Some("feat/EventBranchMarker".into()),
+        ..event("ev-hidden-meta", START + 15 * hour)
+    });
+    batch_events.push(UsageEvent {
+        session_id: "hidden-event-only-77".into(),
+        cwd: Some(hidden_cwd.into()),
+        git_branch: Some("OrphanEventBranch99".into()),
+        ..event("ev-hidden-orphan", START + 15 * hour)
+    });
+
+    store.insert_events(batch_events)?;
+    for meta in batch_sessions {
+        store.upsert_session(meta)?;
+    }
+
+    // Add a lineage row with NULL `agent_role`/`agent_path`/`session_kind` to stress LEFT JOIN NULLs.
+    store.conn.execute(
+        "INSERT INTO session_lineages (harness, session_id, parent_session_id, agent_role, agent_path, session_kind, effort)
+         VALUES ('codex', 'bulk-sess-0001', NULL, NULL, NULL, NULL, NULL)",
+        [],
+    )?;
+
+    let projects = store.project_records()?;
+    let alpha_id = projects
+        .iter()
+        .find(|p| p.root_path == alpha_cwd)
+        .expect("alpha project")
+        .id
+        .clone();
+    let hidden_id = projects
+        .iter()
+        .find(|p| p.root_path == hidden_cwd)
+        .expect("hidden project")
+        .id
+        .clone();
+    store.set_project_hidden(&hidden_id, true)?;
+
+    // Confirm > 512 sessions and event_only_sessions tracked both event-only rows.
+    let sess_count: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?;
+    assert!(
+        sess_count > 512,
+        "expected > 512 sessions, got {sess_count}"
+    );
+    let eos_count: i64 =
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM event_only_sessions", [], |r| r.get(0))?;
+    assert_eq!(eos_count, 2);
+
+    let full_range = TimeRange {
+        from_ms: START - DAY,
+        to_ms: START + 4 * DAY,
+    };
+
+    let run = |search: &str, project_id: Option<&str>, grouped: bool| -> StoreResult<Vec<String>> {
+        let rows = store.sessions(&SessionQuery {
+            range: Some(full_range),
+            project_id: project_id.map(str::to_owned),
+            search: Some(search.into()),
+            group_by_task: Some(grouped),
+            limit: 50,
+            offset: 0,
+            ..Default::default()
+        })?;
+        Ok(rows.into_iter().map(|r| r.meta.session_id).collect())
+    };
+
+    for grouped in [false, true] {
+        for proj in [None, Some(alpha_id.as_str())] {
+            // Search misses across ASCII, caseless, and non-ASCII Unicode (must never error on NULLs).
+            assert!(run("definitely-missing-zzzz", proj, grouped)?.is_empty());
+            assert!(run("999888777", proj, grouped)?.is_empty());
+            assert!(run("inexistant-écrire-zzzz", proj, grouped)?.is_empty());
+
+            // Hidden project explicitly queried always returns empty.
+            assert!(run("100%", Some(hidden_id.as_str()), grouped)?.is_empty());
+
+            // Event-level git_branch match when `sessions.git_branch IS NULL` (hidden excluded).
+            assert_eq!(
+                run("eventbranchmarker", proj, grouped)?,
+                vec!["null-branch-ev-ascii"]
+            );
+            assert_eq!(
+                run("écrire-branche", proj, grouped)?,
+                vec!["null-branch-ev-unicode"]
+            );
+
+            // `sessions.cwd IS NULL` resolved via event project & event branch.
+            assert_eq!(
+                run("nullcwdbranchtoken", proj, grouped)?,
+                vec!["null-cwd-sess"]
+            );
+
+            // Event-only session (no `sessions` row) matched by session_id and event git_branch.
+            assert_eq!(
+                run("event-only-orphan-77", proj, grouped)?,
+                vec!["event-only-orphan-77"]
+            );
+            assert_eq!(
+                run("orphaneventbranch99", proj, grouped)?,
+                vec!["event-only-orphan-77"]
+            );
+
+            // Literal `%`, `_`, `!` escaping (never acts as SQLite LIKE wildcard).
+            assert_eq!(run("100%", proj, grouped)?, vec!["lit-pct-hit"]);
+            assert_eq!(run("foo_bar", proj, grouped)?, vec!["lit-under-hit"]);
+            assert_eq!(run("wow!%", proj, grouped)?, vec!["lit-bang-hit"]);
+
+            // Non-ASCII Unicode case-folding with NULL columns across table.
+            assert_eq!(run("le rapport", proj, grouped)?, vec!["uni-title-hit"]);
+            assert_eq!(run("über", proj, grouped)?, vec!["uni-title-hit"]);
+            assert_eq!(run("москва", proj, grouped)?, vec!["uni-title-hit"]);
+            let mut ecrire = run("écrire", proj, grouped)?;
+            ecrire.sort();
+            assert_eq!(ecrire, vec!["null-branch-ev-unicode", "uni-title-hit"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn real_v26_upgrade_preserves_time_scoped_efforts_and_invalidates_on_update() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("tokencup.db");
+    let hour = DAY / 24;
+    let h1 = START + hour;
+    let h2 = START + 5 * hour;
+    let proj_cwd = "g:/work/v26-proj";
+
+    // Populate a DB with two hours of distinct efforts plus an event-only session,
+    // then rewind its physical schema to authentic v26 (no `efforts` column on
+    // `read_session_hours[_routes]`, no v27/v28 tables/triggers/indexes).
+    {
+        let mut store = Store::open(&path)?;
+        store.insert_events(vec![
+            UsageEvent {
+                session_id: "v26-sess".into(),
+                cwd: Some(proj_cwd.into()),
+                ..event("v26-e1", h1 + 1_000)
+            },
+            UsageEvent {
+                session_id: "v26-sess".into(),
+                cwd: Some(proj_cwd.into()),
+                ..event("v26-e2", h2 + 1_000)
+            },
+            UsageEvent {
+                session_id: "v26-event-only".into(),
+                cwd: Some(proj_cwd.into()),
+                ..event("v26-e3", h1 + 2_000)
+            },
+        ])?;
+        store.conn.execute_batch(
+            "UPDATE events SET effort = 'low' WHERE id = 'v26-e1';
+             UPDATE events SET effort = 'xhigh' WHERE id = 'v26-e2';
+             UPDATE events SET effort = 'high' WHERE id = 'v26-e3';",
+        )?;
+        heavy_reads::refresh(&store.conn)?;
+        store.upsert_session(SessionMeta {
+            harness: Harness::Codex,
+            session_id: "v26-sess".into(),
+            project_id: None,
+            cwd: Some(proj_cwd.into()),
+            git_branch: Some("main".into()),
+            title: Some("Upgraded v26 session".into()),
+            started_ms: h1 + 1_000,
+            last_active_ms: h2 + 1_000,
+            source_path: None,
+        })?;
+
+        store.conn.execute_batch(
+            "DROP TRIGGER IF EXISTS read_event_effort_update;
+             DROP TRIGGER IF EXISTS event_only_sessions_route_insert;
+             DROP TRIGGER IF EXISTS event_only_sessions_route_delete;
+             DROP TRIGGER IF EXISTS event_only_sessions_legacy_insert;
+             DROP TRIGGER IF EXISTS event_only_sessions_legacy_delete;
+             DROP TRIGGER IF EXISTS event_only_sessions_meta_insert;
+             DROP TRIGGER IF EXISTS event_only_sessions_meta_delete;
+             DROP TABLE IF EXISTS event_only_sessions;
+             DROP INDEX IF EXISTS sessions_null_cwd;
+             DROP TRIGGER IF EXISTS event_agents_cleanup;
+             DROP TABLE IF EXISTS event_agents;
+             DROP TABLE IF EXISTS session_spawn_claims;
+             DROP TRIGGER IF EXISTS session_lineages_cleanup;
+             DROP INDEX IF EXISTS session_lineages_parent;
+             DROP TABLE IF EXISTS session_lineages;
+             DROP INDEX IF EXISTS sessions_project_active;
+             DROP VIEW IF EXISTS read_sessions_hours;
+             ALTER TABLE read_session_hours DROP COLUMN efforts;
+             ALTER TABLE read_session_hours_routes DROP COLUMN efforts;
+             CREATE VIEW read_sessions_hours AS
+             SELECT *, 'unknown' AS route, NULLIF(project_key, '') AS project_id FROM read_session_hours
+             UNION ALL
+             SELECT *, NULLIF(project_key, '') AS project_id FROM read_session_hours_routes;
+             PRAGMA user_version = 26;",
+        )?;
+
+        let ver: u32 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        assert_eq!(ver, 26);
+        let has_efforts: bool = store.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('read_session_hours_routes') WHERE name = 'efforts')",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!has_efforts, "v26 schema must not have efforts column yet");
+    }
+
+    // Reopen to trigger real v26 -> v27 -> v28 migration.
+    let store = Store::open(&path)?;
+    assert_eq!(store.migrations_applied(), 2);
+    let ver: u32 = store
+        .conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    assert_eq!(ver, SCHEMA_VERSION);
+
+    // Pre-existing `read_session_hours_routes` rows must have `efforts IS NULL` after ALTER TABLE.
+    let null_efforts: i64 = store.conn.query_row(
+        "SELECT COUNT(*) FROM read_session_hours_routes WHERE efforts IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(
+        null_efforts >= 3,
+        "expected legacy NULL efforts rows, got {null_efforts}"
+    );
+
+    // Event-only session was backfilled during migration 28.
+    let eos_has: bool = store.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM event_only_sessions WHERE session_id = 'v26-event-only')",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(eos_has);
+
+    let full = TimeRange {
+        from_ms: START,
+        to_ms: START + DAY,
+    };
+    let early = TimeRange {
+        from_ms: h1,
+        to_ms: h1 + hour,
+    };
+    let late = TimeRange {
+        from_ms: h2,
+        to_ms: h2 + hour,
+    };
+
+    for grouped in [false, true] {
+        // Full range retains both `low` and `xhigh`.
+        let rows = store.sessions(&SessionQuery {
+            range: Some(full),
+            session_id: Some("v26-sess".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].efforts, vec!["low", "xhigh"]);
+
+        // Early hour retains only `low`; searching `low` matches, `xhigh` misses.
+        let early_rows = store.sessions(&SessionQuery {
+            range: Some(early),
+            session_id: Some("v26-sess".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(early_rows.len(), 1);
+        assert_eq!(early_rows[0].efforts, vec!["low"]);
+        let early_low = store.sessions(&SessionQuery {
+            range: Some(early),
+            search: Some("low".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(
+            early_low
+                .iter()
+                .map(|r| r.meta.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["v26-sess"]
+        );
+        let early_xhigh = store.sessions(&SessionQuery {
+            range: Some(early),
+            search: Some("xhigh".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert!(early_xhigh.is_empty());
+
+        // Late hour retains only `xhigh`; searching `xhigh` matches, `low` misses.
+        let late_rows = store.sessions(&SessionQuery {
+            range: Some(late),
+            session_id: Some("v26-sess".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(late_rows.len(), 1);
+        assert_eq!(late_rows[0].efforts, vec!["xhigh"]);
+        let late_xhigh = store.sessions(&SessionQuery {
+            range: Some(late),
+            search: Some("xhigh".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(
+            late_xhigh
+                .iter()
+                .map(|r| r.meta.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["v26-sess"]
+        );
+        let late_low = store.sessions(&SessionQuery {
+            range: Some(late),
+            search: Some("low".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert!(late_low.is_empty());
+    }
+
+    // Filtered path also preserves legacy NULL efforts accurately per time range.
+    let filt_early = store.sessions_filtered(
+        &SessionQuery {
+            range: Some(early),
+            session_id: Some("v26-sess".into()),
+            limit: 10,
+            ..Default::default()
+        },
+        None,
+        &[],
+        i64::MIN,
+        UsageFilter::default(),
+    )?;
+    assert_eq!(filt_early.len(), 1);
+    assert_eq!(filt_early[0].efforts, vec!["low"]);
+    let filt_late_search = store.sessions_filtered(
+        &SessionQuery {
+            range: Some(late),
+            search: Some("xhigh".into()),
+            limit: 10,
+            ..Default::default()
+        },
+        None,
+        &[],
+        i64::MIN,
+        UsageFilter::default(),
+    )?;
+    assert_eq!(filt_late_search.len(), 1);
+    assert_eq!(filt_late_search[0].meta.session_id, "v26-sess");
+
+    // Mutate event effort post-upgrade and verify trigger invalidates `read_session_hours_routes`.
+    store.conn.execute(
+        "UPDATE events SET effort = 'medium' WHERE id = 'v26-e1'",
+        [],
+    )?;
+    heavy_reads::refresh(&store.conn)?;
+    let updated_rollup_effort: Option<String> = store.conn.query_row(
+        "SELECT efforts FROM read_session_hours_routes WHERE session_id = 'v26-sess' AND hour_ms = ?",
+        [h1],
+        |r| r.get(0),
+    )?;
+    assert_eq!(updated_rollup_effort.as_deref(), Some("medium"));
+    for grouped in [false, true] {
+        let rows = store.sessions(&SessionQuery {
+            range: Some(early),
+            search: Some("medium".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].efforts, vec!["medium"]);
+        let stale_low = store.sessions(&SessionQuery {
+            range: Some(early),
+            search: Some("low".into()),
+            group_by_task: Some(grouped),
+            limit: 10,
+            ..Default::default()
+        })?;
+        assert!(stale_low.is_empty());
+    }
     Ok(())
 }

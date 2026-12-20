@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
-use chrono::{Offset, Utc};
 use rusqlite::{
     named_params, params, params_from_iter, OptionalExtension, Row, TransactionBehavior,
 };
-use tokencup_model::{Harness, SessionMeta, SessionQuery, TimeRange, TokenCounts};
+use tokencup_model::{
+    Harness, SessionAgentBreakdown, SessionKind, SessionMeta, SessionQuery, TimeRange, TokenCounts,
+};
 
 use crate::{
-    decode_json, events, heavy_reads, projects, read_harness, rollups::read_tokens, Store,
-    StoreResult, UsagePeriod,
+    decode_json, heavy_reads, projects, read_harness, rollups::read_tokens, Store, StoreResult,
+    UsagePeriod,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,9 +24,29 @@ pub struct SessionRow {
     pub tokens: TokenCounts,
     pub requests: u64,
     pub models: Vec<String>,
+    pub efforts: Vec<String>,
     pub tool_calls: u64,
     pub busy_ms: Option<u64>,
     pub awaiting_user_ms: Option<u64>,
+    pub parent_session_id: Option<String>,
+    pub parent_call_id: Option<String>,
+    pub agent_role: Option<String>,
+    pub agent_path: Option<String>,
+    pub session_kind: Option<SessionKind>,
+    pub child_count: Option<u32>,
+    pub own: Option<Box<SessionRow>>,
+    pub children: Option<Vec<SessionRow>>,
+    pub matched_child_ids: Option<Vec<String>>,
+    pub agent_breakdown: Option<Vec<SessionAgentBreakdown>>,
+    pub matched_agent_ids: Option<Vec<String>>,
+}
+
+/// Pre-aggregated per-project session counts and latest activity produced by
+/// `Store::project_activity_fast` in a single primary-key-order streaming pass.
+pub struct ProjectActivityFast {
+    pub last_active_by_project: HashMap<String, i64>,
+    pub harness_sessions: HashMap<(String, Harness), u64>,
+    pub model_sessions: HashMap<(String, String), u64>,
 }
 
 impl Store {
@@ -74,6 +95,7 @@ impl Store {
         if range.from_ms >= range.to_ms || query.limit == 0 {
             return Ok(Vec::new());
         }
+        let grouping = query.group_by_task == Some(true) && !longest_first;
         let mut parts = Vec::new();
         let mut values = Vec::new();
         let mut add = |range, filter: crate::UsageFilter<'_>| -> StoreResult<()> {
@@ -81,18 +103,20 @@ impl Store {
                 let mut sql = String::from(if full {
                     "SELECT harness, session_id, model, project_id, first_ms, last_ms, requests,
                             tool_calls, cost_usd, input, output, cache_read, cache_write, cache_write_1h, reasoning,
-                            estimated_cost_usd, unpriced_requests
+                            estimated_cost_usd, unpriced_requests,
+                            CASE WHEN efforts IS NOT NULL THEN efforts ELSE NULL END
                      FROM read_sessions_hours WHERE hour_ms >= ? AND hour_ms < ?"
                 } else {
                     "SELECT harness, session_id, model, project_id, ts_ms, ts_ms, 1,
                             tool_calls, cost_usd, input, output, cache_read, cache_write, cache_write_1h, reasoning,
                             CASE WHEN price_source = 2 THEN cost_usd ELSE 0.0 END,
-                            COALESCE(price_source, priced) = 0
+                            COALESCE(price_source, priced) = 0,
+                            COALESCE(NULLIF(effort, ''), '')
                      FROM routed_events WHERE ts_ms >= ? AND ts_ms < ?"
                 });
                 values.extend([range.from_ms.into(), range.to_ms.into()]);
                 filter.append(&mut sql, &mut values, &self.conn)?;
-                if let Some(id) = query.session_id.as_ref() {
+                if let Some(id) = query.session_id.as_ref().filter(|_| !grouping) {
                     sql.push_str(" AND session_id = ?");
                     values.push(id.clone().into());
                 }
@@ -141,17 +165,68 @@ impl Store {
         if parts.is_empty() {
             return Ok(Vec::new());
         }
-        let search = query.search.as_deref().unwrap_or_default().to_lowercase();
+        let search = query
+            .search
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
         let order = if longest_first {
             "tokencup_session_duration(u.active, u.started) DESC, u.active DESC,
              tokencup_harness_rank(u.harness), u.session_id"
         } else {
-            "u.active DESC, u.harness, u.session_id"
+            match query.sort.unwrap_or_default() {
+                tokencup_model::SessionSort::Time => "u.active DESC, u.harness, u.session_id",
+                tokencup_model::SessionSort::Cost => {
+                    "COALESCE(u.cost, 0.0) DESC, u.active DESC, u.harness, u.session_id"
+                }
+                tokencup_model::SessionSort::Duration => {
+                    "tokencup_session_duration(u.active, u.started) DESC, u.active DESC, u.harness, u.session_id"
+                }
+            }
+        };
+        let eff_search = if grouping {
+            String::new()
+        } else {
+            search.clone()
+        };
+        let eff_may_match_effort =
+            !eff_search.is_empty() && crate::task_groups::is_possible_effort_query(&eff_search);
+        let eff_has_agents = !eff_search.is_empty() && self.has_any_event_agents()?;
+        let effort_select = if grouping {
+            "NULL, NULL"
+        } else {
+            "CASE
+                WHEN COALESCE(pg.requests, 0) > 0
+                 AND COALESCE(pg.efforts_csv, '') = ''
+                 AND pg.has_null_efforts = 0
+                 AND pg.lineage_effort IS NOT NULL AND pg.lineage_effort != ''
+                 AND NOT EXISTS (
+                    SELECT 1 FROM events x INDEXED BY events_session
+                    WHERE (x.harness, x.session_id) = (pg.harness, pg.session_id)
+                      AND x.effort IS NOT NULL AND x.effort != ''
+                ) THEN pg.lineage_effort
+                WHEN COALESCE(pg.requests, 0) > 0
+                 AND pg.has_null_efforts != 0
+                 AND pg.lineage_effort IS NOT NULL AND pg.lineage_effort != ''
+                 AND NOT EXISTS (
+                    SELECT 1 FROM events x INDEXED BY events_session
+                    WHERE (x.harness, x.session_id) = (pg.harness, pg.session_id)
+                      AND x.effort IS NOT NULL AND x.effort != ''
+                ) THEN pg.lineage_effort
+             END,
+             CASE
+                WHEN pg.has_null_efforts = 0 THEN pg.efforts_csv
+                ELSE (SELECT group_concat(DISTINCT NULLIF(x.effort, '')) FROM events x INDEXED BY events_session
+                      WHERE (x.harness, x.session_id) = (pg.harness, pg.session_id)
+                        AND x.ts_ms >= ? AND x.ts_ms < ?
+                        AND x.effort IS NOT NULL AND x.effort != '')
+             END"
         };
         let sql = format!(
             "WITH contributions(harness, session_id, model, project_id, first_ms, last_ms,
                 requests, tool_calls, cost_usd, input, output, cache_read, cache_write, cache_write_1h, reasoning,
-                estimated_cost_usd, unpriced_requests) AS ({}),
+                estimated_cost_usd, unpriced_requests, efforts) AS ({}),
              matched AS (
                 SELECT harness, session_id, MIN(first_ms) AS started, MAX(last_ms) AS active,
                     MAX(project_id) AS project_id, SUM(cost_usd) AS cost,
@@ -160,42 +235,159 @@ impl Store {
                     SUM(reasoning) AS reasoning, SUM(requests) AS requests, SUM(tool_calls) AS tools,
                     json_group_array(DISTINCT model) AS models,
                     TOTAL(estimated_cost_usd) AS estimated_cost_usd, SUM(unpriced_requests) AS unpriced_requests,
-                    MAX(instr(tokencup_lower(model), ?) > 0) AS model_match
+                    MAX(instr(tokencup_lower(model), ?) > 0) AS model_match,
+                    group_concat(NULLIF(efforts, '')) AS efforts_csv,
+                    MAX(efforts IS NULL) AS has_null_efforts
                 FROM contributions GROUP BY harness, session_id HAVING MAX(last_ms) >= ?
+             ),
+             page AS MATERIALIZED (
+                SELECT u.harness, u.session_id, COALESCE(m.cwd, e.cwd) AS cwd,
+                       COALESCE(m.git_branch, e.git_branch) AS git_branch,
+                       m.title, u.started, u.active, m.source_path, u.project_id, m.rating,
+                       COALESCE(u.cost, 0.0) AS cost_usd, u.input, u.output, u.cache_read, u.cache_write,
+                       u.cache_write_1h, u.reasoning, u.requests, u.tools, u.models, p.name AS project_name,
+                       m.busy_ms, m.awaiting_user_ms, e.history_source, u.estimated_cost_usd, u.unpriced_requests,
+                       l.parent_session_id, l.agent_role, l.agent_path, l.session_kind,
+                       l.effort AS lineage_effort, l.parent_call_id,
+                       u.efforts_csv, u.has_null_efforts
+                FROM matched u
+                LEFT JOIN sessions m USING (harness, session_id)
+                LEFT JOIN session_lineages l USING (harness, session_id)
+                LEFT JOIN projects p ON p.id = u.project_id
+                LEFT JOIN events e ON e.rowid = (
+                    SELECT a.rowid FROM events a INDEXED BY events_session
+                    WHERE a.harness = u.harness AND a.session_id = u.session_id AND a.ts_ms = u.active
+                    ORDER BY a.rowid DESC LIMIT 1
+                )
+                WHERE (? = '' OR u.model_match
+                  OR instr(tokencup_lower(u.session_id), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(l.agent_role, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(l.agent_path, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(l.session_kind, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(m.title, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(m.cwd, e.cwd, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(m.git_branch, e.git_branch, '')), ?) > 0
+                  OR instr(tokencup_lower(COALESCE(p.name, '')), ?) > 0
+                  OR (? != 0 AND (
+                      (u.has_null_efforts = 0 AND u.efforts_csv IS NOT NULL
+                       AND instr(lower(u.efforts_csv), ?) > 0)
+                      OR (u.has_null_efforts != 0 AND EXISTS (
+                          SELECT 1 FROM events x INDEXED BY events_session
+                          WHERE (x.harness, x.session_id) = (u.harness, u.session_id)
+                            AND x.ts_ms >= ? AND x.ts_ms < ?
+                            AND x.effort IS NOT NULL AND x.effort != ''
+                            AND instr(lower(x.effort), ?) > 0
+                      ))
+                      OR (l.effort IS NOT NULL AND l.effort != ''
+                          AND instr(lower(l.effort), ?) > 0
+                          AND NOT EXISTS (
+                              SELECT 1 FROM events x INDEXED BY events_session
+                              WHERE (x.harness, x.session_id) = (u.harness, u.session_id)
+                                AND x.effort IS NOT NULL AND x.effort != ''
+                          ))
+                  ))
+                  OR (? != 0 AND EXISTS (
+                      SELECT 1 FROM event_agents ea
+                      JOIN events x ON x.id = ea.event_id
+                      WHERE ea.harness = u.harness AND ea.session_id = u.session_id
+                        AND x.ts_ms >= ? AND x.ts_ms < ?
+                        AND (instr(tokencup_lower(ea.agent_id), ?) > 0
+                             OR instr(tokencup_lower(COALESCE(ea.agent_role, '')), ?) > 0
+                             OR instr(tokencup_lower(COALESCE(ea.agent_path, '')), ?) > 0)
+                  )))
+                ORDER BY {order} LIMIT ? OFFSET ?
              )
-             SELECT u.harness, u.session_id, COALESCE(m.cwd, e.cwd), COALESCE(m.git_branch, e.git_branch),
-                    m.title, u.started, u.active, m.source_path, u.project_id, m.rating,
-                    COALESCE(u.cost, 0.0), u.input, u.output, u.cache_read, u.cache_write,
-                    u.cache_write_1h, u.reasoning, u.requests, u.tools, u.models, p.name,
-                    NULL, NULL, e.history_source, u.estimated_cost_usd, u.unpriced_requests
-             FROM matched u
-             LEFT JOIN sessions m USING (harness, session_id)
-             LEFT JOIN projects p ON p.id = u.project_id
-             LEFT JOIN events e ON e.rowid = (
-                 SELECT a.rowid FROM events a INDEXED BY events_session
-                 WHERE a.harness = u.harness AND a.session_id = u.session_id AND a.ts_ms = u.active
-                 ORDER BY a.rowid DESC LIMIT 1
-             )
-             WHERE (? = '' OR u.model_match
-               OR instr(tokencup_lower(COALESCE(m.title, '')), ?) > 0
-               OR instr(tokencup_lower(COALESCE(m.cwd, e.cwd, '')), ?) > 0
-               OR instr(tokencup_lower(COALESCE(p.name, '')), ?) > 0)
-             ORDER BY {order} LIMIT ? OFFSET ?",
+             SELECT pg.harness, pg.session_id, pg.cwd, pg.git_branch,
+                    pg.title, pg.started, pg.active, pg.source_path, pg.project_id, pg.rating,
+                    pg.cost_usd, pg.input, pg.output, pg.cache_read, pg.cache_write,
+                    pg.cache_write_1h, pg.reasoning, pg.requests, pg.tools, pg.models, pg.project_name,
+                    pg.busy_ms, pg.awaiting_user_ms, pg.history_source, pg.estimated_cost_usd, pg.unpriced_requests,
+                    pg.parent_session_id, pg.agent_role, pg.agent_path, pg.session_kind,
+                    {effort_select},
+                    pg.parent_call_id
+             FROM page pg",
             parts.join(" UNION ALL "),
         );
+        let eff_min = if grouping {
+            i64::MIN
+        } else {
+            min_last_active_ms
+        };
+        let eff_limit = if grouping {
+            i64::MAX
+        } else {
+            i64::from(query.limit)
+        };
+        let eff_offset = if grouping { 0 } else { i64::from(query.offset) };
         values.extend([
-            search.clone().into(),
-            min_last_active_ms.into(),
-            search.clone().into(),
-            search.clone().into(),
-            search.clone().into(),
-            search.into(),
-            i64::from(query.limit).into(),
-            i64::from(query.offset).into(),
+            eff_search.clone().into(),
+            eff_min.into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            i32::from(eff_may_match_effort).into(),
+            eff_search.clone().into(),
+            range.from_ms.into(),
+            range.to_ms.into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            i32::from(eff_has_agents).into(),
+            range.from_ms.into(),
+            range.to_ms.into(),
+            eff_search.clone().into(),
+            eff_search.clone().into(),
+            eff_search.into(),
+            eff_limit.into(),
+            eff_offset.into(),
         ]);
+        if !grouping {
+            values.extend([range.from_ms.into(), range.to_ms.into()]);
+        }
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values), read_session)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows: Vec<SessionRow> = stmt
+            .query_map(params_from_iter(values), read_session)?
+            .collect::<rusqlite::Result<_>>()?;
+        if grouping {
+            let canonical_proj = match query.project_id.as_deref() {
+                Some(id) => {
+                    Some(projects::canonical_id(&self.conn, id)?.unwrap_or_else(|| id.to_owned()))
+                }
+                None => None,
+            };
+            let candidates = rows
+                .into_iter()
+                .map(|row| crate::task_groups::CandidateNode {
+                    row,
+                    active_in_range: true,
+                    extra_search_match: false,
+                })
+                .collect();
+            return self.finish_grouped_sessions(
+                candidates,
+                query,
+                canonical_proj.as_deref(),
+                &search,
+                (range.from_ms, range.to_ms.saturating_sub(1)),
+                min_last_active_ms,
+                Some((periods, prefixes, scope)),
+            );
+        }
+        if !longest_first {
+            self.hydrate_agent_breakdowns_for_rows(
+                &mut rows,
+                range.from_ms,
+                range.to_ms.saturating_sub(1),
+                &search,
+                Some((periods, prefixes, scope)),
+            )?;
+        }
+        Ok(rows)
     }
 
     /// Change a session's rating. Returns whether metadata or retained events exist.
@@ -244,6 +436,15 @@ impl Store {
         {
             return Ok(Vec::new());
         }
+        if query.group_by_task == Some(true) {
+            return self.sessions_grouped(query, min_last_active_ms);
+        }
+        if matches!(
+            query.sort,
+            Some(tokencup_model::SessionSort::Cost | tokencup_model::SessionSort::Duration)
+        ) {
+            return self.sessions_raw_sorted(query, min_last_active_ms);
+        }
         let from_ms = query.range.map_or(i64::MIN, |range| range.from_ms);
         let to_ms = query.range.map_or(i64::MAX, |range| range.to_ms - 1);
         if let Some(id) = query.session_id.as_deref() {
@@ -254,7 +455,16 @@ impl Store {
                 min_last_active_ms,
                 from_ms.max(min_last_active_ms),
                 query.harness.map(|h| (h.as_str(), id)),
+                None,
             );
+        }
+        let search_trimmed = query.search.as_deref().unwrap_or_default().trim();
+        if !search_trimmed.is_empty() {
+            if let Some(rows) =
+                self.try_sessions_raw_search_fast(query, min_last_active_ms, search_trimmed)?
+            {
+                return Ok(rows);
+            }
         }
         // A populated recent slice can fill a page without enumerating old
         // identities. Keep its summaries over the original requested range.
@@ -270,36 +480,54 @@ impl Store {
                 .query_row([], |row| row.get(0))?;
             if let Some(latest) = latest {
                 // Sparse histories often have far fewer than a page in two
-                // days. Seek to the Nth session via sessions_last_active.
-                // This is only a candidate floor: include ties and event-only
-                // sessions, and fall back if filtering leaves a short page.
+                // days. Seek to the Nth session via sessions_last_active or
+                // sessions_project_active. This is only a candidate floor:
+                // include ties and event-only sessions, and fall back if
+                // filtering leaves a short page.
                 let recent = latest.min(to_ms).saturating_sub(2 * 86_400_000);
-                let floor = if latest <= to_ms
+                let base_floor = from_ms.max(min_last_active_ms);
+                let floor = if search_trimmed.is_empty()
+                    && latest <= to_ms
                     && query.harness.is_none()
-                    && query.project_id.is_none()
-                    && query.search.as_deref().unwrap_or_default().is_empty()
                 {
-                    self.conn
-                        .prepare_cached(
-                            "SELECT last_active_ms FROM sessions
-                         WHERE last_active_ms BETWEEN ? AND ?
-                         ORDER BY last_active_ms DESC LIMIT 1 OFFSET ?",
-                        )?
-                        .query_row(
-                            params![
-                                from_ms.max(min_last_active_ms),
-                                to_ms,
-                                query.limit + query.offset - 1
-                            ],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()?
-                        .unwrap_or(recent)
+                    if let Some(raw_pid) = query.project_id.as_deref() {
+                        let pid = projects::canonical_id(&self.conn, raw_pid)?
+                            .unwrap_or_else(|| raw_pid.to_owned());
+                        if pid != crate::UNKNOWN_PROJECT {
+                            self.conn
+                                .prepare_cached(
+                                    "SELECT last_active_ms FROM sessions INDEXED BY sessions_project_active
+                                     WHERE project_id = ?1 AND last_active_ms BETWEEN ?2 AND ?3
+                                     ORDER BY last_active_ms DESC LIMIT 1 OFFSET ?4",
+                                )?
+                                .query_row(
+                                    params![pid, base_floor, to_ms, query.limit + query.offset - 1],
+                                    |row| row.get::<_, i64>(0),
+                                )
+                                .optional()?
+                                .unwrap_or(recent)
+                        } else {
+                            recent
+                        }
+                    } else {
+                        self.conn
+                            .prepare_cached(
+                                "SELECT last_active_ms FROM sessions
+                                 WHERE last_active_ms BETWEEN ? AND ?
+                                 ORDER BY last_active_ms DESC LIMIT 1 OFFSET ?",
+                            )?
+                            .query_row(
+                                params![base_floor, to_ms, query.limit + query.offset - 1],
+                                |row| row.get::<_, i64>(0),
+                            )
+                            .optional()?
+                            .unwrap_or(recent)
+                    }
                 } else {
                     recent
                 };
-                if floor > from_ms.max(min_last_active_ms) {
-                    let page = self.session_rows(query, floor, floor, None)?;
+                if floor > base_floor {
+                    let page = self.session_rows(query, floor, floor, None, None)?;
                     if page.len() == query.limit as usize {
                         return Ok(page);
                     }
@@ -311,7 +539,229 @@ impl Store {
             min_last_active_ms,
             query.range.map_or(min_last_active_ms, |_| from_ms),
             None,
+            None,
         )
+    }
+
+    /// Streaming primary-key-order session count & last-activity aggregation for
+    /// `projects()` and `project()` when rollups have complete retained detail.
+    /// Avoids allocating `HashSet<String>` of all session IDs across all buckets and
+    /// avoids scanning unrelated projects when `project_id` is specified.
+    pub fn project_activity_fast(
+        &self,
+        range: TimeRange,
+        first_date: &str,
+        last_date: &str,
+        project_id: Option<&str>,
+        include_hidden: bool,
+    ) -> StoreResult<Option<ProjectActivityFast>> {
+        if range.from_ms >= range.to_ms || self.has_legacy_session_hours()? {
+            return Ok(None);
+        }
+        if project_id == Some(crate::UNKNOWN_PROJECT) {
+            return Ok(None);
+        }
+        let all_hours: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT NOT EXISTS(SELECT 1 FROM retained_day_bounds WHERE first_ms < ? OR last_ms >= ?)",
+            )?
+            .query_row(params![range.from_ms, range.to_ms], |row| row.get(0))?;
+        if project_id.is_none() && !all_hours {
+            return Ok(None);
+        }
+
+        let mut hidden_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if !include_hidden {
+            let mut h_stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM projects WHERE hidden")?;
+            for id in h_stmt.query_map([], |r| r.get::<_, String>(0))? {
+                hidden_ids.insert(id?);
+            }
+        }
+
+        let canonical_pid = match project_id {
+            Some(id) => {
+                Some(projects::canonical_id(&self.conn, id)?.unwrap_or_else(|| id.to_owned()))
+            }
+            None => None,
+        };
+
+        let mut proj_ids: Vec<String> = Vec::new();
+        let mut proj_map: HashMap<String, usize> = HashMap::new();
+        let mut model_ids: Vec<String> = Vec::new();
+        let mut model_map: HashMap<String, usize> = HashMap::new();
+
+        let mut proj_last_active: Vec<i64> = Vec::new();
+        let mut proj_harness_sessions: HashMap<(usize, Harness), u64> = HashMap::new();
+        let mut proj_model_sessions: HashMap<(usize, usize), u64> = HashMap::new();
+
+        let mut prev_harness: Option<Harness> = None;
+        let mut prev_sid = String::new();
+        let mut seen_projs: Vec<usize> = Vec::new();
+        let mut seen_models: Vec<(usize, usize)> = Vec::new();
+
+        let flush_session =
+            |harness: Option<Harness>,
+             seen_projs: &mut Vec<usize>,
+             seen_models: &mut Vec<(usize, usize)>,
+             proj_harness_sessions: &mut HashMap<(usize, Harness), u64>,
+             proj_model_sessions: &mut HashMap<(usize, usize), u64>| {
+                if let Some(h) = harness {
+                    for &pi in seen_projs.iter() {
+                        *proj_harness_sessions.entry((pi, h)).or_default() += 1;
+                    }
+                    for &(pi, mi) in seen_models.iter() {
+                        *proj_model_sessions.entry((pi, mi)).or_default() += 1;
+                    }
+                }
+                seen_projs.clear();
+                seen_models.clear();
+            };
+
+        let mut process_row = |row: &Row<'_>| -> rusqlite::Result<()> {
+            let proj_key = row.get_ref(2)?.as_str()?;
+            if proj_key.is_empty() || (!hidden_ids.is_empty() && hidden_ids.contains(proj_key)) {
+                return Ok(());
+            }
+            let harness = read_harness(row, 0)?;
+            let sid = row.get_ref(1)?.as_str()?;
+            let raw_model = row.get_ref(3)?.as_str()?;
+            let last_ms: i64 = row.get(4)?;
+
+            if prev_harness != Some(harness) || prev_sid != sid {
+                flush_session(
+                    prev_harness,
+                    &mut seen_projs,
+                    &mut seen_models,
+                    &mut proj_harness_sessions,
+                    &mut proj_model_sessions,
+                );
+                prev_harness = Some(harness);
+                prev_sid.clear();
+                prev_sid.push_str(sid);
+            }
+
+            let pi = if let Some(&idx) = proj_map.get(proj_key) {
+                idx
+            } else {
+                let idx = proj_ids.len();
+                proj_ids.push(proj_key.to_owned());
+                proj_map.insert(proj_key.to_owned(), idx);
+                proj_last_active.push(last_ms);
+                idx
+            };
+            if last_ms > proj_last_active[pi] {
+                proj_last_active[pi] = last_ms;
+            }
+            if !seen_projs.contains(&pi) {
+                seen_projs.push(pi);
+            }
+
+            let base_model = if raw_model.ends_with(']') {
+                tokencup_model::ServiceTier::identity(raw_model)
+            } else {
+                std::borrow::Cow::Borrowed(raw_model)
+            };
+            let mi = if let Some(&idx) = model_map.get(base_model.as_ref()) {
+                idx
+            } else {
+                let idx = model_ids.len();
+                let owned = base_model.into_owned();
+                model_ids.push(owned.clone());
+                model_map.insert(owned, idx);
+                idx
+            };
+            let pm = (pi, mi);
+            if !seen_models.contains(&pm) {
+                seen_models.push(pm);
+            }
+            Ok(())
+        };
+
+        if let Some(pid) = canonical_pid.as_deref() {
+            let mut stmt = self.conn.prepare_cached(
+                "WITH proj_sids(harness, session_id) AS (
+                     SELECT harness, session_id FROM sessions INDEXED BY sessions_project_active
+                     WHERE project_id = :project_id
+                     UNION
+                     SELECT s.harness, s.session_id
+                     FROM daily_rollups b
+                     JOIN rollup_sessions s USING (local_date, harness, cwd, model)
+                     WHERE b.local_date BETWEEN :first_date AND :last_date
+                       AND b.project_id = :project_id
+                 )
+                 SELECT s.harness, s.session_id, s.project_key, s.model, s.last_ms
+                 FROM proj_sids t
+                 CROSS JOIN read_session_hours_routes s
+                   ON s.harness = t.harness AND s.session_id = t.session_id
+                 WHERE s.project_key = :project_id
+                   AND s.first_ms >= :from_ms AND s.last_ms < :to_ms",
+            )?;
+            let mut rows = stmt.query(named_params! {
+                ":project_id": pid,
+                ":first_date": first_date,
+                ":last_date": last_date,
+                ":from_ms": range.from_ms,
+                ":to_ms": range.to_ms,
+            })?;
+            while let Some(row) = rows.next()? {
+                process_row(row)?;
+            }
+        } else {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT harness, session_id, project_key, model, last_ms
+                 FROM read_session_hours_routes NOT INDEXED
+                 WHERE first_ms >= ?1 AND last_ms < ?2",
+            )?;
+            let mut rows = stmt.query(params![range.from_ms, range.to_ms])?;
+            while let Some(row) = rows.next()? {
+                process_row(row)?;
+            }
+        }
+
+        flush_session(
+            prev_harness,
+            &mut seen_projs,
+            &mut seen_models,
+            &mut proj_harness_sessions,
+            &mut proj_model_sessions,
+        );
+
+        let mut last_active_by_project = HashMap::with_capacity(proj_ids.len());
+        for (idx, pid) in proj_ids.iter().enumerate() {
+            last_active_by_project.insert(pid.clone(), proj_last_active[idx]);
+        }
+        let mut harness_sessions = HashMap::with_capacity(proj_harness_sessions.len());
+        for ((pi, h), count) in proj_harness_sessions {
+            harness_sessions.insert((proj_ids[pi].clone(), h), count);
+        }
+        let mut model_sessions = HashMap::with_capacity(proj_model_sessions.len());
+        for ((pi, mi), count) in proj_model_sessions {
+            model_sessions.insert((proj_ids[pi].clone(), model_ids[mi].clone()), count);
+        }
+
+        Ok(Some(ProjectActivityFast {
+            last_active_by_project,
+            harness_sessions,
+            model_sessions,
+        }))
+    }
+
+    /// Return `(local_date, first_ms, last_ms)` for every stored day overlapping `range`.
+    pub fn retained_day_bounds_in_range(
+        &self,
+        range: TimeRange,
+    ) -> StoreResult<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT local_date, first_ms, last_ms FROM retained_day_bounds
+             WHERE first_ms < ? AND last_ms >= ?",
+        )?;
+        let rows = stmt.query_map(params![range.to_ms, range.from_ms], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Visit visible session groups, optionally ranking the longest
@@ -454,6 +904,7 @@ impl Store {
                 i64::MIN,
                 range.from_ms,
                 Some((harness.as_str(), id)),
+                None,
             )?
             .pop())
     }
@@ -482,30 +933,55 @@ impl Store {
             ..SessionQuery::default()
         };
         Ok(self
-            .session_rows(&query, i64::MIN, range.from_ms, Some((&harness, &id)))?
+            .session_rows(&query, i64::MIN, range.from_ms, Some((&harness, &id)), None)?
             .pop())
     }
 
-    fn session_rows(
+    pub(crate) fn has_legacy_session_hours(&self) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM read_session_hours)")?
+            .query_row([], |r| r.get(0))?)
+    }
+
+    pub(crate) fn has_any_imported_events(&self) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM events INDEXED BY events_imported_session WHERE imported = 1)",
+            )?
+            .query_row([], |r| r.get(0))?)
+    }
+
+    pub(crate) fn session_rows(
         &self,
         query: &SessionQuery,
         min_last_active_ms: i64,
         candidate_from_ms: i64,
         only: Option<(&str, &str)>,
+        seed_keys_json: Option<&str>,
     ) -> StoreResult<Vec<SessionRow>> {
-        // A stored local date differs from UTC by less than a day. Query
-        // these candidate dates broadly, then use exact timestamps below.
-        const DAY: i64 = 86_400_000;
         let (from_ms, to_ms) = query.range.map_or((i64::MIN, i64::MAX), |range| {
             (range.from_ms, range.to_ms - 1)
         });
-        let utc_date = |ts| {
-            events::local_time(ts, Utc.fix())
-                .ok()
-                .map(|t| t.date().to_string())
+        let full_start = if query.range.is_some() {
+            heavy_reads::hour_ceiling(from_ms)
+        } else {
+            i64::MIN
         };
-        let first_date = utc_date(candidate_from_ms.saturating_sub(DAY)).unwrap_or_default();
-        let last_date = utc_date(to_ms.saturating_add(DAY)).unwrap_or_else(|| "z".into());
+        let full_end = query
+            .range
+            .map_or(i64::MAX, |range| heavy_reads::hour_floor(range.to_ms));
+        let cand_floor_hour = if candidate_from_ms == i64::MIN {
+            i64::MIN
+        } else {
+            heavy_reads::hour_floor(candidate_from_ms).max(full_start)
+        };
+        let has_edge_hours = query
+            .range
+            .is_some_and(|range| range.from_ms < full_start || range.to_ms > full_end);
+        let has_legacy_hours = self.has_legacy_session_hours()?;
+        let has_any_imported = self.has_any_imported_events()?;
         let mut stmt = self
             .conn
             .prepare_cached(include_str!("query_sessions.sql"))?;
@@ -515,28 +991,53 @@ impl Store {
             }
             None => None,
         };
+        let concrete_project_id = project_id
+            .as_deref()
+            .filter(|p| *p != crate::UNKNOWN_PROJECT);
+        let search_lc = query
+            .search
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let search_matches_any_model =
+            !search_lc.is_empty() && self.search_matches_any_model(&search_lc)?;
+        let search_may_match_effort =
+            !search_lc.is_empty() && crate::task_groups::is_possible_effort_query(&search_lc);
+        let has_event_agents = !search_lc.is_empty() && self.has_any_event_agents()?;
         let rows = stmt.query_map(
             named_params! {
                 ":min_last_active_ms": min_last_active_ms,
-                ":first_date": first_date,
-                ":last_date": last_date,
                 ":candidate_from_ms": candidate_from_ms,
+                ":cand_floor_hour": cand_floor_hour,
                 ":from_ms": from_ms,
                 ":to_ms": to_ms,
                 ":harness": query.harness.map(|h| h.as_str()),
                 ":project_id": project_id,
-                ":search": query.search.as_deref().unwrap_or_default().to_lowercase(),
+                ":concrete_project_id": concrete_project_id,
+                ":search": search_lc,
+                ":search_matches_any_model": i32::from(search_matches_any_model),
+                ":search_may_match_effort": i32::from(search_may_match_effort),
+                ":has_event_agents": i32::from(has_event_agents),
+                ":has_legacy_hours": i32::from(has_legacy_hours),
+                ":has_any_imported": i32::from(has_any_imported),
+                ":has_edge_hours": i32::from(has_edge_hours),
                 ":limit": query.limit,
                 ":offset": query.offset,
                 ":only_harness": only.map(|(harness, _)| harness),
                 ":only_session": only.map(|(_, id)| id),
+                ":seed_keys_json": seed_keys_json,
                 ":target_id": query.session_id.as_deref(),
-                ":full_start": heavy_reads::hour_ceiling(from_ms),
-                ":full_end": heavy_reads::hour_floor(query.range.map_or(i64::MAX, |range| range.to_ms)),
+                ":full_start": full_start,
+                ":full_end": full_end,
             },
             read_session,
         )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut out: Vec<SessionRow> = rows.collect::<rusqlite::Result<_>>()?;
+        if only.is_none() {
+            self.hydrate_agent_breakdowns_for_rows(&mut out, from_ms, to_ms, &search_lc, None)?;
+        }
+        Ok(out)
     }
 
     /// Remove this tool's session rows that no stored request refers to, in detail or
@@ -567,40 +1068,49 @@ impl Store {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let project_ids = projects::ensure_cwds(&tx, &mut self.resolver, session.cwd.as_deref())?;
-        let project_id = session
-            .cwd
-            .as_deref()
-            .and_then(|cwd| project_ids.get(cwd))
-            .and_then(Option::as_deref);
-        tx.prepare_cached(
-                "INSERT INTO sessions (harness, session_id, cwd, git_branch, title,
-                                       started_ms, last_active_ms, source_path, project_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT (harness, session_id) DO UPDATE SET
-                   history_collected = 1,
-                   project_id = CASE WHEN excluded.cwd IS NULL THEN sessions.project_id ELSE excluded.project_id END,
-                   cwd = COALESCE(excluded.cwd, sessions.cwd),
-                   git_branch = COALESCE(excluded.git_branch, sessions.git_branch),
-                   title = COALESCE(excluded.title, sessions.title),
-                   started_ms = MIN(sessions.started_ms, excluded.started_ms),
-                   last_active_ms = MAX(sessions.last_active_ms, excluded.last_active_ms),
-                   source_path = COALESCE(excluded.source_path, sessions.source_path)",
-            )?
-            .execute(params![
-                session.harness.as_str(),
-                session.session_id,
-                session.cwd,
-                session.git_branch,
-                session.title,
-                session.started_ms,
-                session.last_active_ms,
-                session.source_path,
-                project_id,
-            ])?;
+        write_session_conn(&tx, &project_ids, session)?;
         crate::heavy_reads::refresh(&tx)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(crate) fn write_session_conn(
+    tx: &rusqlite::Connection,
+    project_ids: &HashMap<String, Option<String>>,
+    session: SessionMeta,
+) -> StoreResult<()> {
+    let project_id = session
+        .cwd
+        .as_deref()
+        .and_then(|cwd| project_ids.get(cwd))
+        .and_then(Option::as_deref);
+    tx.prepare_cached(
+        "INSERT INTO sessions (harness, session_id, cwd, git_branch, title,
+                               started_ms, last_active_ms, source_path, project_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (harness, session_id) DO UPDATE SET
+           history_collected = 1,
+           project_id = CASE WHEN excluded.cwd IS NULL THEN sessions.project_id ELSE excluded.project_id END,
+           cwd = COALESCE(excluded.cwd, sessions.cwd),
+           git_branch = COALESCE(excluded.git_branch, sessions.git_branch),
+           title = COALESCE(excluded.title, sessions.title),
+           started_ms = MIN(sessions.started_ms, excluded.started_ms),
+           last_active_ms = MAX(sessions.last_active_ms, excluded.last_active_ms),
+           source_path = COALESCE(excluded.source_path, sessions.source_path)",
+    )?
+    .execute(params![
+        session.harness.as_str(),
+        session.session_id,
+        session.cwd,
+        session.git_branch,
+        session.title,
+        session.started_ms,
+        session.last_active_ms,
+        session.source_path,
+        project_id,
+    ])?;
+    Ok(())
 }
 
 fn read_session(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
@@ -612,20 +1122,69 @@ fn read_session(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
     }
     models.sort_unstable();
     models.dedup();
+    let meta = read_meta(row)?;
+    let parent_session_id = row
+        .get::<_, Option<String>>(26)?
+        .filter(|p| !p.is_empty() && p != &meta.session_id);
+    let session_kind = row
+        .get::<_, Option<String>>(29)?
+        .as_deref()
+        .and_then(SessionKind::parse);
+    let legacy_lineage_effort = row
+        .get::<_, Option<String>>(30)?
+        .filter(|s| !s.trim().is_empty());
+    let mut efforts: Vec<String> = match row.get::<_, Option<String>>(31)? {
+        Some(raw) if raw.starts_with('[') => serde_json::from_str::<Vec<String>>(&raw)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect(),
+        Some(raw) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => Vec::new(),
+    };
+    if efforts.is_empty() {
+        if let Some(eff_csv) = legacy_lineage_effort {
+            for part in eff_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                efforts.push(part.to_owned());
+            }
+        }
+    }
+    efforts.sort_unstable();
+    efforts.dedup();
+    let parent_call_id = row
+        .get::<_, Option<String>>(32)?
+        .filter(|s| !s.trim().is_empty());
     Ok(SessionRow {
-        meta: read_meta(row)?,
+        meta,
         rating: row.get(9)?,
         cost_usd: row.get(10)?,
         tokens: read_tokens(row, 11)?,
         requests: row.get(17)?,
         tool_calls: row.get(18)?,
         models,
+        efforts,
         project_name: row.get(20)?,
         busy_ms: row.get(21)?,
         awaiting_user_ms: row.get(22)?,
         imported_from: row.get(23)?,
         estimated_cost_usd: row.get(24)?,
         unpriced_requests: row.get(25)?,
+        parent_session_id,
+        parent_call_id,
+        agent_role: row.get(27)?,
+        agent_path: row.get(28)?,
+        session_kind,
+        child_count: None,
+        own: None,
+        children: None,
+        matched_child_ids: None,
+        agent_breakdown: None,
+        matched_agent_ids: None,
     })
 }
 
