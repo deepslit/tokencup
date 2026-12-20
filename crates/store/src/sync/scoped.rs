@@ -9,6 +9,7 @@ use super::*;
 pub enum ReplayJob {
     Legacy(u32),
     Scoped(ReplayScope, u32),
+    LineageBackfill,
 }
 
 impl ReplayJob {
@@ -16,6 +17,7 @@ impl ReplayJob {
         match self {
             Self::Legacy(_) => "legacy",
             Self::Scoped(scope, _) => scope.as_str(),
+            Self::LineageBackfill => "lineage",
         }
     }
 
@@ -26,6 +28,7 @@ impl ReplayJob {
     fn prefix(self) -> String {
         let version = match self {
             Self::Legacy(version) | Self::Scoped(_, version) => version,
+            Self::LineageBackfill => 27,
         };
         format!("{REPLAY_PREFIX}{}.{version}.", self.scope())
     }
@@ -64,6 +67,11 @@ impl Store {
     }
 
     pub fn replay_checkpoint_count(&self, harness: Harness, job: ReplayJob) -> StoreResult<u64> {
+        if matches!(job, ReplayJob::LineageBackfill) {
+            return Ok(self
+                .codex_lineage_backfill_progress()?
+                .map_or(0, |p| p.scanned));
+        }
         let (start, end) = if matches!(job, ReplayJob::Legacy(_)) {
             let (start, end) = cursor_bounds(harness);
             (
@@ -195,6 +203,9 @@ pub fn prepare_replays(
             jobs.push(ReplayJob::Scoped(scope, version));
         }
     }
+    if harness == Harness::Codex && storage.reader().codex_lineage_backfill_pending()? {
+        jobs.push(ReplayJob::LineageBackfill);
+    }
     Ok(jobs)
 }
 
@@ -216,6 +227,36 @@ fn replay_pass(
     let cpu_before = replay_budget::thread_cpu_time();
     let harness = source.harness();
     let (mut progress, metrics_key, changed) = match job {
+        ReplayJob::LineageBackfill => {
+            if harness != Harness::Codex || !storage.reader().codex_lineage_backfill_pending()? {
+                return Ok(ReplayReport::default());
+            }
+            let mut homes: Vec<std::path::PathBuf> = Vec::new();
+            for root in source.watch_roots() {
+                if let Some(parent) = root.parent() {
+                    let p = parent.to_path_buf();
+                    if !homes.contains(&p) {
+                        homes.push(p);
+                    }
+                }
+            }
+            let step = crate::task_groups::run_codex_lineage_backfill_pass(
+                storage,
+                &homes,
+                crate::task_groups::LineageBackfillOptions {
+                    throttle: storage.throttles_parser_replay(),
+                    core_divisor: storage.parser_replay_core_divisor(),
+                    ..Default::default()
+                },
+            )?;
+            return Ok(ReplayReport {
+                pending: step.pending,
+                changed: step.changed,
+                files: step.progress.scanned as usize,
+                wall: Duration::from_millis(step.progress.wall_ms),
+                cpu: Duration::from_millis(step.progress.cpu_ms),
+            });
+        }
         ReplayJob::Legacy(version) => {
             let metrics_key = key("parser.legacy.metrics", harness);
             let mut progress: Progress = storage.reader().kv_get(&metrics_key)?.unwrap_or_default();
@@ -585,6 +626,45 @@ impl<S: SyncStorage> UsageSink for ScopedSink<'_, S> {
                     .execute([format!("{marks}{}{MARK_SEPARATOR}", session.session_id)])?;
                 Ok(())
             })?;
+        }
+        Ok(())
+    }
+
+    fn record_session_lineage(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        lineage: tokencup_model::SessionLineage,
+    ) -> ModelResult<()> {
+        if self.scope == ReplayScope::Usage {
+            self.storage
+                .write(|store| store.record_session_lineage(harness, session_id, lineage))?;
+        }
+        Ok(())
+    }
+
+    fn record_event_agents(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        attributions: Vec<tokencup_model::EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        if self.scope == ReplayScope::Usage && !attributions.is_empty() {
+            self.storage
+                .write(|store| store.record_event_agents(harness, session_id, attributions))?;
+        }
+        Ok(())
+    }
+
+    fn record_spawn_claims(
+        &mut self,
+        harness: Harness,
+        parent_session_id: &str,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    ) -> ModelResult<()> {
+        if self.scope == ReplayScope::Usage && !claims.is_empty() {
+            self.storage
+                .write(|store| store.record_spawn_claims(harness, parent_session_id, claims))?;
         }
         Ok(())
     }

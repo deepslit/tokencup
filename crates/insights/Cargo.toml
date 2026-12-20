@@ -14,6 +14,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
+tokencup-collector.workspace = true
 tokencup-peerdata.workspace = true
+tokencup-pricing.workspace = true
 zstd = "0.14"

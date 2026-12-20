@@ -36,7 +36,17 @@ pub(super) fn snapshot(path: &Path, version: u32) -> StoreResult<()> {
         .suffix(".tmp")
         .tempfile_in(dir)?;
     let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    reader.backup("main", temp.path(), None::<fn(rusqlite::backup::Progress)>)?;
+    {
+        let mut dst = Connection::open(temp.path())?;
+        dst.pragma_update(None, "journal_mode", "OFF")?;
+        dst.pragma_update(None, "synchronous", "OFF")?;
+        dst.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        let backup = rusqlite::backup::Backup::new(&reader, &mut dst)?;
+        backup.step(-1)?;
+        drop(backup);
+        dst.close().map_err(|(_, e)| e)?;
+    }
+    drop(reader);
     temp.as_file().sync_all()?;
     temp.persist(&output).map_err(|e| e.error)?;
     for entry in fs::read_dir(dir)?.flatten() {

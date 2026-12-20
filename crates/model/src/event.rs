@@ -252,3 +252,84 @@ pub struct FileCursor {
     /// (e.g. Codex cumulative token totals, current model, cwd).
     pub parser_state: Option<String>,
 }
+
+/// Classification of a session within a multi-agent harness such as Codex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SessionKind {
+    /// Top-level user-initiated conversation.
+    Main,
+    /// Spawned subagent / worker thread.
+    Subagent,
+    /// System Guardian / approval review thread.
+    Guardian,
+}
+
+impl SessionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Subagent => "subagent",
+            Self::Guardian => "guardian",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "main" => Some(Self::Main),
+            "subagent" => Some(Self::Subagent),
+            "guardian" => Some(Self::Guardian),
+            _ => None,
+        }
+    }
+}
+
+/// Verifiable parent-child attribution, role, kind, and effort metadata for one session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLineage {
+    pub parent_session_id: Option<String>,
+    /// Optional parent tool-call id (e.g. Gemini `subagentMetadata.parentCallId`)
+    /// verified against parent spawn claims to reject conflicting attributions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<String>,
+    pub agent_role: Option<String>,
+    pub agent_path: Option<String>,
+    pub session_kind: Option<SessionKind>,
+    pub effort: Option<String>,
+}
+
+impl SessionLineage {
+    pub fn is_empty(&self) -> bool {
+        self.parent_session_id.is_none()
+            && self.parent_call_id.is_none()
+            && self.agent_role.is_none()
+            && self.agent_path.is_none()
+            && self.session_kind.is_none()
+            && self.effort.is_none()
+    }
+}
+
+/// Same-session sub-agent attribution for one already-recorded [`UsageEvent`].
+/// Never duplicates events or charges: links an existing `event_id` to its verified
+/// sub-agent identity within the parent `session_id` (e.g. Claude `subagents/`,
+/// Kimi `agents/<id>/wire.jsonl`, ZCode rolled-in subagent sessions).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventAgentAttribution {
+    pub event_id: String,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_path: Option<String>,
+}
+
+/// Verifiable parent tool-call claim (`call_id -> child_session_id`), e.g. Gemini CLI
+/// `toolCalls[].{id, agentId}`, used to reject conflicting child attributions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnClaim {
+    pub call_id: String,
+    pub child_session_id: String,
+}

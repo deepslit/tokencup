@@ -1,7 +1,7 @@
 {
   "name": "@tokencup/desktop",
   "private": true,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "tauri": "node src-tauri/tools/tauri.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/perf/guards.test.mjs src/lib/live.test.ts src/widget/modules.test.ts src/lib/plans.test.ts src/lib/modelTier.test.ts src/lib/pairingQueue.test.ts src/lib/providerInput.test.ts src/lib/periodComparison.test.ts src/lib/sessionList.test.ts src/lib/projectSearch.test.ts src/lib/settingsWriter.test.ts src/lib/queryPolicy.test.ts src/lib/range.test.ts src/lib/quotaLeft.test.ts src/lib/accountKeys.test.ts src/lib/visibleSubs.test.ts src/lib/projectSeries.test.ts src/lib/modelRank.test.ts src/lib/price.test.ts src/lib/usageRefresh.test.ts src/lib/oldKeys.test.ts src/lib/shortcuts.test.ts src/wrapped/model.test.ts src/i18n/keys.test.ts src/data/mock/updates.test.mjs"
+    "test": "node --test src/perf/guards.test.mjs src/lib/live.test.ts src/widget/modules.test.ts src/lib/plans.test.ts src/lib/modelTier.test.ts src/lib/pairingQueue.test.ts src/lib/providerInput.test.ts src/lib/periodComparison.test.ts src/lib/sessionList.test.ts src/lib/taskGroups.test.ts src/lib/projectSessionsView.test.ts src/lib/projectSearch.test.ts src/lib/settingsWriter.test.ts src/lib/queryPolicy.test.ts src/lib/range.test.ts src/lib/quotaLeft.test.ts src/lib/accountKeys.test.ts src/lib/visibleSubs.test.ts src/lib/projectSeries.test.ts src/lib/modelRank.test.ts src/lib/price.test.ts src/lib/usageRefresh.test.ts src/lib/oldKeys.test.ts src/lib/shortcuts.test.ts src/wrapped/model.test.ts src/i18n/keys.test.ts src/data/mock/updates.test.mjs"
   },
   "dependencies": {
     "@tokencup/contract": "workspace:*",

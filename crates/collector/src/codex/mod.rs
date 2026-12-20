@@ -1,6 +1,7 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
+mod lineage;
 mod parser;
 mod project_git;
 mod timing;
@@ -18,7 +19,11 @@ use crate::common::{cursor_key, dir_from_env_or_home, line_cursor, read_new_line
 use parser::State;
 use titles::Titles;
 
-pub use titles::title_cursor_keys;
+pub use lineage::{
+    inspect_rollout_lineage, inspect_rollout_lineage_verified, merge_effort_csv,
+    VerifiedRolloutLineage,
+};
+pub use titles::{read_state_db_lineages, title_cursor_keys};
 
 pub struct CodexSource {
     home: PathBuf,
@@ -27,6 +32,16 @@ pub struct CodexSource {
 
 impl CodexSource {
     /// Create a source rooted at the Codex home directory.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn default_allowed_homes() -> Vec<PathBuf> {
+        dir_from_env_or_home("CODEX_HOME", ".codex")
+            .map(|p| vec![absolute(&p).unwrap_or(p)])
+            .unwrap_or_default()
+    }
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         Self {
@@ -155,11 +170,19 @@ impl CodexSource {
         if title_only {
             let mut changed = !read.unchanged;
             if let Some(mut session) = state.session(path, fallback) {
-                if moved || titles.changed(&session.session_id) {
-                    if let Some(title) = titles.get(&session.session_id) {
+                let session_id = session.session_id.clone();
+                if moved || titles.changed(&session_id) {
+                    if let Some(title) = titles.get(&session_id) {
                         session.title = Some(title.to_owned());
                     }
                     sink.upsert_session(session)?;
+                    let mut lin = state.lineage(fallback);
+                    if let Some(db_lin) = titles.lineage(&session_id) {
+                        lineage::merge_lineage(&mut lin, db_lin);
+                    }
+                    if !lin.is_empty() {
+                        sink.record_session_lineage(Harness::Codex, &session_id, lin)?;
+                    }
                     stats.sessions_upserted += 1;
                     changed = true;
                 }
@@ -171,6 +194,22 @@ impl CodexSource {
             return Ok(());
         }
         stats.files_changed += 1;
+        if !capture_only
+            && !usage_only
+            && !read.reset
+            && previous.is_some()
+            && !state.lineage_extracted
+        {
+            if let Some(expected_id) = state.session_id(fallback).map(str::to_owned) {
+                if let VerifiedRolloutLineage::Matched(head) = inspect_rollout_lineage_verified(
+                    path,
+                    std::slice::from_ref(&self.home),
+                    &expected_id,
+                ) {
+                    state.apply_head_lineage(fallback, head);
+                }
+            }
+        }
         if !capture_only {
             // Older timeline state is repaired by the versioned replay.
             state.turns.observe_lines(Harness::Codex, &read.lines);
@@ -197,6 +236,13 @@ impl CodexSource {
                 session.title = Some(title.to_owned());
             }
             sink.upsert_session(session)?;
+            let mut lin = state.lineage(fallback);
+            if let Some(db_lin) = titles.lineage(&session_id) {
+                lineage::merge_lineage(&mut lin, db_lin);
+            }
+            if !lin.is_empty() {
+                sink.record_session_lineage(Harness::Codex, &session_id, lin)?;
+            }
             sink.record_turns(Harness::Codex, &session_id, state.turns.totals())?;
             stats.sessions_upserted += 1;
         }

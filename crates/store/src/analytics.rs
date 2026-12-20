@@ -106,7 +106,7 @@ impl Store {
         } else {
             "read_request_fields"
         };
-        let mut predicate = String::from("WHERE ts_ms >= ? AND ts_ms < ?");
+        let mut predicate = String::new();
         let mut values = vec![query.range.from_ms.into(), query.range.to_ms.into()];
         let filter = UsageFilter {
             harness: query.harness,
@@ -125,6 +125,11 @@ impl Store {
             predicate.push_str(" AND harness <> ?");
             values.push(harness.as_str().to_owned().into());
         }
+        // Up to this point the predicates refer only to columns shared by the
+        // request index and hourly usage. Session IDs and login periods need detail.
+        let dimensions = predicate;
+        let mut predicate = format!("WHERE ts_ms >= ? AND ts_ms < ?{dimensions}");
+        let dimension_end = values.len();
         if let Some(session) = &query.session_id {
             predicate.push_str(" AND session_id = ?");
             values.push(session.clone().into());
@@ -146,10 +151,47 @@ impl Store {
                 query.range,
             )?;
         }
-        let total = self
-            .conn
-            .prepare_cached(&format!("SELECT COUNT(*) FROM {source} {predicate}"))?
-            .query_row(params_from_iter(&values), |row| row.get(0))?;
+        let total: u64 = self.read_snapshot(|| {
+            let use_hours = ready
+                && query.status != Some(RequestStatus::Error)
+                && periods.is_none()
+                && query.session_id.is_none()
+                && crate::heavy_reads::hour_ceiling(query.range.from_ms)
+                    < crate::heavy_reads::hour_floor(query.range.to_ms)
+                && crate::heavy_reads::hours_current(&self.conn)?;
+            let count = |range: TimeRange, full: bool| -> StoreResult<u64> {
+                let (sql, end) = if full {
+                    let amount = if query.status == Some(RequestStatus::Ok) {
+                        "requests - errors"
+                    } else {
+                        "requests"
+                    };
+                    let sql = format!(
+                        "SELECT COALESCE(SUM({amount}), 0) FROM read_hours
+                         WHERE hour_ms >= ? AND hour_ms < ?{dimensions}"
+                    );
+                    (sql, dimension_end)
+                } else {
+                    (
+                        format!("SELECT COUNT(*) FROM {source} {predicate}"),
+                        values.len(),
+                    )
+                };
+                let bounds = [Value::Integer(range.from_ms), Value::Integer(range.to_ms)];
+                let params = bounds.iter().chain(&values[2..end]);
+                Ok(self
+                    .conn
+                    .prepare_cached(&sql)?
+                    .query_row(params_from_iter(params), |row| row.get(0))?)
+            };
+            if use_hours {
+                hour_ranges(query.range)
+                    .map(|(range, full)| count(range, full))
+                    .sum()
+            } else {
+                count(query.range, false)
+            }
+        })?;
         let limit = query.limit.min(500);
         let offset = if query.cursor.is_some() {
             0
@@ -185,6 +227,18 @@ impl Store {
         };
         // Broad ranking pages stop in a covering index after the requested
         // rows. More selective predicates can use their dimension indexes.
+        let merge_aliases = ready
+            && query.model.is_some()
+            && values.len() == 4
+            && column.is_empty()
+            && query.status.is_none()
+            && query.cursor.is_none()
+            && query.harness.is_none()
+            && query.session_id.is_none()
+            && query.project_id.is_none()
+            && scope == UsageFilter::default()
+            && periods.is_none()
+            && excluded.is_empty();
         let hint = if ready
             && excluded.is_empty()
             && query.harness.is_none()
@@ -205,13 +259,23 @@ impl Store {
             cursor.append(&mut predicate, &mut values, column);
         }
         let rank = if column.is_empty() { "NULL" } else { column };
+        let page = if merge_aliases {
+            // One ordered seek per service-tier alias lets SQLite merge the two
+            // streams and stop at LIMIT, including when both aliases are sparse.
+            "SELECT event_id, ts_ms AS request_ts, NULL AS rank FROM read_request_index
+             WHERE ts_ms >= ?1 AND ts_ms < ?2 AND model = ?3
+             UNION ALL SELECT event_id, ts_ms AS request_ts, NULL AS rank FROM read_request_index
+             WHERE ts_ms >= ?1 AND ts_ms < ?2 AND model = ?4"
+                .to_owned()
+        } else {
+            format!("SELECT event_id, ts_ms AS request_ts, {rank} AS rank FROM {source}{hint} {predicate}")
+        };
         let sql = format!(
             "SELECT e.id, e.ts_ms, e.harness, e.model, e.project_id, COALESCE(p.name, p.base_name), e.session_id,
                     e.input, e.output, e.cache_read, e.cache_write, e.cache_write_1h, e.reasoning,
                     COALESCE(e.cost_usd, 0.0), e.latency_ms, e.ttft_ms, e.timing_estimated,
                     e.is_error, e.tool_calls, page.rank, e.capture_observed, e.error_kind, e.effort, COALESCE(e.price_source, e.priced), e.price_from
-             FROM (SELECT event_id, ts_ms AS request_ts, {rank} AS rank FROM {source}{hint}
-                   {predicate} ORDER BY {order} LIMIT ? OFFSET ?) page
+             FROM ({page} ORDER BY {order} LIMIT ? OFFSET ?) page
              CROSS JOIN events e ON e.id = page.event_id LEFT JOIN projects p ON p.id = e.project_id
              ORDER BY {order}"
         );
@@ -402,16 +466,17 @@ impl Store {
         for (range, full) in hour_ranges(range) {
             let mut sql = String::from(if full {
                 "SELECT DISTINCT harness, session_id FROM (
-                    SELECT * FROM read_sessions_hours
-                    WHERE hour_ms >= ? AND hour_ms < ?"
+                    SELECT harness, session_id, hour_ms, model, NULLIF(project_key, '') AS project_id,
+                           'unknown' AS route FROM read_session_hours
+                    UNION ALL
+                    SELECT harness, session_id, hour_ms, model, NULLIF(project_key, ''), route
+                    FROM read_session_hours_routes
+                 ) WHERE hour_ms >= ? AND hour_ms < ?"
             } else {
                 "SELECT DISTINCT harness, session_id FROM routed_events WHERE ts_ms >= ? AND ts_ms < ?"
             });
             let mut values: Vec<Value> = vec![range.from_ms.into(), range.to_ms.into()];
             filter.append(&mut sql, &mut values, &self.conn)?;
-            if full {
-                sql.push(')');
-            }
             let mut stmt = self.conn.prepare_cached(&sql)?;
             let mut rows = stmt.query(params_from_iter(values))?;
             while let Some(row) = rows.next()? {

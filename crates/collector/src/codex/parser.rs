@@ -7,8 +7,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::{value::RawValue, Value};
 use tokencup_model::{
-    CaptureBatch, CapturedTool, ErrorKind, Harness, ServiceTier, SessionFactKind, SessionMeta,
-    TokenCounts, TurnOutcome, UsageEvent,
+    CaptureBatch, CapturedTool, ErrorKind, Harness, ServiceTier, SessionFactKind, SessionKind,
+    SessionLineage, SessionMeta, TokenCounts, TurnOutcome, UsageEvent,
 };
 
 use crate::capture;
@@ -46,6 +46,14 @@ struct Context {
     #[serde(default, alias = "serviceTier", deserialize_with = "tier_override")]
     service_tier: Option<Value>,
     resumed_from_id: Option<String>,
+    #[serde(alias = "threadSource")]
+    thread_source: Option<String>,
+    #[serde(alias = "parentThreadId")]
+    parent_thread_id: Option<String>,
+    #[serde(alias = "agent_type", alias = "agentRole", alias = "agentType")]
+    agent_role: Option<String>,
+    #[serde(alias = "agentPath")]
+    agent_path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +244,18 @@ pub(super) struct State {
     prompt_source: Option<bool>,
     #[serde(default)]
     recent_compaction: Option<(i64, bool)>,
+    #[serde(default)]
+    pub(super) lineage_extracted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_kind: Option<SessionKind>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    seen_efforts: std::collections::BTreeSet<String>,
 }
 
 impl State {
@@ -248,6 +268,9 @@ impl State {
         let mut events = Vec::new();
         let capture_only = crate::common::capture_only();
         let usage_only = crate::common::usage_only();
+        if !capture_only {
+            self.lineage_extracted = true;
+        }
         for raw in lines {
             let Ok(line) = serde_json::from_str::<Line<'_>>(&raw) else {
                 continue;
@@ -262,9 +285,22 @@ impl State {
                     self.id = context.id.take().filter(|id| !id.is_empty());
                     ts_ms =
                         ts_ms.or_else(|| context.timestamp.as_deref().and_then(parse_timestamp));
-                    self.is_subagent = context.source.as_ref().is_some_and(|source| {
-                        source.get("subagent").is_some() || source.as_str() == Some("subagent")
-                    });
+                    let parsed = super::lineage::extract_lineage(
+                        self.id.as_deref().or(fallback),
+                        context.source.as_ref(),
+                        context.thread_source.as_deref(),
+                        context.parent_thread_id.as_deref(),
+                        context.agent_role.as_deref(),
+                        context.agent_path.as_deref(),
+                        None,
+                    );
+                    self.is_subagent = parsed.is_subagent;
+                    if !capture_only {
+                        self.parent_session_id = parsed.lineage.parent_session_id;
+                        self.agent_role = parsed.lineage.agent_role;
+                        self.agent_path = parsed.lineage.agent_path;
+                        self.session_kind = parsed.lineage.session_kind;
+                    }
                     if context.forked_from_id.is_some() {
                         self.fork_started_ms = ts_ms;
                         if let Some(ts) = ts_ms.filter(|_| !usage_only) {
@@ -701,6 +737,7 @@ impl State {
             .or_else(|| context.reasoning_effort.as_ref().and_then(capture::effort))
             .or_else(|| capture::effort(&mode["settings"]["reasoning_effort"]));
         if let Some(effort) = found {
+            self.seen_efforts.insert(effort.clone());
             self.effort = Some(effort);
         }
         self.set_turn(context.turn_id);
@@ -752,6 +789,7 @@ impl State {
                         .and_then(capture::effort)
                         .or_else(|| settings.reasoning_effort.as_ref().and_then(capture::effort))
                     {
+                        self.seen_efforts.insert(effort.clone());
                         self.effort = Some(effort);
                     }
                     if let Some(model) = settings.model {
@@ -885,6 +923,9 @@ impl State {
             .and_then(capture::effort)
             .or_else(|| info.reasoning_effort.as_ref().and_then(capture::effort))
             .or_else(|| self.effort.clone());
+        if let Some(eff) = &effort {
+            self.seen_efforts.insert(eff.clone());
+        }
         self.pending_error_event = None;
         let mut event = UsageEvent {
             id: format!("codex:{session_id}:{timestamp}:{key}"),
@@ -948,6 +989,69 @@ impl State {
             last_active_ms: self.last_active_ms?,
             source_path: Some(path.to_string_lossy().into_owned()),
         })
+    }
+
+    pub(super) fn lineage(&self, fallback: Option<&str>) -> SessionLineage {
+        let self_id = self.id.as_deref().or(fallback);
+        let effort = if !self.seen_efforts.is_empty() {
+            let mut all = self.seen_efforts.clone();
+            if let Some(cur) = &self.effort {
+                all.insert(cur.clone());
+            }
+            Some(all.into_iter().collect::<Vec<_>>().join(","))
+        } else {
+            self.effort.clone()
+        };
+        SessionLineage {
+            parent_session_id: self
+                .parent_session_id
+                .clone()
+                .filter(|p| self_id != Some(p.as_str())),
+            parent_call_id: None,
+            agent_role: self.agent_role.clone(),
+            agent_path: self.agent_path.clone(),
+            session_kind: self
+                .session_kind
+                .or(self.is_subagent.then_some(SessionKind::Subagent)),
+            effort,
+        }
+    }
+
+    pub(super) fn apply_head_lineage(&mut self, fallback: Option<&str>, head: SessionLineage) {
+        let self_id = self.id.as_deref().or(fallback);
+        if self.parent_session_id.is_none() {
+            self.parent_session_id = head
+                .parent_session_id
+                .filter(|p| self_id != Some(p.as_str()));
+        }
+        if self.agent_role.is_none() {
+            self.agent_role = head.agent_role;
+        }
+        if self.agent_path.is_none() {
+            self.agent_path = head.agent_path;
+        }
+        if self.session_kind.is_none() {
+            self.session_kind = head.session_kind;
+        }
+        if let Some(eff_csv) = &head.effort {
+            for item in eff_csv.split(',') {
+                let t = item.trim();
+                if !t.is_empty() {
+                    self.seen_efforts.insert(t.to_owned());
+                }
+            }
+        }
+        if self.effort.is_none() {
+            self.effort = head
+                .effort
+                .and_then(|s| s.split(',').next().map(str::to_owned));
+        }
+        if matches!(
+            self.session_kind,
+            Some(SessionKind::Subagent | SessionKind::Guardian)
+        ) {
+            self.is_subagent = true;
+        }
     }
 }
 

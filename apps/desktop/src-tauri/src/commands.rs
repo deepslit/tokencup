@@ -8,9 +8,9 @@ use tokencup_insights as insights;
 use tokencup_model::{
     AppSettings, BreakdownBy, CommitPage, CommitQuery, DetectedPlan, DeviceScope, GitProject,
     GitSummary, Harness, HeatmapCell, LiveStats, MergeCandidate, ProjectRule, ProjectSuggestion,
-    ProjectSummary, QuotaModelWeight, QuotaShareGroup, QuotaView, QuotaWindowKind, RecapPeriod,
-    RecapReport, RequestQuery, ResourceSnapshot, RhythmCell, SeriesBucket, SessionQuery,
-    SubscriptionRoi, SyncStatus, TimeRange,
+    QuotaModelWeight, QuotaShareGroup, QuotaView, QuotaWindowKind, RecapPeriod, RecapReport,
+    RequestQuery, ResourceSnapshot, RhythmCell, SeriesBucket, SessionQuery, SubscriptionRoi,
+    SyncStatus, TimeRange,
 };
 use tokio::sync::oneshot;
 
@@ -45,10 +45,13 @@ pub async fn get_project<R: Runtime>(
     id: String,
     range: TimeRange,
     scope: Option<DeviceScope>,
-) -> CommandResult<Option<ProjectSummary>> {
-    state::read(app, "get_project", move |ctx| {
-        insights::project_scoped(ctx, &id, range, scope.as_ref())
-    })
+) -> CommandResult<tauri::ipc::InvokeResponseBody> {
+    analytics::read(
+        app,
+        "get_project",
+        AnalyticsQuery::Project(id, range),
+        scope,
+    )
     .await
 }
 

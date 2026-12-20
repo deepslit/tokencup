@@ -27,7 +27,7 @@ use std::path::{absolute, PathBuf};
 use serde::{Deserialize, Serialize};
 use tokencup_model::{Harness, ModelError, ModelResult, SyncStats, UsageSink, UsageSource};
 
-use crate::common::{admit, cursor_key, database, dir_from_env_or_home};
+use crate::common::{admit, cursor_key, database, home_dir};
 use crate::opencode::sqlite::{io_error, sql_error, Snapshot};
 
 pub struct ZCodeSource {
@@ -45,12 +45,24 @@ impl ZCodeSource {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
         Self {
-            database: absolute(&root).unwrap_or(root).join("cli/db/db.sqlite"),
+            database: absolute(&root)
+                .unwrap_or(root)
+                .join("cli")
+                .join("db")
+                .join("db.sqlite"),
         }
     }
 
     pub fn detect() -> Option<Self> {
-        let source = Self::new(dir_from_env_or_home("ZCODE_HOME", ".zcode")?);
+        Self::detect_with(|name| std::env::var_os(name))
+    }
+
+    pub(crate) fn detect_with(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<Self> {
+        let root = env("ZCODE_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home_dir().map(|home| home.join(".zcode")))?;
+        let source = Self::new(root);
         source.database.is_file().then_some(source)
     }
 
@@ -105,6 +117,16 @@ impl ZCodeSource {
         if !batch.events.is_empty() {
             stats.events_inserted += sink.insert_events(batch.events)?;
         }
+        if !batch.event_agents.is_empty() {
+            let mut by_root: HashMap<String, Vec<tokencup_model::EventAgentAttribution>> =
+                HashMap::new();
+            for (root_id, attr) in batch.event_agents {
+                by_root.entry(root_id).or_default().push(attr);
+            }
+            for (root_id, attrs) in by_root {
+                sink.record_event_agents(Harness::Zcode, &root_id, attrs)?;
+            }
+        }
         let state = State {
             snapshot,
             usage: batch.cursor,
@@ -147,4 +169,4 @@ impl UsageSource for ZCodeSource {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

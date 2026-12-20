@@ -106,29 +106,32 @@ impl ClaudeSource {
     /// Keep cursor keys in the same spelling as a full traversal.
     pub fn changed_transcripts(projects: PathBuf, changed: BTreeSet<PathBuf>) -> Self {
         Self {
-            projects,
+            projects: absolute(&projects).unwrap_or(projects),
             changed: Some(changed),
         }
     }
 
     pub fn is_transcript(relative: &Path) -> bool {
+        Self::transcript_parts(relative).is_some()
+    }
+
+    fn transcript_parts(relative: &Path) -> Option<(Vec<&std::ffi::OsStr>, Option<&str>)> {
         if relative.extension().is_none_or(|ext| ext != "jsonl") {
-            return false;
+            return None;
         }
-        let mut parts = relative.iter();
-        (match (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) {
-            (Some(_), Some(_), None, None, None) => true,
-            (Some(_), Some(_), Some(subagents), Some(_), None) => subagents == "subagents",
-            _ => false,
-        }) && relative
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        let mut parts = Vec::new();
+        for component in relative.components() {
+            match component {
+                std::path::Component::Normal(part) => parts.push(part),
+                _ => return None,
+            }
+        }
+        let parent = match parts.as_slice() {
+            [_, _] => None,
+            [_, parent, subagents, .., _] if *subagents == "subagents" => parent.to_str(),
+            _ => return None,
+        };
+        Some((parts, parent))
     }
 
     pub fn detect() -> Option<Self> {
@@ -220,7 +223,8 @@ impl ClaudeSource {
                     self.projects
                         .join(project)
                         .join(format!("{parent}.jsonl"))
-                        .is_file()
+                        .symlink_metadata()
+                        .is_ok_and(|meta| meta.is_file())
                 })
         });
         let id = state.session_id(fallback);
@@ -296,7 +300,42 @@ impl ClaudeSource {
             stats.sessions_upserted += 1;
         }
         if !events.is_empty() {
+            let attributions = if parent.is_some() {
+                let agent_id = state.agent_id().map(str::to_owned).or_else(|| {
+                    path.file_stem()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_owned)
+                });
+                let agent_role = read_subagent_meta_role(path);
+                let agent_path = relative_subagent_path(path);
+                agent_id.map(|aid| {
+                    let mut by_session: HashMap<
+                        String,
+                        Vec<tokencup_model::EventAgentAttribution>,
+                    > = HashMap::new();
+                    for ev in &events {
+                        by_session.entry(ev.session_id.clone()).or_default().push(
+                            tokencup_model::EventAgentAttribution {
+                                event_id: ev.id.clone(),
+                                agent_id: aid.clone(),
+                                parent_agent_id: None,
+                                agent_role: agent_role.clone(),
+                                agent_path: agent_path.clone(),
+                            },
+                        );
+                    }
+                    by_session
+                })
+            } else {
+                None
+            };
             stats.events_inserted += sink.usage().insert_events(events)?;
+            if let Some(by_session) = attributions {
+                for (sid, attrs) in by_session {
+                    sink.usage()
+                        .record_event_agents(Harness::Claude, &sid, attrs)?;
+                }
+            }
         }
         let cursor = line_cursor(read.cursor, read.checkpoint);
         let capture = state
@@ -375,6 +414,42 @@ impl ClaudeSource {
             None => sink.set_cursor(cursor),
         }
     }
+}
+
+const MAX_SUBAGENT_META_BYTES: u64 = 64 * 1024;
+
+/// Read explicit `agentType` from a sibling `<stem>.meta.json` sidecar if present.
+/// Rejects symlinks and oversized files; never guesses a role from prompt or filename.
+fn read_subagent_meta_role(transcript: &Path) -> Option<String> {
+    let stem = transcript.file_stem()?.to_str()?;
+    let meta_path = transcript.with_file_name(format!("{stem}.meta.json"));
+    let meta = meta_path.symlink_metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_SUBAGENT_META_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(&meta_path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value["agentType"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn relative_subagent_path(path: &Path) -> Option<String> {
+    let mut after_subagents = false;
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        let std::path::Component::Normal(seg) = comp else {
+            continue;
+        };
+        if after_subagents {
+            parts.push(seg.to_string_lossy());
+        } else if seg == "subagents" {
+            after_subagents = true;
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 fn checkpoint_revision(
@@ -470,29 +545,30 @@ impl ClaudeSource {
         // Import subagents before the main transcript so shared session metadata prefers the latter.
         let mut files = Vec::new();
         if let Some(changed) = &self.changed {
+            let Ok(canonical_projects) = self.projects.canonicalize() else {
+                return stats;
+            };
             files.extend(changed.iter().filter_map(|relative| {
-                if !Self::is_transcript(relative) {
-                    return None;
+                let (parts, parent) = Self::transcript_parts(relative)?;
+                let (file, dirs) = parts.split_last()?;
+                // Join validated normal components one at a time so watched paths use native
+                // separators matching `discover()` while rejecting symlinks at every level.
+                let mut path = self.projects.clone();
+                for dir in dirs {
+                    path.push(dir);
+                    if !path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+                        return None;
+                    }
                 }
-                let path = self.projects.join(relative);
-                // Match the full scan's no-symlinks policy, including ancestor directories.
-                if !relative
-                    .ancestors()
-                    .filter(|part| !part.as_os_str().is_empty())
-                    .all(|part| {
-                        self.projects
-                            .join(part)
-                            .symlink_metadata()
-                            .is_ok_and(|meta| !meta.file_type().is_symlink())
-                    })
-                    || !path.is_file()
+                path.push(file);
+                if !path.symlink_metadata().is_ok_and(|meta| meta.is_file())
+                    || !path
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical.starts_with(&canonical_projects))
                 {
                     return None;
                 }
-                let parent = (relative.iter().count() == 4)
-                    .then(|| relative.iter().nth(1)?.to_str().map(str::to_owned))
-                    .flatten();
-                Some((parent, path))
+                Some((parent.map(str::to_owned), path))
             }));
         } else {
             self.discover(&mut files, &mut stats);
@@ -503,6 +579,7 @@ impl ClaudeSource {
                 .cmp(&parent_a.is_some())
                 .then_with(|| path_a.cmp(path_b))
         });
+        files.dedup_by(|a, b| a.1 == b.1);
         for (parent, path) in files {
             if crate::common::cancelled() {
                 break;

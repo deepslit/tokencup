@@ -453,26 +453,11 @@ impl Store {
         range: TimeRange,
         unrouted_only: bool,
     ) -> StoreResult<Vec<(Harness, String, SubscriptionUsage)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT harness, model, COUNT(*),
-                    SUM(input + output + cache_read + cache_write + cache_write_1h),
-                    COALESCE(SUM(cost_usd), 0), MAX(ts_ms)
-             FROM routed_events WHERE ts_ms >= ?1 AND ts_ms < ?2
-               AND (NOT ?3 OR route = 'unknown') GROUP BY harness, model",
-        )?;
-        let rows = stmt.query_map(params![range.from_ms, range.to_ms, unrouted_only], |row| {
-            Ok((
-                read_harness(row, 0)?,
-                row.get(1)?,
-                SubscriptionUsage {
-                    requests_7d: row.get(2)?,
-                    tokens_7d: row.get(3)?,
-                    cost_usd_7d: row.get(4)?,
-                    last_used_ms: row.get(5)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(self
+            .subscription_totals(range, unrouted_only, false, None, None)?
+            .into_iter()
+            .map(|r| (r.harness, r.model, r.totals))
+            .collect())
     }
 
     /// Split totals at login boundaries. Rows with no account precede the first
@@ -492,39 +477,112 @@ impl Store {
         after: Option<i64>,
         through: Option<i64>,
     ) -> StoreResult<Vec<SubscriptionUsageRow>> {
-        let mut sql = String::from(
-            "SELECT e.harness, e.model, l.account_key, COUNT(*),
-                    SUM(e.input + e.output + e.cache_read + e.cache_write + e.cache_write_1h),
-                    COALESCE(SUM(e.cost_usd), 0), MAX(e.ts_ms)
-             FROM routed_events e LEFT JOIN account_logins l ON l.id = (
-                 SELECT id FROM account_logins WHERE harness = e.harness AND from_ms <= e.ts_ms
-                 ORDER BY from_ms DESC, id DESC LIMIT 1
-             )
-             WHERE e.ts_ms >= ?1 AND e.ts_ms < ?2 AND (l.to_ms IS NULL OR e.ts_ms < l.to_ms)
-               AND (NOT ?3 OR e.route = 'unknown')",
-        );
-        let mut args = vec![
-            range.from_ms.into(),
-            range.to_ms.into(),
-            unrouted_only.into(),
-        ];
-        append_subscription_cursor(&mut sql, &mut args, "e.rowid", after, through);
-        sql.push_str(" GROUP BY e.harness, e.model, l.account_key");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args), |row| {
-            Ok(SubscriptionUsageRow {
-                harness: read_harness(row, 0)?,
-                model: row.get(1)?,
-                account_key: row.get(2)?,
-                totals: SubscriptionUsage {
-                    requests_7d: row.get(3)?,
-                    tokens_7d: row.get(4)?,
-                    cost_usd_7d: row.get(5)?,
-                    last_used_ms: row.get(6)?,
-                },
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.subscription_totals(range, unrouted_only, true, after, through)
+    }
+
+    fn subscription_totals(
+        &self,
+        range: TimeRange,
+        unrouted_only: bool,
+        by_login: bool,
+        after: Option<i64>,
+        through: Option<i64>,
+    ) -> StoreResult<Vec<SubscriptionUsageRow>> {
+        self.read_snapshot(|| {
+            let (mut sql, args) = self.subscription_samples(range, by_login, after, through)?;
+            sql.push_str(" SELECT e.harness, e.model, ");
+            sql.push_str(if by_login { "l.account_key" } else { "NULL" });
+            sql.push_str(
+                ", SUM(e.requests), SUM(e.tokens), COALESCE(SUM(e.cost_usd), 0),
+                         MAX(e.ts_ms) FROM samples e",
+            );
+            if by_login {
+                sql.push_str(
+                    " LEFT JOIN account_logins l ON l.id = (
+                SELECT id FROM account_logins WHERE harness = e.harness AND from_ms <= e.ts_ms
+                ORDER BY from_ms DESC, id DESC LIMIT 1
+            ) WHERE (l.to_ms IS NULL OR e.ts_ms < l.to_ms)",
+                );
+            }
+            if unrouted_only {
+                sql.push_str(if by_login {
+                    " AND e.route = 'unknown'"
+                } else {
+                    " WHERE e.route = 'unknown'"
+                });
+            }
+            sql.push_str(" GROUP BY 1, 2, 3");
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params_from_iter(args), |row| {
+                Ok(SubscriptionUsageRow {
+                    harness: read_harness(row, 0)?,
+                    model: row.get(1)?,
+                    account_key: row.get(2)?,
+                    totals: SubscriptionUsage {
+                        requests_7d: row.get(3)?,
+                        tokens_7d: row.get(4)?,
+                        cost_usd_7d: row.get(5)?,
+                        last_used_ms: row.get(6)?,
+                    },
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Subscription totals cover retained usage including hidden projects.
+    /// Keep the source identical for model, login and routed-plan queries.
+    fn subscription_samples(
+        &self,
+        range: TimeRange,
+        by_login: bool,
+        after: Option<i64>,
+        through: Option<i64>,
+    ) -> StoreResult<(String, Vec<Value>)> {
+        use crate::heavy_reads::{hour_ceiling, hour_floor, hours_current};
+        let start = hour_ceiling(range.from_ms);
+        let end = hour_floor(range.to_ms);
+        let mut args = vec![range.from_ms.into(), range.to_ms.into()];
+        // A rowid cursor can bisect any hour. Preserve exact detail for incremental
+        // updates, unrefreshed rollups and queries shorter than a complete hour.
+        let sql = if after.is_none()
+            && through.is_none()
+            && start < end
+            && hours_current(&self.conn)?
+        {
+            args.extend([Value::Integer(start), Value::Integer(end)]);
+            let cuts = if by_login {
+                "SELECT from_ms FROM account_logins WHERE from_ms > ?3 AND from_ms < ?4
+                 UNION ALL SELECT to_ms FROM account_logins WHERE to_ms > ?3 AND to_ms < ?4"
+            } else {
+                "SELECT NULL WHERE 0"
+            };
+            // A login or logout within an hour requires individual event timestamps.
+            // Deduplicate cut hours across harnesses so each event contributes once.
+            format!("WITH boundaries(ms) AS ({cuts}), cuts(h) AS MATERIALIZED (
+                SELECT DISTINCT ms - ((ms % 3600000 + 3600000) % 3600000)
+                FROM boundaries WHERE ms % 3600000 <> 0
+            ), edges(lo, hi) AS (
+                VALUES (?1, ?3), (?4, ?2) UNION ALL SELECT h, h + 3600000 FROM cuts
+            ), samples AS (
+                SELECT harness, model, last_ms AS ts_ms, requests,
+                       input + output + cache_read + cache_write + cache_write_1h AS tokens, cost_usd, route, project_id
+                FROM read_hours WHERE hour_ms >= ?3 AND hour_ms < ?4
+                    AND hour_ms NOT IN (SELECT h FROM cuts)
+                UNION ALL
+                SELECT harness, model, ts_ms, 1,
+                       input + output + cache_read + cache_write + cache_write_1h, cost_usd, route, project_id
+                FROM edges CROSS JOIN routed_events
+                WHERE ts_ms >= lo AND ts_ms < hi")
+        } else {
+            let mut raw = String::from("WITH samples AS (
+                SELECT harness, model, ts_ms, 1 AS requests,
+                       input + output + cache_read + cache_write + cache_write_1h AS tokens, cost_usd, route, project_id
+                FROM routed_events e WHERE ts_ms >= ?1 AND ts_ms < ?2");
+            append_subscription_cursor(&mut raw, &mut args, "e.rowid", after, through);
+            raw
+        };
+        Ok((sql + ")", args))
     }
 
     pub fn subscription_routed_totals(
@@ -534,25 +592,25 @@ impl Store {
         after: Option<i64>,
         through: Option<i64>,
     ) -> StoreResult<SubscriptionUsage> {
-        let mut sql = String::from(
-            "SELECT COUNT(*), COALESCE(SUM(input + output + cache_read + cache_write + cache_write_1h), 0),
-                    COALESCE(SUM(cost_usd), 0.0), MAX(ts_ms)
-             FROM routed_events WHERE ts_ms >= ? AND ts_ms < ?",
-        );
-        let mut values = vec![range.from_ms.into(), range.to_ms.into()];
-        append_subscription_cursor(&mut sql, &mut values, "rowid", after, through);
-        filter.append(&mut sql, &mut values, &self.conn)?;
-        Ok(self
-            .conn
-            .prepare_cached(&sql)?
-            .query_row(params_from_iter(values), |row| {
-                Ok(SubscriptionUsage {
-                    requests_7d: row.get(0)?,
-                    tokens_7d: row.get(1)?,
-                    cost_usd_7d: row.get(2)?,
-                    last_used_ms: row.get(3)?,
-                })
-            })?)
+        self.read_snapshot(|| {
+            let (mut sql, mut values) = self.subscription_samples(range, false, after, through)?;
+            sql.push_str(
+                " SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(tokens), 0),
+                      COALESCE(SUM(cost_usd), 0.0), MAX(ts_ms) FROM samples WHERE 1",
+            );
+            filter.append(&mut sql, &mut values, &self.conn)?;
+            Ok(self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row(params_from_iter(values), |row| {
+                    Ok(SubscriptionUsage {
+                        requests_7d: row.get(0)?,
+                        tokens_7d: row.get(1)?,
+                        cost_usd_7d: row.get(2)?,
+                        last_used_ms: row.get(3)?,
+                    })
+                })?)
+        })
     }
 
     /// Read within the same snapshot as the usage queries that consume this cursor.
@@ -703,6 +761,7 @@ impl Store {
             let mut upsert = tx.prepare_cached(include_str!("upsert_event.sql"))?;
             let mut rollups = RollupWriter::new(&tx)?;
             let mut samples = crate::capture::SessionModels::default();
+            let mut session_efforts: BTreeMap<(Harness, String), String> = BTreeMap::new();
             for event in events.take(limit) {
                 let previous = previous
                     .query_row([&event.id], |row| {
@@ -784,6 +843,22 @@ impl Store {
                 ])?;
                 if capture {
                     samples.observe(&event);
+                    if let Some(eff) = event
+                        .capture
+                        .effort
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let key = (event.harness, event.session_id.clone());
+                        let merged = tokencup_collector::codex::merge_effort_csv(
+                            session_efforts.get(&key).map(String::as_str),
+                            Some(eff),
+                        );
+                        if let Some(m) = merged {
+                            session_efforts.insert(key, m);
+                        }
+                    }
                 }
                 if let (Some(seen), Some(id)) = (seen_projects.as_mut(), project_id) {
                     if !seen.contains(id) {
@@ -820,6 +895,17 @@ impl Store {
                 }
             }
             samples.write(&tx)?;
+            for ((harness, sid), effort) in session_efforts {
+                crate::task_groups::upsert_session_lineage_conn(
+                    &tx,
+                    harness,
+                    &sid,
+                    &tokencup_model::SessionLineage {
+                        effort: Some(effort),
+                        ..Default::default()
+                    },
+                )?;
+            }
         }
         let history_changed = has_history
             && crate::history::reconcile(
@@ -837,6 +923,315 @@ impl Store {
         Ok(inserted)
     }
 
+    pub(crate) fn apply_sync_batch(
+        &mut self,
+        ops: Vec<PendingSyncOp>,
+        offset: FixedOffset,
+        mut seen_projects: Option<&mut BTreeSet<String>>,
+    ) -> StoreResult<usize> {
+        if ops.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let project_ids = {
+            let cwds = ops.iter().flat_map(|op| match op {
+                PendingSyncOp::UpsertSession(s) => {
+                    let mut v = Vec::with_capacity(1);
+                    if let Some(c) = s.cwd.as_deref() {
+                        v.push(c);
+                    }
+                    v
+                }
+                PendingSyncOp::Events(ev) => ev.iter().filter_map(|e| e.cwd.as_deref()).collect(),
+                _ => Vec::new(),
+            });
+            projects::ensure_cwds(&tx, &mut self.resolver, cwds)?
+        };
+        let mut inserted = 0usize;
+        let mut replaced_import = false;
+        let mut affected = crate::history::Affected::default();
+        let has_history = crate::history::has_candidates(&tx)?;
+        {
+            let mut previous = tx.prepare_cached(&format!(
+                "SELECT {PREVIOUS_COLUMNS}, imported FROM events WHERE id = ?"
+            ))?;
+            let mut upsert = tx.prepare_cached(include_str!("upsert_event.sql"))?;
+            let mut rollups = RollupWriter::new(&tx)?;
+            let mut samples = crate::capture::SessionModels::default();
+            let mut session_efforts: BTreeMap<(Harness, String), String> = BTreeMap::new();
+            let mut saw_events = false;
+
+            for op in ops {
+                match op {
+                    PendingSyncOp::UpsertSession(session) => {
+                        crate::sessions::write_session_conn(&tx, &project_ids, session)?;
+                    }
+                    PendingSyncOp::Lineage {
+                        harness,
+                        session_id,
+                        lineage,
+                    } => {
+                        crate::task_groups::upsert_session_lineage_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &lineage,
+                        )?;
+                    }
+                    PendingSyncOp::Turns {
+                        harness,
+                        session_id,
+                        totals_ms,
+                    } => {
+                        crate::write_turns_conn(&tx, harness, &session_id, totals_ms)?;
+                    }
+                    PendingSyncOp::Events(batch) => {
+                        for event in batch {
+                            saw_events = true;
+                            let prev = previous
+                                .query_row([&event.id], |row| {
+                                    Ok((read_previous(row)?, row.get::<_, bool>(18)?))
+                                })
+                                .optional()?;
+                            let old = prev.map(|(event, imported)| {
+                                replaced_import |= imported;
+                                event
+                            });
+                            if has_history {
+                                affected
+                                    .collector_event(&event, old.as_ref().map(|(_, ts, ..)| *ts));
+                            }
+                            let (local_date, hour, weekday) = match &old {
+                                Some((c, ts, hour, weekday)) if *ts == event.ts_ms => {
+                                    (c.bucket.local_date.clone(), *hour, *weekday)
+                                }
+                                _ => {
+                                    let time = local_time(event.ts_ms, offset)?;
+                                    (
+                                        time.date().to_string(),
+                                        time.hour(),
+                                        time.weekday().num_days_from_monday(),
+                                    )
+                                }
+                            };
+                            let (computed_cost, savings, source, from) = price(
+                                self.pricer.as_deref(),
+                                event.harness,
+                                &event.model,
+                                &event.tokens,
+                                event.cost_usd,
+                            )?;
+                            let t = &event.tokens;
+                            let tool_names = serde_json::to_string(&event.tool_names)?;
+                            let project_id = event
+                                .cwd
+                                .as_deref()
+                                .and_then(|cwd| project_ids.get(cwd))
+                                .and_then(Option::as_deref);
+                            upsert.execute(params![
+                                event.id,
+                                event.harness.as_str(),
+                                event.session_id,
+                                event.cwd,
+                                event.git_branch,
+                                event.model,
+                                event.ts_ms,
+                                t.input,
+                                t.output,
+                                t.cache_read,
+                                t.cache_write,
+                                t.cache_write_1h,
+                                t.reasoning,
+                                computed_cost,
+                                event.latency_ms,
+                                event.ttft_ms,
+                                event.timing_estimated,
+                                event.tool_calls,
+                                tool_names,
+                                event.is_error,
+                                event.is_subagent,
+                                local_date,
+                                hour,
+                                weekday,
+                                savings,
+                                computed_cost.is_some(),
+                                project_id,
+                                false,
+                                event.capture.observed.then_some(true),
+                                event
+                                    .capture
+                                    .error_kind
+                                    .filter(|_| event.is_error)
+                                    .map(crate::capture::error_code),
+                                event.capture.effort.as_ref(),
+                                crate::prices::source_code(source),
+                                from,
+                            ])?;
+                            samples.observe(&event);
+                            if let Some(eff) = event
+                                .capture
+                                .effort
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let key = (event.harness, event.session_id.clone());
+                                let merged = tokencup_collector::codex::merge_effort_csv(
+                                    session_efforts.get(&key).map(String::as_str),
+                                    Some(eff),
+                                );
+                                if let Some(m) = merged {
+                                    session_efforts.insert(key, m);
+                                }
+                            }
+                            if let (Some(seen), Some(id)) = (seen_projects.as_mut(), project_id) {
+                                if !seen.contains(id) {
+                                    seen.insert(id.to_owned());
+                                }
+                            }
+                            let contribution = Contribution {
+                                bucket: Bucket {
+                                    local_date,
+                                    harness: event.harness,
+                                    model: event.model,
+                                    cwd: event.cwd.unwrap_or_else(|| UNKNOWN_PROJECT.to_owned()),
+                                },
+                                session_id: event.session_id,
+                                tokens: event.tokens,
+                                is_error: event.is_error,
+                                cost: computed_cost.unwrap_or(0.0),
+                                price_source: Some(source),
+                                savings,
+                            };
+                            match old {
+                                Some((old, ..)) if old != contribution => {
+                                    rollups.remove(&old)?;
+                                    rollups.add(&contribution)?;
+                                }
+                                None => {
+                                    inserted += 1;
+                                    rollups.add(&contribution)?;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    PendingSyncOp::EventAgents {
+                        harness,
+                        session_id,
+                        entries,
+                    } => {
+                        crate::task_groups::write_event_agents_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &entries,
+                        )?;
+                    }
+                    PendingSyncOp::SpawnClaims {
+                        harness,
+                        parent_session_id,
+                        claims,
+                    } => {
+                        crate::task_groups::write_spawn_claims_conn(
+                            &tx,
+                            harness,
+                            &parent_session_id,
+                            &claims,
+                        )?;
+                    }
+                    PendingSyncOp::Capture {
+                        cursor,
+                        harness,
+                        session_id,
+                        source_id,
+                        batch,
+                    } => {
+                        crate::capture::write_capture_conn(
+                            &tx,
+                            harness,
+                            &session_id,
+                            &source_id,
+                            batch,
+                            false,
+                        )?;
+                        if let Some(cursor) = cursor {
+                            crate::write_cursor(&tx, cursor)?;
+                        }
+                    }
+                    PendingSyncOp::SetCursor(cursor) => {
+                        crate::write_cursor(&tx, cursor)?;
+                    }
+                }
+            }
+            if saw_events {
+                samples.write(&tx)?;
+                for ((harness, sid), effort) in session_efforts {
+                    crate::task_groups::upsert_session_lineage_conn(
+                        &tx,
+                        harness,
+                        &sid,
+                        &tokencup_model::SessionLineage {
+                            effort: Some(effort),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+            }
+        }
+        let history_changed = has_history
+            && crate::history::reconcile(
+                &tx,
+                &mut self.resolver,
+                self.pricer.as_deref(),
+                affected,
+            )?
+            .changed();
+        crate::heavy_reads::refresh(&tx)?;
+        tx.commit()?;
+        if history_changed || replaced_import {
+            self.collected_history_revision = self.collected_history_revision.wrapping_add(1);
+        }
+        Ok(inserted)
+    }
+}
+
+pub(crate) enum PendingSyncOp {
+    UpsertSession(tokencup_model::SessionMeta),
+    Lineage {
+        harness: Harness,
+        session_id: String,
+        lineage: tokencup_model::SessionLineage,
+    },
+    Turns {
+        harness: Harness,
+        session_id: String,
+        totals_ms: Option<(u64, u64)>,
+    },
+    Events(Vec<UsageEvent>),
+    EventAgents {
+        harness: Harness,
+        session_id: String,
+        entries: Vec<tokencup_model::EventAgentAttribution>,
+    },
+    SpawnClaims {
+        harness: Harness,
+        parent_session_id: String,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    },
+    Capture {
+        cursor: Option<tokencup_model::FileCursor>,
+        harness: Harness,
+        session_id: String,
+        source_id: String,
+        batch: tokencup_model::CaptureBatch,
+    },
+    SetCursor(tokencup_model::FileCursor),
+}
+
+impl Store {
     /// Remove the collector rows of one session that a usage replay read again but did
     /// not produce again, such as a response counted twice by an older parser. The
     /// replay marks each row it produced in `kv` as `marks` + event id. Rows from

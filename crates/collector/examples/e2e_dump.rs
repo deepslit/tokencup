@@ -45,7 +45,7 @@ impl State {
                 .into_iter()
                 .map(|session| ((session.harness, session.session_id.clone()), session))
                 .collect::<HashMap<_, _>>(),
-            quotas: Vec::new(),
+            ..Default::default()
         }
     }
 

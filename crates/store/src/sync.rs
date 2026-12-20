@@ -156,13 +156,11 @@ pub fn sync_live_source(
     source: &dyn UsageSource,
 ) -> StoreResult<SyncStats> {
     storage.refresh_projects()?;
-    let mut sink = SourceSink {
-        storage,
-        replay: None,
-        replay_budget: None,
-        events_inserted: 0,
-    };
+    let mut sink = SourceSink::new(storage, None, None);
     let mut stats = source.sync(&mut sink);
+    if let Err(err) = sink.flush() {
+        stats.errors.push(err.to_string());
+    }
     stats.events_inserted = sink.events_inserted;
     Ok(stats)
 }
@@ -199,12 +197,11 @@ fn run_legacy_replay(
         && !progress.replay_parsed
         && !tokencup_collector::common::interrupt_requested()
     {
-        let mut sink = SourceSink {
+        let mut sink = SourceSink::new(
             storage,
-            replay: Some(Replay::new(source)),
-            replay_budget: Some(std::cell::RefCell::new(budget)),
-            events_inserted: 0,
-        };
+            Some(Replay::new(source)),
+            Some(std::cell::RefCell::new(budget)),
+        );
         stats = tokencup_collector::common::with_parser_replay(version, || source.sync(&mut sink));
         stats.events_inserted = sink.events_inserted;
         budget = sink
@@ -250,13 +247,11 @@ pub fn sync_indexed_claude(
     source: &ClaudeSource,
 ) -> StoreResult<SyncStats> {
     storage.refresh_projects()?;
-    let mut sink = SourceSink {
-        storage,
-        replay: None,
-        replay_budget: None,
-        events_inserted: 0,
-    };
+    let mut sink = SourceSink::new(storage, None, None);
     let mut stats = source.sync_indexed(&mut sink);
+    if let Err(err) = sink.flush() {
+        stats.errors.push(err.to_string());
+    }
     stats.events_inserted = sink.events_inserted;
     Ok(stats)
 }
@@ -460,9 +455,28 @@ struct SourceSink<'a, S> {
     replay: Option<Replay>,
     replay_budget: Option<std::cell::RefCell<ReplayBudget>>,
     events_inserted: usize,
+    pending: Vec<crate::events::PendingSyncOp>,
+    pending_events: usize,
+    pending_cursors: std::collections::HashMap<String, FileCursor>,
 }
 
-impl<S> SourceSink<'_, S> {
+impl<'a, S> SourceSink<'a, S> {
+    fn new(
+        storage: &'a mut S,
+        replay: Option<Replay>,
+        replay_budget: Option<std::cell::RefCell<ReplayBudget>>,
+    ) -> Self {
+        Self {
+            storage,
+            replay,
+            replay_budget,
+            events_inserted: 0,
+            pending: Vec::new(),
+            pending_events: 0,
+            pending_cursors: std::collections::HashMap::new(),
+        }
+    }
+
     fn pace_replay(&mut self) {
         if let Some(budget) = &mut self.replay_budget {
             budget.get_mut().pace();
@@ -476,12 +490,50 @@ impl<S> SourceSink<'_, S> {
     }
 }
 
+impl<S: SyncStorage> SourceSink<'_, S> {
+    const MAX_PENDING_OPS: usize = 128;
+
+    fn flush(&mut self) -> ModelResult<usize> {
+        if self.pending.is_empty() {
+            return Ok(0);
+        }
+        let ops = std::mem::take(&mut self.pending);
+        self.pending_events = 0;
+        self.pending_cursors.clear();
+        let offset = current_offset();
+        let mut projects = self
+            .storage
+            .tracks_usage_projects()
+            .then(std::collections::BTreeSet::new);
+        let count = self
+            .storage
+            .write(|store| store.apply_sync_batch(ops, offset, projects.as_mut()))?;
+        if let Some(projects) = projects {
+            self.storage.usage_projects_seen(projects);
+        }
+        self.events_inserted += count;
+        Ok(count)
+    }
+
+    fn maybe_flush(&mut self) -> ModelResult<()> {
+        if self.pending_events >= EVENT_CHUNK_ROWS || self.pending.len() >= Self::MAX_PENDING_OPS {
+            self.flush()?;
+        }
+        Ok(())
+    }
+}
+
 impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
     fn get_cursor(&self, key: &str) -> ModelResult<Option<FileCursor>> {
         if let Some(budget) = &self.replay_budget {
             budget.borrow_mut().checkpoint();
             if tokencup_collector::common::interrupt_requested() {
                 return Err(ModelError::Io("parser replay paused".into()));
+            }
+        }
+        if self.replay.is_none() {
+            if let Some(cursor) = self.pending_cursors.get(key) {
+                return Ok(Some(cursor.clone()));
             }
         }
         let reader = self.storage.reader();
@@ -514,10 +566,15 @@ impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
                 return Ok(());
             }
             cursor.key.insert_str(0, REPLAY_PREFIX);
+            self.storage.write(|store| store.set_cursor(cursor))?;
+            self.replay_checkpoint();
+            return Ok(());
         }
-        self.storage.write(|store| store.set_cursor(cursor))?;
-        self.replay_checkpoint();
-        Ok(())
+        self.pending_cursors
+            .insert(cursor.key.clone(), cursor.clone());
+        self.pending
+            .push(crate::events::PendingSyncOp::SetCursor(cursor));
+        self.maybe_flush()
     }
 
     fn record_capture(
@@ -527,12 +584,21 @@ impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
         source_id: &str,
         batch: tokencup_model::CaptureBatch,
     ) -> ModelResult<()> {
-        let retained = self.replay.is_some();
-        self.storage.write(|store| {
-            store.write_capture(None, harness, session_id, source_id, batch, retained)
-        })?;
-        self.pace_replay();
-        Ok(())
+        if self.replay.is_some() {
+            self.storage.write(|store| {
+                store.write_capture(None, harness, session_id, source_id, batch, true)
+            })?;
+            self.pace_replay();
+            return Ok(());
+        }
+        self.pending.push(crate::events::PendingSyncOp::Capture {
+            cursor: None,
+            harness,
+            session_id: session_id.to_owned(),
+            source_id: source_id.to_owned(),
+            batch,
+        });
+        self.maybe_flush()
     }
 
     fn commit_capture(
@@ -543,27 +609,31 @@ impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
         source_id: &str,
         batch: tokencup_model::CaptureBatch,
     ) -> ModelResult<()> {
-        let retained = self.replay.is_some();
-        if retained {
+        if self.replay.is_some() {
             cursor.key.insert_str(0, REPLAY_PREFIX);
+            self.storage.write(|store| {
+                store.write_capture(Some(cursor), harness, session_id, source_id, batch, true)
+            })?;
+            self.replay_checkpoint();
+            return Ok(());
         }
-        self.storage.write(|store| {
-            store.write_capture(
-                Some(cursor),
-                harness,
-                session_id,
-                source_id,
-                batch,
-                retained,
-            )
-        })?;
-        self.replay_checkpoint();
-        Ok(())
+        self.pending_cursors
+            .insert(cursor.key.clone(), cursor.clone());
+        self.pending.push(crate::events::PendingSyncOp::Capture {
+            cursor: Some(cursor),
+            harness,
+            session_id: session_id.to_owned(),
+            source_id: source_id.to_owned(),
+            batch,
+        });
+        self.maybe_flush()
     }
 
     fn upsert_session(&mut self, session: SessionMeta) -> ModelResult<()> {
         if self.replay.is_none() {
-            return self.storage.write(|store| store.upsert_session(session));
+            self.pending
+                .push(crate::events::PendingSyncOp::UpsertSession(session));
+            return self.maybe_flush();
         }
         if let Some(title) = session.title {
             self.storage.write(|store| -> StoreResult<()> {
@@ -580,6 +650,62 @@ impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
         Ok(())
     }
 
+    fn record_session_lineage(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        lineage: tokencup_model::SessionLineage,
+    ) -> ModelResult<()> {
+        if self.replay.is_none() {
+            self.pending.push(crate::events::PendingSyncOp::Lineage {
+                harness,
+                session_id: session_id.to_owned(),
+                lineage,
+            });
+            return self.maybe_flush();
+        }
+        self.storage
+            .write(|store| store.record_session_lineage(harness, session_id, lineage))
+    }
+
+    fn record_event_agents(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        attributions: Vec<tokencup_model::EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        if self.replay.is_none() {
+            self.pending
+                .push(crate::events::PendingSyncOp::EventAgents {
+                    harness,
+                    session_id: session_id.to_owned(),
+                    entries: attributions,
+                });
+            return self.maybe_flush();
+        }
+        self.storage
+            .write(|store| store.record_event_agents(harness, session_id, attributions))
+    }
+
+    fn record_spawn_claims(
+        &mut self,
+        harness: Harness,
+        parent_session_id: &str,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    ) -> ModelResult<()> {
+        if self.replay.is_none() {
+            self.pending
+                .push(crate::events::PendingSyncOp::SpawnClaims {
+                    harness,
+                    parent_session_id: parent_session_id.to_owned(),
+                    claims,
+                });
+            return self.maybe_flush();
+        }
+        self.storage
+            .write(|store| store.record_spawn_claims(harness, parent_session_id, claims))
+    }
+
     fn record_turns(
         &mut self,
         harness: Harness,
@@ -587,13 +713,32 @@ impl<S: SyncStorage> UsageSink for SourceSink<'_, S> {
         totals_ms: Option<(u64, u64)>,
     ) -> ModelResult<()> {
         if self.replay.is_none() {
-            self.storage
-                .write(|store| store.record_turns(harness, session_id, totals_ms))?;
+            self.pending.push(crate::events::PendingSyncOp::Turns {
+                harness,
+                session_id: session_id.to_owned(),
+                totals_ms,
+            });
+            return self.maybe_flush();
         }
         Ok(())
     }
 
     fn insert_events(&mut self, events: Vec<UsageEvent>) -> ModelResult<usize> {
+        if self.replay.is_none() && events.len() < EVENT_CHUNK_ROWS {
+            if events.is_empty() {
+                return Ok(0);
+            }
+            self.pending_events += events.len();
+            self.pending
+                .push(crate::events::PendingSyncOp::Events(events));
+            if self.pending_events >= EVENT_CHUNK_ROWS {
+                return self.flush();
+            }
+            return Ok(0);
+        }
+        if self.replay.is_none() {
+            self.flush()?;
+        }
         let mut events = events.into_iter();
         let mut inserted = 0;
         let offset = current_offset();
@@ -642,6 +787,7 @@ impl<S: SyncStorage> IndexedSink for SourceSink<'_, S> {
     }
 
     fn commit_indexed(&mut self, update: IndexedCheckpoint) -> ModelResult<()> {
+        self.flush()?;
         self.storage
             .write(|store| store.commit_claude_checkpoint(update))?;
         Ok(())
@@ -936,12 +1082,11 @@ mod tests {
         old_state.remove("names");
         old_replay.parser_state = Some(serde_json::to_string(&old_state)?);
         store.set_cursor(old_replay)?;
-        let partial = source.sync(&mut SourceSink {
-            storage: &mut store,
-            replay: Some(Replay::new(&source)),
-            replay_budget: None,
-            events_inserted: 0,
-        });
+        let partial = source.sync(&mut SourceSink::new(
+            &mut store,
+            Some(Replay::new(&source)),
+            None,
+        ));
         assert!(partial.errors.is_empty());
         assert_eq!(partial.files_changed, 1);
         assert_eq!(partial.events_inserted, 0);

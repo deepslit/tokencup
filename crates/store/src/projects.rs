@@ -55,6 +55,36 @@ impl<'a> ProjectIdentitySink<'a> {
 }
 
 impl UsageSink for ProjectIdentitySink<'_> {
+    fn record_session_lineage(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        lineage: tokencup_model::SessionLineage,
+    ) -> ModelResult<()> {
+        self.store
+            .record_session_lineage(harness, session_id, lineage)
+    }
+
+    fn record_event_agents(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        attributions: Vec<tokencup_model::EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        self.store
+            .record_event_agents(harness, session_id, attributions)
+    }
+
+    fn record_spawn_claims(
+        &mut self,
+        harness: Harness,
+        parent_session_id: &str,
+        claims: Vec<tokencup_model::SpawnClaim>,
+    ) -> ModelResult<()> {
+        self.store
+            .record_spawn_claims(harness, parent_session_id, claims)
+    }
+
     fn record_turns(
         &mut self,
         harness: Harness,

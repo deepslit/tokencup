@@ -23,6 +23,7 @@ pub(crate) enum AnalyticsQuery {
     ),
     Sessions(SessionQuery),
     Projects(TimeRange),
+    Project(String, TimeRange),
     Models(TimeRange),
     Requests(RequestQuery, Vec<Harness>),
     Breakdown(TimeRange, BreakdownBy, Vec<Harness>),
@@ -110,6 +111,9 @@ fn encode(ctx: &Ctx<'_>, key: &Key) -> CommandResult<InvokeResponseBody> {
             .map_err(state::store_error)?
             .body(),
         AnalyticsQuery::Projects(range) => insights::projects_scoped(ctx, *range, scope)
+            .map_err(state::store_error)?
+            .body(),
+        AnalyticsQuery::Project(id, range) => insights::project_scoped(ctx, id, *range, scope)
             .map_err(state::store_error)?
             .body(),
         AnalyticsQuery::Models(range) => insights::model_stats_scoped(ctx, *range, scope)
@@ -201,7 +205,10 @@ pub(crate) async fn read<R: Runtime>(
         // clock even when the local usage generation has not changed.
         let clock_sensitive = matches!(
             key.query,
-            AnalyticsQuery::Sessions(_) | AnalyticsQuery::Projects(_) | AnalyticsQuery::Models(_)
+            AnalyticsQuery::Sessions(_)
+                | AnalyticsQuery::Projects(_)
+                | AnalyticsQuery::Project(_, _)
+                | AnalyticsQuery::Models(_)
         ) && (key.scope.subscription.is_some()
             || !ctx
                 .store
