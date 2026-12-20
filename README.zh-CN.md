@@ -129,11 +129,11 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 以下为 v0.1.9 的安装包。也可以在[官网](https://tokencup.seekseed.site/#download)选择可用的国内镜像。
 
-**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) (12.7 MB)。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
+**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe)（12.7 MB），也可从 [Gitee 国内镜像](https://gitee.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) 下载。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
 
-**macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg) (31.8 MB)。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
+**macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg)（31.8 MB）。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
 
-**Linux（x86_64，预览版）**　[下载 AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage) (92.4 MB) 或 [下载 Debian / Ubuntu 的 .deb](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb) (19.0 MB)。AppImage 需要 `libfuse2`，支持应用内更新，`.deb` 需手动更新。详见 [Linux 安装说明](docs/INSTALL-linux.md)（英文）。
+**Linux（x86_64，预览版）**　[下载 AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage)（92.4 MB） 或 [下载 Debian / Ubuntu 的 .deb](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb)（19.0 MB）。AppImage 需要 `libfuse2`，支持应用内更新，`.deb` 需手动更新。详见 [Linux 安装说明](docs/INSTALL-linux.md)（英文）。
 
 预览版的意思是：自动测试在这两个系统上都通过了，但还没有人在上面日常使用过。欢迎[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
 

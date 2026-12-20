@@ -10,8 +10,7 @@
     "windows": {
       "pattern": "Tokencup_{version}_x64-setup.exe",
       "file": "Tokencup_0.1.9_x64-setup.exe",
-      "size": 13265140,
-      "gitee": false
+      "size": 13265140
     },
     "macos": {
       "pattern": "Tokencup_{version}_universal.dmg",

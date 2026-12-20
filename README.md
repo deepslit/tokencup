@@ -9,7 +9,7 @@
 See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself.<br>
 A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.
 
-**Windows installer (v0.1.9) · 12.7 MB · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
+**12.7 MB Windows installer (v0.1.9) · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS preview](https://img.shields.io/badge/macOS-preview-e8a33d?logo=apple) ![Linux preview](https://img.shields.io/badge/Linux-preview-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
