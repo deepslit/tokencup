@@ -32,6 +32,8 @@ pub struct OpenCodeSource {
 struct State {
     #[serde(default)]
     turns: bool,
+    #[serde(default)]
+    lineage: bool,
     snapshot: Snapshot,
     sessions: BTreeMap<String, Marker>,
     deferred: bool,
@@ -73,10 +75,9 @@ impl OpenCodeSource {
         let previous: Option<State> = sink
             .get_cursor(&key)?
             .and_then(|cursor| serde_json::from_str(cursor.parser_state.as_deref()?).ok());
-        if previous
-            .as_ref()
-            .is_some_and(|state| state.turns && state.snapshot == snapshot && !state.deferred)
-        {
+        if previous.as_ref().is_some_and(|state| {
+            state.turns && state.lineage && state.snapshot == snapshot && !state.deferred
+        }) {
             return Ok(());
         }
         let previous = previous.filter(|state| !snapshot.replaced(&state.snapshot));
@@ -100,29 +101,33 @@ impl OpenCodeSource {
         let previous = previous.filter(|state| {
             state.snapshot == snapshot
                 || state.sessions.len() != sessions.len()
-                || sessions.iter().any(|(id, (marker, _))| {
+                || sessions.iter().any(|(id, entry)| {
                     !state
                         .sessions
                         .get(id)
-                        .is_some_and(|old| old.same_as(marker))
+                        .is_some_and(|old| old.same_as(&entry.marker))
                 })
         });
         let mut marks = BTreeMap::new();
         let mut deferred = false;
-        for (id, (mut marker, mut meta)) in sessions {
+        for (id, mut entry) in sessions {
             let unchanged = previous
                 .as_ref()
                 .and_then(|state| state.sessions.get(&id))
-                .is_some_and(|old| old.same_as(&marker));
-            if unchanged && previous.as_ref().is_some_and(|state| state.turns) {
-                marks.insert(id, marker);
+                .is_some_and(|old| old.same_as(&entry.marker));
+            if unchanged
+                && previous
+                    .as_ref()
+                    .is_some_and(|state| state.turns && state.lineage)
+            {
+                marks.insert(id, entry.marker);
                 continue;
             }
-            meta.source_path = Some(self.database.to_string_lossy().into_owned());
+            entry.meta.source_path = Some(self.database.to_string_lossy().into_owned());
             let parsed = {
                 let tx = connection.transaction().map_err(sql_error)?;
-                let result =
-                    parser::events(&tx, &layouts, &mut meta, &marker).map_err(sql_error)?;
+                let result = parser::events(&tx, &layouts, &mut entry.meta, &entry.marker)
+                    .map_err(sql_error)?;
                 tx.commit().map_err(sql_error)?;
                 result
             };
@@ -132,22 +137,41 @@ impl OpenCodeSource {
             if !unchanged && !parsed.events.is_empty() {
                 stats.events_inserted += sink.insert_events(parsed.events)?;
             }
-            sink.upsert_session(meta)?;
+            sink.upsert_session(entry.meta)?;
+            let parent_session_id = entry.parent_id.filter(|p| p != &id);
+            let session_kind = if parent_session_id.is_some() {
+                tokencup_model::SessionKind::Subagent
+            } else {
+                tokencup_model::SessionKind::Main
+            };
+            let agent_role = entry.agent_role.or(parsed.agent_role);
+            let lineage = tokencup_model::SessionLineage {
+                parent_session_id,
+                parent_call_id: None,
+                agent_role,
+                agent_path: None,
+                session_kind: Some(session_kind),
+                effort: None,
+            };
+            if !lineage.is_empty() {
+                sink.record_session_lineage(Harness::Opencode, &id, lineage)?;
+            }
             sink.record_turns(Harness::Opencode, &id, parsed.turn_totals)?;
             sink.record_capture(Harness::Opencode, &id, "", parsed.capture)?;
             if crate::common::interrupt_requested() {
                 return Err(ModelError::Io("OpenCode snapshot paused".into()));
             }
             stats.sessions_upserted += 1;
-            marker.incomplete = parsed.incomplete;
+            entry.marker.incomplete = parsed.incomplete;
             deferred |= parsed.incomplete;
-            marks.insert(id, marker);
+            marks.insert(id, entry.marker);
         }
         connection
             .verify(&self.database)
             .map_err(database::model_error)?;
         let state = State {
             turns: true,
+            lineage: true,
             snapshot,
             sessions: marks,
             deferred,

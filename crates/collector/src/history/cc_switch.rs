@@ -56,6 +56,15 @@ struct Position {
 }
 
 pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Result<Pages, Error> {
+    pages_with_zcode(source, path, position, crate::zcode::ZCodeSource::detect)
+}
+
+fn pages_with_zcode(
+    source: Source,
+    path: &Path,
+    position: Option<&Value>,
+    detect_zcode: impl Fn() -> Option<crate::zcode::ZCodeSource> + 'static,
+) -> Result<Pages, Error> {
     let conn = open_read_only(path)?;
     let has_semantics = has_columns(&conn, TABLE, &["input_token_semantics"])?;
     let has_app = has_columns(&conn, TABLE, &["app_type"])?;
@@ -146,7 +155,7 @@ pub(super) fn pages(source: Source, path: &Path, position: Option<&Value>) -> Re
                     Ok(Some(mut row)) => {
                         if row.event.harness == Harness::Zcode {
                             let roots = zcode_roots.get_or_insert_with(|| {
-                                crate::zcode::ZCodeSource::detect()
+                                detect_zcode()
                                     .map(|zcode| zcode.subagent_roots())
                                     .unwrap_or_default()
                             });
@@ -394,5 +403,86 @@ mod tests {
             assert_eq!(imported.event.session_id, expected, "{session}");
             assert_eq!(imported.event.is_subagent, subagent, "{session}");
         }
+    }
+
+    #[test]
+    fn cc_switch_zcode_uses_guarded_mappings_and_non_default_zcode_home() {
+        let home = tempfile::tempdir().unwrap();
+        let zcode_db = home.path().join("cli").join("db").join("db.sqlite");
+        std::fs::create_dir_all(zcode_db.parent().unwrap()).unwrap();
+        let zconn = rusqlite::Connection::open(&zcode_db).unwrap();
+        zconn
+            .execute_batch(
+                "CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT, directory TEXT,
+                   time_created INTEGER, time_updated INTEGER, task_type TEXT, parent_id TEXT);
+                 INSERT INTO session VALUES
+                   ('s1','Root','/work/demo',1,1,'interactive',NULL),
+                   ('s2','Sub','/work/demo',1,1,'subagent','s1'),
+                   ('s4','Nested',NULL,1,1,'subagent','s2'),
+                   ('s3','Fork','/work/demo',1,1,'fork','s1'),
+                   ('d1','MissingParent','/work/demo',1,1,'subagent','missing_root'),
+                   ('x1','CrossProject','/work/other_repo',1,1,'subagent','s1'),
+                   ('c1','CycleA','/work/demo',1,1,'subagent','c2'),
+                   ('c2','CycleB','/work/demo',1,1,'subagent','c1'),
+                   ('self1','Self','/work/demo',1,1,'subagent','self1');",
+            )
+            .unwrap();
+        drop(zconn);
+        let zcode_before = std::fs::read(&zcode_db).unwrap();
+
+        let cc_dir = tempfile::tempdir().unwrap();
+        let cc_db = cc_dir.path().join("cc-switch.db");
+        let cconn = rusqlite::Connection::open(&cc_db).unwrap();
+        cconn
+            .execute_batch(
+                "CREATE TABLE proxy_request_logs (
+                   request_id TEXT, data_source TEXT, session_id TEXT, model TEXT,
+                   created_at INTEGER, input_tokens INTEGER, output_tokens INTEGER,
+                   cache_read_tokens INTEGER, cache_creation_tokens INTEGER, status_code INTEGER);
+                 INSERT INTO proxy_request_logs VALUES
+                   ('r_s1','zcode_session','s1','GLM-5.3',1700000001,10,5,0,0,200),
+                   ('r_s2','zcode_session','s2','GLM-5.3',1700000002,10,5,0,0,200),
+                   ('r_s4','zcode_session','s4','GLM-5.3',1700000003,10,5,0,0,200),
+                   ('r_s3','zcode_session','s3','GLM-5.3',1700000004,10,5,0,0,200),
+                   ('r_d1','zcode_session','d1','GLM-5.3',1700000005,10,5,0,0,200),
+                   ('r_x1','zcode_session','x1','GLM-5.3',1700000006,10,5,0,0,200),
+                   ('r_c1','zcode_session','c1','GLM-5.3',1700000007,10,5,0,0,200),
+                   ('r_self1','zcode_session','self1','GLM-5.3',1700000008,10,5,0,0,200);",
+            )
+            .unwrap();
+        drop(cconn);
+        let cc_before = std::fs::read(&cc_db).unwrap();
+
+        let zcode_home = home.path().as_os_str().to_os_string();
+        let rows: Vec<Row> = pages_with_zcode(SOURCES[0], &cc_db, None, move || {
+            crate::zcode::ZCodeSource::detect_with(|key| {
+                (key == "ZCODE_HOME").then(|| zcode_home.clone())
+            })
+        })
+        .unwrap()
+        .flat_map(|page| page.unwrap().rows)
+        .collect();
+
+        let by_id: std::collections::HashMap<_, _> = rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.event.id.clone(),
+                    (row.event.session_id, row.event.is_subagent),
+                )
+            })
+            .collect();
+        assert_eq!(by_id["cc-switch:zcode:r_s1"], ("s1".into(), false));
+        assert_eq!(by_id["cc-switch:zcode:r_s2"], ("s1".into(), true));
+        assert_eq!(by_id["cc-switch:zcode:r_s4"], ("s1".into(), true));
+        assert_eq!(by_id["cc-switch:zcode:r_s3"], ("s3".into(), false));
+        assert_eq!(by_id["cc-switch:zcode:r_d1"], ("d1".into(), false));
+        assert_eq!(by_id["cc-switch:zcode:r_x1"], ("x1".into(), false));
+        assert_eq!(by_id["cc-switch:zcode:r_c1"], ("c1".into(), false));
+        assert_eq!(by_id["cc-switch:zcode:r_self1"], ("self1".into(), false));
+
+        // External stores must remain byte-identical with no sidecars created.
+        assert_eq!(std::fs::read(&zcode_db).unwrap(), zcode_before);
+        assert_eq!(std::fs::read(&cc_db).unwrap(), cc_before);
     }
 }

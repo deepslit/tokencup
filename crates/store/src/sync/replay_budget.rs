@@ -63,7 +63,7 @@ impl ReplayBudget {
         }
     }
 
-    pub(super) fn pace(&mut self) {
+    pub(crate) fn pace(&mut self) {
         self.charge();
         let Some(wake) = self.slot.as_deref().copied().flatten() else {
             return;
@@ -84,7 +84,7 @@ impl ReplayBudget {
         self.started = Instant::now();
     }
 
-    pub(super) fn checkpoint(&mut self) {
+    pub(crate) fn checkpoint(&mut self) {
         // Cursor lookups can be numerous on a continuation that has already
         // finished most files. Include that work without a clock syscall per file.
         if self.slot.is_some() && self.started.elapsed() >= CHECK_INTERVAL {

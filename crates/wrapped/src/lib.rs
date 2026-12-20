@@ -1049,6 +1049,17 @@ fn attach_transcripts(
             awaiting_user_ms: usage.and_then(|row| row.awaiting_user_ms),
             device_id: None,
             imported_from: usage.and_then(|row| row.imported_from.clone()),
+            parent_session_id: None,
+            agent_role: None,
+            agent_path: None,
+            session_kind: None,
+            efforts: None,
+            child_count: None,
+            own: None,
+            children: None,
+            matched_child_ids: None,
+            agent_breakdown: None,
+            matched_agent_ids: None,
         }
     });
     let sources: SampleSources = longest_sessions

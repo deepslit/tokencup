@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime};
 use tokencup_model::{
-    Breakdown, Delta, DeviceScope, Harness, HarnessSeries, HeatmapCell, Overview, ProjectSummary,
-    SeriesBucket, SeriesPoint, TimeRange, TokenCounts,
+    Breakdown, Delta, DeviceScope, Harness, HarnessSeries, HeatmapCell, Overview,
+    ProjectActivityBucket, ProjectHarnessCount, ProjectLongestItem, ProjectSummary,
+    ProjectTaskStats, SeriesBucket, SeriesPoint, SessionQuery, TimeRange, TokenCounts,
 };
 use tokencup_store::{DailyRollup, EventRow, ProjectRecord, Store, StoreError, UsageFilter};
 
@@ -549,7 +550,7 @@ fn filtered_buckets(
     Ok(result)
 }
 
-fn retained_buckets(
+fn retained_totals(
     store: &Store,
     range: TimeRange,
     filter: UsageFilter<'_>,
@@ -564,6 +565,15 @@ fn retained_buckets(
         bucket.totals.add(detail.totals);
         bucket.last_active_ms = bucket.last_active_ms.max(Some(activity));
     }
+    Ok(result)
+}
+
+fn retained_buckets(
+    store: &Store,
+    range: TimeRange,
+    filter: UsageFilter<'_>,
+) -> Result<BTreeMap<BucketKey, Bucket>> {
+    let mut result = retained_totals(store, range, filter)?;
     for row in store.filtered_daily_sessions(range, filter)? {
         let key = BucketKey {
             day: row.local_date,
@@ -632,6 +642,39 @@ pub(crate) fn complete_groups(
     ))
 }
 
+// A range cutting through a day can still use hourly totals if all its
+// detail survives and no timezone shift moves usage across the date bounds.
+fn retained_groups(
+    store: &Store,
+    calendar: &Calendar,
+    range: TimeRange,
+    filter: UsageFilter<'_>,
+) -> Result<Option<BTreeMap<BucketKey, Bucket>>> {
+    if let Some(groups) = complete_groups(store, calendar, range, filter)? {
+        return Ok(Some(groups));
+    }
+    if range.from_ms >= range.to_ms || filter.subscription_route.is_some() {
+        return Ok(None);
+    }
+    let first = calendar.date(range.from_ms)?;
+    let last = calendar.date(range.to_ms - 1)?;
+    if store.has_archived_usage(&first, &last)?
+        || store.may_have_detail_outside_days(&first, &last, range)?
+    {
+        return Ok(None);
+    }
+    if let Some(days) = calendar.full_days(range)? {
+        if store.rollup_activity_spills(
+            &calendar.date(days.from_ms)?,
+            &calendar.date(days.to_ms - 1)?,
+            range,
+        )? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(retained_totals(store, range, filter)?))
+}
+
 pub(crate) struct RecapBuckets {
     pub(crate) groups: BTreeMap<BucketKey, Bucket>,
     pub(crate) longest: Option<tokencup_store::SessionRow>,
@@ -642,7 +685,7 @@ pub(crate) fn complete_recap_buckets(
     calendar: &Calendar,
     range: TimeRange,
 ) -> Result<Option<RecapBuckets>> {
-    let Some(mut groups) = complete_groups(store, calendar, range, UsageFilter::default())? else {
+    let Some(mut groups) = retained_groups(store, calendar, range, UsageFilter::default())? else {
         return Ok(None);
     };
     let longest = fill_activity(store, range, &mut groups, true)?;
@@ -993,6 +1036,13 @@ fn overview_snapshot(
         } else {
             retained_buckets(ctx.store, range, filter)?
         }
+    } else if filter == UsageFilter::default() {
+        if let Some(mut groups) = retained_groups(ctx.store, &calendar, range, filter)? {
+            fill_activity(ctx.store, range, &mut groups, false)?;
+            groups
+        } else {
+            overview_days(ctx.store, &calendar, range, filter, false, false)?
+        }
     } else {
         overview_days(ctx.store, &calendar, range, filter, false, false)?
     };
@@ -1227,8 +1277,207 @@ pub fn project_scoped(
             include_hidden: true,
             ..peers.filter()
         };
-        Ok(projects_for(ctx, range, filter, &peers)?.into_iter().next())
+        let mut summary = projects_for(ctx, range, filter, &peers)?.into_iter().next();
+        if let Some(proj) = &mut summary {
+            proj.task_stats = Some(compute_project_task_stats(ctx, &id, range, &peers)?);
+        }
+        Ok(summary)
     })
+}
+
+fn local_day_start_offset(calendar: &Calendar, ts_ms: i64, add_days: i64) -> Result<i64> {
+    let tz = jiff::tz::TimeZone::system();
+    let zoned_ms = jiff::Timestamp::from_millisecond(ts_ms)
+        .ok()
+        .and_then(|ts| {
+            let date = ts.to_zoned(tz.clone()).date();
+            let shifted = date.checked_add(jiff::ToSpan::days(add_days)).ok()?;
+            let zoned = shifted.at(0, 0, 0, 0).to_zoned(tz).ok()?;
+            Some(zoned.timestamp().as_millisecond())
+        });
+    if let Some(ms) = zoned_ms {
+        return Ok(ms);
+    }
+    Ok(calendar
+        .day_start(ts_ms)?
+        .saturating_add(add_days.saturating_mul(DAY)))
+}
+
+fn project_stats_buckets(calendar: &Calendar, range: TimeRange) -> Result<(i64, Vec<i64>)> {
+    let span = range.to_ms.saturating_sub(range.from_ms);
+    if span <= 0 {
+        return Ok((HOUR, Vec::new()));
+    }
+    let d0 = local_day_start_offset(calendar, range.from_ms, 0)?;
+    let d1 = local_day_start_offset(calendar, range.to_ms - 1, 1)?;
+    let days = ((d1.saturating_sub(d0)) as f64 / DAY as f64).round() as i64;
+    let bucket_ms = if days <= 1 || span <= DAY {
+        HOUR
+    } else if days <= 62 {
+        DAY
+    } else {
+        7 * DAY
+    };
+    let step_days = (bucket_ms / DAY).max(1);
+    let n = if bucket_ms == HOUR {
+        (span as u64).div_ceil(HOUR as u64).max(1) as usize
+    } else {
+        (days.max(1) as u64).div_ceil(step_days as u64).max(1) as usize
+    };
+    let mut starts = Vec::with_capacity(n);
+    for i in 0..n {
+        let start = if bucket_ms == HOUR {
+            range
+                .from_ms
+                .saturating_add((i as i64).saturating_mul(HOUR))
+        } else {
+            local_day_start_offset(
+                calendar,
+                range.from_ms,
+                (i as i64).saturating_mul(step_days),
+            )?
+        };
+        starts.push(start);
+    }
+    Ok((bucket_ms, starts))
+}
+
+fn compute_project_task_stats(
+    ctx: &Ctx<'_>,
+    id: &str,
+    range: TimeRange,
+    peers: &Peers,
+) -> Result<ProjectTaskStats> {
+    let calendar = Calendar::current();
+    let (bucket_ms, starts) = project_stats_buckets(&calendar, range)?;
+    let mut stats = if !peers.local {
+        ProjectTaskStats {
+            root_tasks: 0,
+            raw_sessions: 0,
+            avg_task_duration_ms: 0.0,
+            avg_session_duration_ms: 0.0,
+            longest_task: None,
+            longest_session: None,
+            busy_ms: None,
+            awaiting_user_ms: None,
+            bucket_ms,
+            buckets: starts
+                .iter()
+                .map(|&ts_ms| ProjectActivityBucket {
+                    ts_ms,
+                    tasks: 0,
+                    sessions: 0,
+                })
+                .collect(),
+            by_harness_counts: Vec::new(),
+        }
+    } else if peers.attribution.is_none() && peers.filter() == UsageFilter::default() {
+        ctx.store
+            .project_task_stats(id, range, bucket_ms, &starts)?
+    } else {
+        let attribution = peers.attribution.as_deref();
+        let query = SessionQuery {
+            range: Some(range),
+            project_id: Some(id.to_owned()),
+            group_by_task: Some(false),
+            limit: u32::MAX,
+            offset: 0,
+            ..SessionQuery::default()
+        };
+        let rows = ctx.store.sessions_filtered(
+            &query,
+            attribution.map(Attribution::periods),
+            attribution.map_or(&[], Attribution::prefixes),
+            i64::MIN,
+            peers.filter(),
+        )?;
+        ctx.store.project_task_stats_from_filtered_rows(
+            rows,
+            Some(id),
+            range,
+            bucket_ms,
+            &starts,
+        )?
+    };
+
+    if peers.iter().next().is_some() {
+        let peer_query = SessionQuery {
+            range: Some(range),
+            project_id: Some(id.to_owned()),
+            limit: u32::MAX,
+            offset: 0,
+            ..SessionQuery::default()
+        };
+        let peer_rows = crate::peer_sessions(ctx, &peer_query, peers, u32::MAX)?;
+        if !peer_rows.is_empty() {
+            let mut task_dur_sum = stats.avg_task_duration_ms * f64::from(stats.root_tasks);
+            let mut raw_dur_sum = stats.avg_session_duration_ms * f64::from(stats.raw_sessions);
+            let mut by_h: BTreeMap<Harness, (u32, u32)> = stats
+                .by_harness_counts
+                .iter()
+                .map(|c| (c.harness, (c.tasks, c.sessions)))
+                .collect();
+            for p in peer_rows {
+                let dur = p.last_active_ms.saturating_sub(p.started_ms).max(0);
+                stats.root_tasks = stats.root_tasks.saturating_add(1);
+                stats.raw_sessions = stats.raw_sessions.saturating_add(1);
+                task_dur_sum += dur as f64;
+                raw_dur_sum += dur as f64;
+                let item = ProjectLongestItem {
+                    harness: p.harness,
+                    session_id: p.session_id,
+                    title: p.title,
+                    duration_ms: dur,
+                };
+                if stats
+                    .longest_task
+                    .as_ref()
+                    .is_none_or(|cur| dur > cur.duration_ms)
+                {
+                    stats.longest_task = Some(item.clone());
+                }
+                if stats
+                    .longest_session
+                    .as_ref()
+                    .is_none_or(|cur| dur > cur.duration_ms)
+                {
+                    stats.longest_session = Some(item);
+                }
+                let entry = by_h.entry(p.harness).or_default();
+                entry.0 += 1;
+                entry.1 += 1;
+                if !starts.is_empty() {
+                    let clamped = p.started_ms.max(range.from_ms);
+                    let pos = starts.partition_point(|&b| b <= clamped);
+                    let idx = pos.saturating_sub(1);
+                    if let Some(bucket) = stats.buckets.get_mut(idx) {
+                        bucket.tasks += 1;
+                        bucket.sessions += 1;
+                    }
+                }
+            }
+            stats.avg_task_duration_ms = if stats.root_tasks > 0 {
+                task_dur_sum / f64::from(stats.root_tasks)
+            } else {
+                0.0
+            };
+            stats.avg_session_duration_ms = if stats.raw_sessions > 0 {
+                raw_dur_sum / f64::from(stats.raw_sessions)
+            } else {
+                0.0
+            };
+            stats.by_harness_counts = by_h
+                .into_iter()
+                .map(|(harness, (tasks, sessions))| ProjectHarnessCount {
+                    harness,
+                    tasks,
+                    sessions,
+                })
+                .collect();
+        }
+    }
+
+    Ok(stats)
 }
 
 /// A stored day can straddle the chart's local day or week after a
@@ -1258,6 +1507,204 @@ fn complete_project_groups(
         .then_some(groups))
 }
 
+fn projects_for_complete_fast(
+    ctx: &Ctx<'_>,
+    calendar: &Calendar,
+    axis: &Axis,
+    range: TimeRange,
+    filter: UsageFilter<'_>,
+) -> Result<Option<Vec<ProjectSummary>>> {
+    if axis.bucket == SeriesBucket::Hour
+        || range.from_ms >= range.to_ms
+        || filter.subscription_route.is_some()
+        || filter.harness.is_some()
+        || filter.model.is_some()
+        || !filter.model_prefixes.is_empty()
+        || filter.project_id == Some(UNKNOWN)
+    {
+        return Ok(None);
+    }
+    let first = calendar.date(range.from_ms)?;
+    let last = calendar.date(range.to_ms - 1)?;
+    if ctx
+        .store
+        .complete_rollup_detail(&first, &last, range)?
+        .is_none()
+        || ctx
+            .store
+            .may_have_detail_outside_days(&first, &last, range)?
+    {
+        return Ok(None);
+    }
+    let day_bounds = ctx.store.retained_day_bounds_in_range(range)?;
+    let mut day_axis_idx: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(day_bounds.len());
+    for (day, d_first, d_last) in day_bounds {
+        let idx_first = axis.index(d_first);
+        let idx_last = axis.index(d_last);
+        if idx_first != idx_last {
+            return Ok(None);
+        }
+        let Some(idx) = idx_last else {
+            return Ok(None);
+        };
+        day_axis_idx.insert(day, idx);
+    }
+    let Some(activity) = ctx.store.project_activity_fast(
+        range,
+        &first,
+        &last,
+        filter.project_id,
+        filter.include_hidden,
+    )?
+    else {
+        return Ok(None);
+    };
+    let rollups = ctx.store.rollup_groups(&first, &last, filter)?;
+
+    #[derive(Default)]
+    struct FastProject {
+        totals: Totals,
+        by_harness: BTreeMap<Harness, Totals>,
+        by_model: BTreeMap<String, Totals>,
+        series: Vec<SeriesPoint>,
+    }
+
+    let mut by_proj: BTreeMap<String, FastProject> = BTreeMap::new();
+    for row in rollups {
+        if row.requests == 0 || row.project_id == UNKNOWN {
+            continue;
+        }
+        let Some(&idx) = day_axis_idx.get(&row.local_date) else {
+            return Ok(None);
+        };
+        if !activity
+            .last_active_by_project
+            .contains_key(&row.project_id)
+        {
+            return Ok(None);
+        }
+        let totals = Totals::from_rollup(&row);
+        let entry = by_proj
+            .entry(row.project_id)
+            .or_insert_with(|| FastProject {
+                series: axis
+                    .starts
+                    .iter()
+                    .map(|&ts| Totals::default().point(ts))
+                    .collect(),
+                ..FastProject::default()
+            });
+        entry.totals.add(totals);
+        entry.by_harness.entry(row.harness).or_default().add(totals);
+        let base_model = tokencup_model::ServiceTier::identity(&row.model);
+        if let Some(m_totals) = entry.by_model.get_mut(base_model.as_ref()) {
+            m_totals.add(totals);
+        } else {
+            entry.by_model.insert(base_model.into_owned(), totals);
+        }
+        let pt = &mut entry.series[idx];
+        pt.cost_usd += totals.cost;
+        pt.tokens += totals.tokens.total();
+        pt.requests += totals.requests;
+    }
+
+    let make_breakdown =
+        |key: &str, label: String, harness: Option<Harness>, totals: Totals, sessions: u64| {
+            Breakdown {
+                key: key.to_owned(),
+                label,
+                harness,
+                cost_usd: totals.cost,
+                estimated_cost_usd: (totals.estimated_cost > 0.0).then_some(totals.estimated_cost),
+                unpriced_requests: (totals.unpriced != 0).then_some(totals.unpriced),
+                tokens: totals.tokens,
+                requests: totals.requests,
+                sessions: count_u32(sessions),
+            }
+        };
+
+    let finish_one = |record: ProjectRecord, proj: FastProject| -> ProjectSummary {
+        let harnesses: Vec<Harness> = proj.by_harness.keys().copied().collect();
+        let mut total_sessions = 0_u64;
+        let mut by_harness: Vec<Breakdown> = proj
+            .by_harness
+            .into_iter()
+            .map(|(h, t)| {
+                let s = activity
+                    .harness_sessions
+                    .get(&(record.id.clone(), h))
+                    .copied()
+                    .unwrap_or(0);
+                total_sessions = total_sessions.saturating_add(s);
+                make_breakdown(h.as_str(), harness_label(h).into(), Some(h), t, s)
+            })
+            .collect();
+        by_harness.sort_by(compare_breakdowns);
+
+        let mut by_model: Vec<Breakdown> = proj
+            .by_model
+            .into_iter()
+            .map(|(model, t)| {
+                let s = activity
+                    .model_sessions
+                    .get(&(record.id.clone(), model.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                make_breakdown(&model, model.clone(), None, t, s)
+            })
+            .collect();
+        by_model.sort_by(compare_breakdowns);
+        by_model.truncate(5);
+        let top_model = by_model.first().map(|item| item.key.clone());
+        let last_active_ms = activity
+            .last_active_by_project
+            .get(&record.id)
+            .copied()
+            .unwrap_or(range.from_ms);
+        ProjectSummary {
+            id: record.id,
+            name: record.name,
+            root_path: record.root_path,
+            remote: record.remote,
+            paths: record.paths,
+            hidden: record.hidden,
+            by_harness,
+            by_model,
+            cost_usd: proj.totals.cost,
+            estimated_cost_usd: (proj.totals.estimated_cost > 0.0)
+                .then_some(proj.totals.estimated_cost),
+            unpriced_requests: (proj.totals.unpriced != 0).then_some(proj.totals.unpriced),
+            tokens: proj.totals.tokens,
+            requests: proj.totals.requests,
+            sessions: count_u32(total_sessions),
+            last_active_ms,
+            harnesses,
+            top_model,
+            series: proj.series,
+            series_bucket: Some(axis.bucket),
+            task_stats: None,
+        }
+    };
+
+    let mut result = Vec::with_capacity(by_proj.len());
+    for record in ctx.store.project_records()? {
+        if let Some(proj) = by_proj.remove(record.id.as_str()) {
+            result.push(finish_one(record, proj));
+        }
+    }
+    for (id, proj) in by_proj {
+        let record = project_record(&id, id.clone());
+        result.push(finish_one(record, proj));
+    }
+    result.sort_by(|a, b| {
+        b.cost_usd
+            .total_cmp(&a.cost_usd)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    Ok(Some(result))
+}
+
 fn projects_for(
     ctx: &Ctx<'_>,
     range: TimeRange,
@@ -1268,6 +1715,11 @@ fn projects_for(
     let axis = Axis::new(range, SeriesBucket::Auto)?;
     if axis.starts.is_empty() {
         return Ok(Vec::new());
+    }
+    if peers.local && peers.attribution.is_none() && peers.iter().next().is_none() {
+        if let Some(fast) = projects_for_complete_fast(ctx, &calendar, &axis, range, filter)? {
+            return Ok(fast);
+        }
     }
     let mut buckets = BTreeMap::<BucketKey, Bucket>::new();
     let mut points = BTreeMap::new();
@@ -1520,6 +1972,7 @@ impl<'a> Project<'a> {
             top_model,
             series,
             series_bucket,
+            task_stats: None,
         }
     }
 }
@@ -1660,14 +2113,14 @@ pub(crate) mod heavy_read_tests {
     }
 
     #[test]
-    fn recap_reuses_only_complete_session_groups_without_changing_activity() {
+    fn recap_matches_detail_for_full_and_partial_days() {
         let (mut store, start) = fixture();
         let calendar = Calendar::current();
         let range = TimeRange {
             from_ms: start + 1,
             to_ms: start + 3 * DAY - 1,
         };
-        let compare = |store: &Store| {
+        let compare = |store: &Store, range| {
             let RecapBuckets { groups, longest } = complete_recap_buckets(store, &calendar, range)
                 .unwrap()
                 .unwrap();
@@ -1683,17 +2136,20 @@ pub(crate) mod heavy_read_tests {
             }
             assert_eq!(longest, store.longest_session(range).unwrap());
         };
-        compare(&store);
+        compare(&store, range);
         let hidden = store.project_records().unwrap().remove(0);
         store.set_project_hidden(&hidden.id, true).unwrap();
-        compare(&store);
+        compare(&store, range);
         let partial = TimeRange {
             from_ms: start + HOUR,
             ..range
         };
-        assert!(complete_recap_buckets(&store, &calendar, partial)
-            .unwrap()
-            .is_none());
+        assert!(
+            complete_groups(&store, &calendar, partial, UsageFilter::default())
+                .unwrap()
+                .is_none()
+        );
+        compare(&store, partial);
         store.prune_events_before(start + DAY).unwrap();
         assert!(complete_recap_buckets(&store, &calendar, range)
             .unwrap()

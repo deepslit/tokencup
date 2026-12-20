@@ -435,6 +435,7 @@ fn claude_replay_finishes_while_sessions_keep_growing() {
 fn job_version(job: ReplayJob) -> u32 {
     match job {
         ReplayJob::Legacy(version) | ReplayJob::Scoped(_, version) => version,
+        ReplayJob::LineageBackfill => 27,
     }
 }
 

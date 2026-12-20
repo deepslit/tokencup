@@ -2,7 +2,12 @@ WITH edge(from_ms, to_ms) AS (
     VALUES (:from_ms, MIN(:full_start, :to_ms)), (MAX(:full_start, :full_end), :to_ms)
 ), activity AS (
     SELECT s.harness, s.session_id, s.first_ms, s.last_ms
-    FROM read_sessions_hours s
+    FROM read_session_hours s
+    WHERE s.hour_ms >= :full_start AND s.hour_ms < :full_end
+      AND s.project_key NOT IN (SELECT id FROM projects WHERE hidden)
+    UNION ALL
+    SELECT s.harness, s.session_id, s.first_ms, s.last_ms
+    FROM read_session_hours_routes s
     WHERE s.hour_ms >= :full_start AND s.hour_ms < :full_end
       AND s.project_key NOT IN (SELECT id FROM projects WHERE hidden)
     UNION ALL

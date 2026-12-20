@@ -1,15 +1,15 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokencup_model::{
-    CaptureBatch, CapturedTool, Harness, SessionFactKind, SessionMeta, TokenCounts, TurnOutcome,
-    UsageEvent,
+    CaptureBatch, CapturedTool, Harness, SessionFactKind, SessionKind, SessionLineage, SessionMeta,
+    SpawnClaim, TokenCounts, TurnOutcome, UsageEvent,
 };
 
 use crate::capture;
@@ -17,16 +17,51 @@ use crate::claude::prompt_title;
 use crate::common::{estimated_latency, normalize_project_path};
 use crate::live::{Marker, Timeline};
 
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct SubagentMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) parent_call_id: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(super) struct ParentToolCall {
+    pub(super) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) arg_agent_name: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ParentEvidence {
+    pub(super) cwd: Option<String>,
+    pub(super) tool_calls: BTreeMap<String, ParentToolCall>,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct State {
     #[serde(default)]
     pub(super) turns: bool,
+    #[serde(default)]
+    pub(super) lineage: bool,
     session_id: Option<String>,
     cwd: Option<String>,
     git_branch: Option<String>,
     started: Option<i64>,
     updated: Option<i64>,
     pub(super) marker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) subagent_metadata: Option<SubagentMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) associated_parent: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) parent_calls: BTreeMap<String, ParentToolCall>,
     messages: Vec<Message>,
 }
 
@@ -39,6 +74,8 @@ struct Message {
     prompt_chars: Option<u64>,
     #[serde(default)]
     captured_tools: Vec<CapturedTool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tool_call_refs: Vec<(String, ParentToolCall)>,
     #[serde(default)]
     compaction: bool,
     #[serde(default)]
@@ -64,7 +101,7 @@ struct Usage {
 pub(super) struct Changes {
     pub(super) reset: bool,
     ids: HashSet<String>,
-    all: bool,
+    pub(super) all: bool,
 }
 
 impl State {
@@ -83,6 +120,8 @@ impl State {
                 self.messages.truncate(len);
                 index.retain(|_, position| *position < len);
                 changes.all = true;
+            } else if let Some(patch) = record.get("$patch").filter(|patch| patch.is_object()) {
+                self.apply_patch(patch, &mut index, &mut changes);
             } else if record["id"].is_string() {
                 self.upsert(&record, &mut index, &mut changes);
             } else if let Some(set) = record.get("$set").filter(|set| set.is_object()) {
@@ -105,7 +144,81 @@ impl State {
                 }
             }
         }
+        self.refresh_parent_calls();
         changes
+    }
+
+    fn apply_patch(
+        &mut self,
+        patch: &Value,
+        index: &mut HashMap<String, usize>,
+        changes: &mut Changes,
+    ) {
+        if let Some(remove_ids) = patch["removeIds"].as_array() {
+            let removed: HashSet<&str> = remove_ids.iter().filter_map(Value::as_str).collect();
+            if !removed.is_empty() {
+                let before = self.messages.len();
+                self.messages
+                    .retain(|message| !removed.contains(message.id.as_str()));
+                if self.messages.len() != before {
+                    index.clear();
+                    for (position, message) in self.messages.iter().enumerate() {
+                        index.insert(message.id.clone(), position);
+                    }
+                    changes.reset = true;
+                    changes.all = true;
+                }
+            }
+        }
+        let apply_tool_patches = |message: &mut Message, tool_patches: &[Value]| {
+            for tool_patch in tool_patches {
+                let Some(call_id) = tool_patch["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                if let Some(agent_id) = tool_patch["agentId"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    if let Some((_, existing)) = message
+                        .tool_call_refs
+                        .iter_mut()
+                        .find(|(id, _)| id == call_id)
+                    {
+                        existing.agent_id = Some(agent_id.to_owned());
+                    }
+                }
+            }
+        };
+        if let (Some(id), Some(tool_patches)) = (
+            patch["id"].as_str().filter(|id| !id.is_empty()),
+            patch["toolCalls"].as_array(),
+        ) {
+            if let Some(&position) = index.get(id) {
+                apply_tool_patches(&mut self.messages[position], tool_patches);
+            }
+        }
+        if let Some(updates) = patch["updates"].as_array() {
+            for update in updates {
+                if let (Some(id), Some(tool_patches)) = (
+                    update["id"].as_str().filter(|id| !id.is_empty()),
+                    update["toolCalls"].as_array(),
+                ) {
+                    if let Some(&position) = index.get(id) {
+                        apply_tool_patches(&mut self.messages[position], tool_patches);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_parent_calls(&mut self) {
+        self.parent_calls.clear();
+        for message in &self.messages {
+            for (id, call) in &message.tool_call_refs {
+                self.parent_calls.insert(id.clone(), call.clone());
+            }
+        }
     }
 
     fn metadata(&mut self, record: &Value, changes: &mut Changes) {
@@ -116,10 +229,59 @@ impl State {
         if let Some(cwd) = record["cwd"].as_str().and_then(normalize_project_path) {
             changes.all |= self.cwd.as_ref() != Some(&cwd);
             self.cwd = Some(cwd);
+        } else if self.cwd.is_none() {
+            if let Some(cwd) = record["directories"]
+                .as_array()
+                .and_then(|dirs| dirs.first())
+                .and_then(Value::as_str)
+                .and_then(normalize_project_path)
+            {
+                changes.all = true;
+                self.cwd = Some(cwd);
+            }
         }
         if let Some(branch) = record["gitBranch"].as_str() {
             changes.all |= self.git_branch.as_deref() != Some(branch);
             self.git_branch = Some(branch.to_owned());
+        }
+        if let Some(kind) = record["kind"]
+            .as_str()
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty())
+        {
+            changes.all |= self.kind.as_deref() != Some(kind);
+            self.kind = Some(kind.to_owned());
+        }
+        if let Some(meta_obj) = record.get("subagentMetadata").and_then(Value::as_object) {
+            let mut next = self.subagent_metadata.clone().unwrap_or_default();
+            if let Some(agent_name) = meta_obj
+                .get("agentName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                next.agent_name = Some(agent_name.to_owned());
+            }
+            if let Some(parent_session_id) = meta_obj
+                .get("parentSessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                next.parent_session_id = Some(parent_session_id.to_owned());
+            }
+            if let Some(parent_call_id) = meta_obj
+                .get("parentCallId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                next.parent_call_id = Some(parent_call_id.to_owned());
+            }
+            if self.subagent_metadata.as_ref() != Some(&next) {
+                changes.all = true;
+                self.subagent_metadata = Some(next);
+            }
         }
         if let Some(start) = timestamp(&record["startTime"]) {
             self.started = Some(start);
@@ -134,6 +296,12 @@ impl State {
             return;
         };
         changes.ids.insert(id.to_owned());
+        let tool_call_refs = value["toolCalls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(parent_tool_call)
+            .collect();
         let message = Message {
             id: id.to_owned(),
             timestamp: timestamp(&value["timestamp"]),
@@ -148,6 +316,7 @@ impl State {
                     tool_record(tool, id, index, timestamp(&value["timestamp"])?)
                 })
                 .collect(),
+            tool_call_refs,
             assistant: value["type"] == "gemini",
             compaction: matches!(
                 value["type"].as_str(),
@@ -180,8 +349,143 @@ impl State {
         }
     }
 
+    pub(super) fn agent_role(&self) -> Option<String> {
+        self.subagent_metadata
+            .as_ref()
+            .and_then(|meta| meta.agent_name.clone())
+    }
+
+    pub(super) fn usage_event_ids(&self, own_session_id: &str) -> Vec<String> {
+        self.messages
+            .iter()
+            .filter(|message| message.usage.is_some() && message.timestamp.is_some())
+            .map(|message| format!("gemini:{own_session_id}:{}", message.id))
+            .collect()
+    }
+
+    pub(super) fn lineage(&self) -> Option<SessionLineage> {
+        if self
+            .kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case("main"))
+        {
+            return Some(SessionLineage {
+                session_kind: Some(SessionKind::Main),
+                ..Default::default()
+            });
+        }
+        let meta = self.subagent_metadata.as_ref()?;
+        let parent = meta
+            .parent_session_id
+            .as_deref()
+            .filter(|p| !p.is_empty() && Some(*p) != self.session_id.as_deref())?;
+        Some(SessionLineage {
+            parent_session_id: Some(parent.to_owned()),
+            parent_call_id: meta.parent_call_id.clone(),
+            agent_role: meta.agent_name.clone(),
+            agent_path: None,
+            session_kind: Some(SessionKind::Subagent),
+            effort: None,
+        })
+    }
+
+    pub(super) fn spawn_claims(&self) -> Vec<SpawnClaim> {
+        self.parent_calls
+            .iter()
+            .filter_map(|(call_id, call)| {
+                let child_session_id = call.agent_id.as_deref()?.to_owned();
+                Some(SpawnClaim {
+                    call_id: call_id.clone(),
+                    child_session_id,
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn clear_messages(&mut self) {
         self.messages.clear();
+    }
+
+    pub(super) fn parent_evidence(&self) -> Option<(String, ParentEvidence)> {
+        if self.kind.as_deref() == Some("subagent") {
+            return None;
+        }
+        let session_id = self
+            .session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?
+            .to_owned();
+        Some((
+            session_id,
+            ParentEvidence {
+                cwd: self.marker.clone().or_else(|| self.cwd.clone()),
+                tool_calls: self.parent_calls.clone(),
+            },
+        ))
+    }
+
+    /// Associate a nested session with its parent ONLY on explicit, nonconflicting evidence.
+    pub(super) fn resolve_parent(
+        &self,
+        dir_parent_id: Option<&str>,
+        parents: &HashMap<String, ParentEvidence>,
+    ) -> Option<String> {
+        let dir_parent_id = dir_parent_id.filter(|id| !id.is_empty())?;
+        if self.kind.as_deref() != Some("subagent") {
+            return None;
+        }
+        let meta = self.subagent_metadata.as_ref()?;
+        let own_session_id = self.session_id.as_deref().filter(|id| !id.is_empty())?;
+        let meta_parent = meta
+            .parent_session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        if meta_parent != dir_parent_id || meta_parent == own_session_id {
+            return None;
+        }
+        let parent = parents.get(meta_parent)?;
+        let child_cwd = self.marker.as_deref().or(self.cwd.as_deref());
+        if let (Some(c_cwd), Some(p_cwd)) = (child_cwd, parent.cwd.as_deref()) {
+            if c_cwd != p_cwd {
+                return None;
+            }
+        }
+        let child_agent_name = meta.agent_name.as_deref().filter(|name| !name.is_empty());
+        if let Some(call_id) = meta.parent_call_id.as_deref().filter(|id| !id.is_empty()) {
+            let call = parent.tool_calls.get(call_id)?;
+            if let Some(expected_agent_id) = call.agent_id.as_deref() {
+                if expected_agent_id != own_session_id {
+                    return None;
+                }
+            }
+            let call_named_agent = call.arg_agent_name.as_deref().unwrap_or(call.name.as_str());
+            let name_matches = match child_agent_name {
+                Some(agent_name) => {
+                    if call_named_agent != agent_name {
+                        return None;
+                    }
+                    true
+                }
+                None => false,
+            };
+            let id_matches = call.agent_id.as_deref() == Some(own_session_id);
+            if !name_matches && !id_matches {
+                return None;
+            }
+            return Some(meta_parent.to_owned());
+        }
+        for call in parent.tool_calls.values() {
+            if call.agent_id.as_deref() == Some(own_session_id) {
+                if let Some(agent_name) = child_agent_name {
+                    let call_named_agent =
+                        call.arg_agent_name.as_deref().unwrap_or(call.name.as_str());
+                    if call_named_agent != agent_name {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(meta_parent.to_owned())
     }
 
     pub(super) fn turn_totals(&self) -> Option<(u64, u64)> {
@@ -325,9 +629,17 @@ impl State {
         result
     }
 
-    pub(super) fn events(&self, session: &SessionMeta, changes: &Changes) -> Vec<UsageEvent> {
+    pub(super) fn events(
+        &self,
+        session: &SessionMeta,
+        changes: &Changes,
+        associated_parent: Option<&str>,
+    ) -> Vec<UsageEvent> {
         let mut previous = None;
         let mut events = Vec::new();
+        let target_session = associated_parent.unwrap_or(&session.session_id);
+        let declared_subagent =
+            associated_parent.is_some() || self.kind.as_deref() == Some("subagent");
         for message in &self.messages {
             let start = previous;
             if message.title.is_some() || message.assistant {
@@ -346,7 +658,7 @@ impl State {
             events.push(UsageEvent {
                 id: format!("gemini:{}:{}", session.session_id, message.id),
                 harness: session.harness,
-                session_id: session.session_id.clone(),
+                session_id: target_session.to_owned(),
                 cwd: session.cwd.clone(),
                 project_id: None,
                 git_branch: session.git_branch.clone(),
@@ -361,11 +673,53 @@ impl State {
                 tool_names: usage.tool_names.clone(),
                 is_error: usage.is_error,
                 capture: usage.capture.clone(),
-                is_subagent: usage.is_subagent,
+                is_subagent: usage.is_subagent || declared_subagent,
             });
         }
         events
     }
+}
+
+fn parent_tool_call(call: &Value) -> Option<(String, ParentToolCall)> {
+    let id = call["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?
+        .to_owned();
+    let name = call["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())?
+        .to_owned();
+    let agent_id = call["agentId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let input = call.get("args").unwrap_or(&call["arguments"]);
+    let arg_agent_name = [
+        "agent_name",
+        "agentName",
+        "subagent_type",
+        "subagentType",
+        "agent",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        input[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    });
+    Some((
+        id,
+        ParentToolCall {
+            name,
+            agent_id,
+            arg_agent_name,
+        },
+    ))
 }
 
 fn timestamp(value: &Value) -> Option<i64> {

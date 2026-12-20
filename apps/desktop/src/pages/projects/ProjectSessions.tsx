@@ -1,141 +1,382 @@
-import type { Harness, ProjectSummary, SessionSummary, TimeRange } from "@tokencup/contract";
+import type {
+  Harness,
+  ProjectLongestItem,
+  ProjectSummary,
+  SessionSort,
+  SessionSummary,
+  TimeRange,
+} from "@tokencup/contract";
 import { useScope } from "@/lib/subscriptionView";
-import { ArrowLeft, ChevronDown, ChevronUp, ExternalLink, GitBranch, List, MessagesSquare, Search } from "lucide-react";
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  ExternalLink,
+  GitBranch,
+  List,
+  MessagesSquare,
+  Search,
+} from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams, useSearchParams } from "react-router";
 import { BarList, StackBar } from "@/components/charts/BarList";
 import { PageHeader } from "@/components/layout/PageHeader";
+import { PoolTiles, useShareView, type ShareView } from "@/components/quota/QuotaShare";
+import {
+  AgentBreakdownList,
+  SessionTaskBadges,
+  TaskBreakdownList,
+} from "@/components/sessions/TaskBreakdownList";
 import { Card } from "@/components/ui/Card";
+import { CostNote, RowCost } from "@/components/ui/Cost";
 import { DeviceFilter } from "@/components/ui/DeviceFilter";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { TextField } from "@/components/ui/form";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { Skeleton, Stat } from "@/components/ui/misc";
-import { RangePicker } from "@/components/ui/RangePicker";
-import { Segmented } from "@/components/ui/Segmented";
-import { RowCost } from "@/components/ui/Cost";
-import { useProject, useSessions } from "@/data/queries";
-import { useProjectRange } from "./useProjectRange";
 import { Pager } from "@/components/ui/Pager";
+import { RangePicker } from "@/components/ui/RangePicker";
 import { ReadFailed } from "@/components/ui/ReadFailed";
+import { Segmented } from "@/components/ui/Segmented";
+import { useProject, useQuotaShares, useSessions } from "@/data/queries";
 import { cn } from "@/lib/cn";
 import { clock, duration, int, locale, shortModel, tokens, totalTokens } from "@/lib/format";
-import { addSums, type CostSum } from "@/lib/price";
-import { harnessMeta, modelColor } from "@/lib/harness";
-import { DAY, HOUR, dayStart } from "@/lib/range";
-import { tuned } from "@/lib/tone";
-import { RatingControls, SessionDetailGrid } from "@/pages/sessions/SessionDetail";
+import { HARNESS, harnessMeta, modelColor } from "@/lib/harness";
+import { mixOfSum } from "@/lib/price";
+import {
+  PROJECT_SESSIONS_PAGE_SIZE,
+  buildProjectRangeStats,
+  buildProjectSessionsPageQuery,
+  findSelectedInRows,
+  resolveSelectedProjectSession,
+  shouldTaskRowAutoExpand,
+  sliceProjectSessionsPage,
+} from "@/lib/projectSessionsView";
+import { DAY, HOUR } from "@/lib/range";
 import { historyUrl } from "@/lib/sessionList";
+import {
+  childRoleLabel,
+  flattenTaskBreakdown,
+  hasAgentBreakdown,
+  isGroupedTask,
+  isGuardianSession,
+  shortSessionId,
+  taskWallSpanMs,
+} from "@/lib/taskGroups";
+import { tuned } from "@/lib/tone";
+import { Detail, RatingControls, SessionDetailGrid } from "@/pages/sessions/SessionDetail";
+import { useProjectRange } from "./useProjectRange";
 
-/** One `get_sessions` call for the whole project in range (stats need every row); the list renders it in pages. */
-const CAP = 2000;
-const PAGE = 80;
+type ViewMode = "tasks" | "raw";
 
-type SortKey = "time" | "cost" | "duration";
-const len = (s: SessionSummary) => s.lastActiveMs - s.startedMs;
-const SORT: Record<SortKey, (a: SessionSummary, b: SessionSummary) => number> = {
-  time: (a, b) => b.lastActiveMs - a.lastActiveMs,
-  cost: (a, b) => b.costUsd - a.costUsd,
-  duration: (a, b) => len(b) - len(a),
-};
+const len = (s: SessionSummary) => taskWallSpanMs(s);
+
+interface NavEntry {
+  key: string;
+  domId: string;
+  root: SessionSummary;
+  target: SessionSummary;
+  isMainOwn: boolean;
+  isChild: boolean;
+}
+
+const rootKeyOf = (s: { harness: Harness; sessionId: string }) => `${s.harness}:${s.sessionId}`;
 
 /**
- * /projects/:id/sessions — every session of one project in the range: stats on top, the list on the left,
- * the selected session beside it (or instead of it on a narrow window). `?s=<sessionId>` is the selection;
- * ↑ / ↓ step through the list. No polling: the data refreshes on `usage://updated` like every list.
+ * /projects/:id/sessions — root tasks (grouped by verified same-project parent-child lineage by default)
+ * or raw sessions of one project in the range: full-range stats on top (`get_project`), server-paginated
+ * list on the left (`get_sessions`), and the selected task / main-own / child session beside it.
  */
 export function ProjectSessionsPage() {
   const { t } = useTranslation();
   const { id = "" } = useParams();
   const rs = useProjectRange();
   const scope = useScope();
-  const project = useProject(id, rs.range, scope);
-  const sessions = useSessions({ range: rs.range, harness: null, projectId: id, search: null, limit: CAP + 1, offset: 0 }, scope);
-  const { isLoading } = sessions;
-  const data = useMemo(() => sessions.data?.slice(0, CAP), [sessions.data]);
   const [params, setParams] = useSearchParams();
-  const [search, setSearch] = useState("");
-  const q = useDeferredValue(search.trim().toLowerCase());
-  const [sort, setSort] = useState<SortKey>("time");
-  const [page, setPage] = useState(0);
+  const viewMode: ViewMode = params.get("view") === "raw" ? "raw" : "tasks";
+  const grouped = viewMode === "tasks";
 
-  const rows = useMemo(() => {
-    const all = data ?? [];
-    const hit = (s: SessionSummary) =>
-      !q ||
-      (s.title ?? "").toLowerCase().includes(q) ||
-      (s.gitBranch ?? "").toLowerCase().includes(q) ||
-      (s.cwd ?? "").toLowerCase().includes(q) ||
-      s.sessionId.toLowerCase().includes(q) ||
-      s.models.some((m) => m.toLowerCase().includes(q));
-    return all.filter(hit).sort(SORT[sort]);
-  }, [data, q, sort]);
-  useEffect(() => setPage(0), [q, sort, id, rs.range.fromMs, rs.range.toMs]);
+  const [search, setSearch] = useState("");
+  const q = useDeferredValue(search.trim());
+  const searching = search.trim() !== q;
+  const [sort, setSort] = useState<SessionSort>("time");
+  const [page, setPage] = useState(0);
+  const [expandedTasks, setExpandedTasks] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => setPage(0), [q, sort, id, viewMode, rs.range.fromMs, rs.range.toMs]);
+
+  const project = useProject(id, rs.range, scope);
+  const pageQuery = useMemo(
+    () =>
+      buildProjectSessionsPageQuery({
+        range: rs.range,
+        projectId: id,
+        search: q,
+        grouped,
+        sort,
+        page,
+        pageSize: PROJECT_SESSIONS_PAGE_SIZE,
+      }),
+    [grouped, id, page, q, rs.range, sort],
+  );
+  const sessions = useSessions(pageQuery, scope, Boolean(id) && !searching);
+  const share = useShareView(useQuotaShares(rs.range, "session", { scope }).data);
+
+  const ready = !searching && !sessions.isError && sessions.data != null;
+  const { rows: pageRows, hasNext } = useMemo(
+    () => sliceProjectSessionsPage(ready ? sessions.data : undefined, PROJECT_SESSIONS_PAGE_SIZE),
+    [ready, sessions.data],
+  );
 
   const selId = params.get("s");
-  const harness = params.get("h");
-  const index = selId ? rows.findIndex((s) => s.sessionId === selId && (!harness || s.harness === harness)) : -1;
-  const sel = index >= 0 ? rows[index] : null;
-  const current = index >= 0 ? Math.floor(index / PAGE) : Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE) - 1));
-  const select = (s: SessionSummary | null) => {
+  const rawHarness = params.get("h");
+  const harness: Harness | null =
+    rawHarness && Object.hasOwn(HARNESS, rawHarness) ? (rawHarness as Harness) : null;
+  const selOwn = params.get("own") === "1";
+
+  const onPageSelection = useMemo(
+    () => findSelectedInRows(pageRows, selId, harness, selOwn, grouped),
+    [grouped, harness, pageRows, selId, selOwn],
+  );
+
+  const lookup = useSessions(
+    {
+      range: rs.range,
+      harness,
+      projectId: id,
+      search: null,
+      sessionId: selId ?? undefined,
+      groupByTask: grouped,
+      limit: harness ? 1 : 16,
+      offset: 0,
+    },
+    scope,
+    Boolean(id && selId && ready && !onPageSelection),
+  );
+
+  const { resolved } = useMemo(
+    () =>
+      resolveSelectedProjectSession({
+        pageRows,
+        lookupRows: lookup.data,
+        selId,
+        harness,
+        selOwn,
+        grouped,
+      }),
+    [grouped, harness, lookup.data, pageRows, selId, selOwn],
+  );
+
+  // Auto-expand a root task when search matched one of its children or URL deep-linked to a child/own row.
+  const isTaskOpen = (s: SessionSummary) =>
+    shouldTaskRowAutoExpand({
+      task: s,
+      searchQuery: q,
+      expandedKeys: expandedTasks,
+      resolved,
+    });
+
+  const toggleExpand = (s: SessionSummary) => {
+    const key = rootKeyOf(s);
+    setExpandedTasks((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const selectByIdentity = (
+    target: { harness: Harness; sessionId: string } | null,
+    opts?: { isMainOwn?: boolean; nextPage?: number },
+  ) => {
     const next = new URLSearchParams(params);
-    if (s) {
-      next.set("s", s.sessionId);
-      next.set("h", s.harness);
+    if (target) {
+      next.set("s", target.sessionId);
+      next.set("h", target.harness);
+      if (opts?.isMainOwn) next.set("own", "1");
+      else next.delete("own");
     } else {
       next.delete("s");
       next.delete("h");
+      next.delete("own");
     }
-    setPage(current);
+    if (opts?.nextPage != null) setPage(opts.nextPage);
     setParams(next, { replace: true });
   };
-  const changePage = (n: number) => {
-    if (selId) select(null);
-    setPage(n);
+
+  const selectTarget = (
+    target: SessionSummary | null,
+    opts?: { isMainOwn?: boolean; keepPage?: number },
+  ) => {
+    selectByIdentity(target, { isMainOwn: opts?.isMainOwn, nextPage: opts?.keepPage });
   };
 
-  // ↑ / ↓ step through the list (not while typing); the step reveals more rows and keeps the row in view
-  // (`at` runs ahead of the URL so a held-down key doesn't repeat the same step before React re-renders)
-  const at = useRef(index);
-  at.current = index;
+  const setViewMode = (mode: ViewMode) => {
+    const next = new URLSearchParams(params);
+    if (mode === "raw") next.set("view", "raw");
+    else next.delete("view");
+    next.delete("own");
+    setPage(0);
+    setParams(next, { replace: true });
+  };
+
+  const changePage = (n: number) => {
+    const clamped = Math.max(0, n);
+    if (selId) selectTarget(null, { keepPage: clamped });
+    else setPage(clamped);
+  };
+
+  // Visible navigable entries on the current page for ↑ / ↓ / ← / → keyboard navigation
+  const navEntries = useMemo<NavEntry[]>(() => {
+    const out: NavEntry[] = [];
+    for (const r of pageRows) {
+      out.push({
+        key: `root:${r.harness}:${r.sessionId}`,
+        domId: `ps-${r.harness}-${r.sessionId}`,
+        root: r,
+        target: r,
+        isMainOwn: false,
+        isChild: false,
+      });
+      if (grouped && isTaskOpen(r)) {
+        for (const item of flattenTaskBreakdown(r)) {
+          const isMain = item.kind === "main_own";
+          out.push({
+            key: `${item.key}:${r.sessionId}`,
+            domId: `ps-${r.harness}-${r.sessionId}`,
+            root: r,
+            target: item.summary,
+            isMainOwn: isMain,
+            isChild: !isMain,
+          });
+        }
+      }
+    }
+    return out;
+  }, [pageRows, grouped, expandedTasks, q, resolved]);
+
+  const navIndex = resolved
+    ? navEntries.findIndex(
+        (e) =>
+          e.target.sessionId === resolved.target.sessionId &&
+          e.target.harness === resolved.target.harness &&
+          e.isMainOwn === resolved.isMainOwn &&
+          e.isChild === resolved.isChild,
+      )
+    : -1;
+
+  const at = useRef(navIndex);
+  at.current = navIndex;
   const step = useRef<(d: number) => void>(() => {});
   step.current = (d: number) => {
-    if (rows.length === 0) return;
+    if (navEntries.length === 0) return;
     const from = at.current;
-    const next = from < 0 ? (d > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, from + d));
+    const next =
+      from < 0
+        ? d > 0
+          ? 0
+          : navEntries.length - 1
+        : Math.min(navEntries.length - 1, Math.max(0, from + d));
     if (next === from) return;
     at.current = next;
-    select(rows[next]);
-    requestAnimationFrame(() => document.getElementById(`ps-${rows[next].harness}-${rows[next].sessionId}`)?.scrollIntoView({ block: "nearest" }));
+    const entry = navEntries[next];
+    selectTarget(entry.target, { isMainOwn: entry.isMainOwn });
+    requestAnimationFrame(() =>
+      document.getElementById(entry.domId)?.scrollIntoView({ block: "nearest" }),
+    );
   };
+
+  const arrowFold = useRef<(expand: boolean) => void>(() => {});
+  arrowFold.current = (expand: boolean) => {
+    if (!grouped || !resolved) return;
+    const r = resolved.root;
+    if (!isGroupedTask(r) && !hasAgentBreakdown(r)) return;
+    const key = rootKeyOf(r);
+    if (expand) {
+      if (!isTaskOpen(r)) {
+        setExpandedTasks((prev) => new Set(prev).add(key));
+      }
+    } else if (resolved.isChild || resolved.isMainOwn) {
+      selectTarget(r);
+    } else if (isTaskOpen(r)) {
+      setExpandedTasks((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open], [role="dialog"]')) return;
-      if (el && (el.closest('input, textarea, select, [role="tablist"], [role="listbox"], [role="menu"]') || el.isContentEditable)) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        document.querySelector('dialog[open], [role="dialog"]')
+      )
+        return;
+      if (
+        el &&
+        (el.closest('input, textarea, select, [role="tablist"], [role="listbox"], [role="menu"]') ||
+          el.isContentEditable)
+      )
+        return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         step.current(e.key === "ArrowDown" ? 1 : -1);
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        arrowFold.current(e.key === "ArrowRight");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const name = project.data?.name ?? data?.[0]?.projectName ?? "…";
+  const projectForStats: ProjectSummary | null | undefined = project.isLoading
+    ? undefined
+    : (project.data ?? null);
+  const fullStats = useMemo(
+    () => buildProjectRangeStats(projectForStats, rs.range, grouped),
+    [grouped, projectForStats, rs.range],
+  );
+
+  const name = project.data?.name ?? pageRows[0]?.projectName ?? (project.isLoading ? "…" : id);
+  const pagerTotal =
+    !q && fullStats
+      ? fullStats.count
+      : page === 0 && ready && !hasNext
+        ? pageRows.length
+        : undefined;
+
   const backParams = new URLSearchParams(params);
   backParams.delete("s");
   backParams.delete("h");
+  backParams.delete("own");
+  backParams.delete("view");
   backParams.set("p", id);
   const back = "/projects?" + backParams;
+
+  const listLoading = (sessions.isLoading || searching) && !ready;
 
   return (
     <div className="px-2 pb-6">
       <PageHeader
         title={
           <span className="flex min-w-0 items-center gap-2">
-            <Link to={back} aria-label={t("projects.backToProject")} title={t("projects.backToProject")} className="glass-strong flex size-9 shrink-0 items-center justify-center rounded-full text-ink-3 hover:text-ink">
+            <Link
+              to={back}
+              aria-label={t("projects.backToProject")}
+              title={t("projects.backToProject")}
+              className="glass-strong flex size-9 shrink-0 items-center justify-center rounded-full text-ink-3 hover:text-ink"
+            >
               <ArrowLeft size={16} />
             </Link>
             <span className="truncate">{name}</span>
@@ -143,25 +384,68 @@ export function ProjectSessionsPage() {
         }
         subtitle={
           <span className="flex flex-wrap items-center gap-x-2">
-            {data ? t("projects.sessionsOf", { count: data.length }) : " "}
-            <Link to={historyUrl(params, id)} className="inline-flex items-center gap-1 text-ink-4 hover:text-ink">
+            {fullStats
+              ? grouped
+                ? t("projects.tasksOf", { tasks: fullStats.rootTasks, raw: fullStats.rawCount })
+                : t("projects.sessionsOf", { count: fullStats.rawCount })
+              : " "}
+            <Link
+              to={historyUrl(params, id)}
+              className="inline-flex items-center gap-1 text-ink-4 hover:text-ink"
+            >
               <ExternalLink size={11} /> {t("projects.openInSessions")}
             </Link>
           </span>
         }
       >
+        <Segmented
+          size="sm"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: "tasks", label: t("sessions.viewTasks") },
+            { value: "raw", label: t("sessions.viewRaw") },
+          ]}
+        />
         <DeviceFilter />
         <RangePicker state={rs} />
       </PageHeader>
 
       <div className="flex flex-col gap-4">
-        {sessions.isError && !data ? <ReadFailed retry={() => sessions.refetch()} busy={sessions.isFetching} /> :
-          <StatsCard sessions={data} range={rs.range} byModel={project.data?.byModel} onPick={(s) => { setSearch(""); select(s); }} capped={(sessions.data?.length ?? 0) > CAP} />}
+        {project.isError && project.data === undefined ? (
+          <ReadFailed retry={() => project.refetch()} busy={project.isFetching} />
+        ) : (
+          <StatsCard
+            project={projectForStats}
+            grouped={grouped}
+            range={rs.range}
+            byModel={project.data?.byModel}
+            onPickLongest={(item) => {
+              setSearch("");
+              selectByIdentity({ harness: item.harness, sessionId: item.sessionId });
+            }}
+          />
+        )}
 
         <div className="grid grid-cols-12 gap-4">
-          <Card index={2} padded={false} className={cn("col-span-12 lg:col-span-5", sel && "max-lg:hidden")}>
+          <Card
+            index={2}
+            padded={false}
+            className={cn("col-span-12 lg:col-span-5", resolved && "max-lg:hidden")}
+          >
             <div className="flex flex-wrap items-center gap-2 p-4 pb-2">
-              <TextField type="search" aria-label={t("projects.searchSessions")} className="min-w-0 flex-1" icon={<Search size={14} />} placeholder={t("projects.searchSessions")} value={search} onChange={(e) => { setSearch(e.target.value); if (selId) select(null); }} />
+              <TextField
+                type="search"
+                aria-label={t("projects.searchSessions")}
+                className="min-w-0 flex-1"
+                icon={<Search size={14} />}
+                placeholder={t("projects.searchSessions")}
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  if (selId) selectTarget(null, { keepPage: 0 });
+                }}
+              />
               <Segmented
                 size="sm"
                 value={sort}
@@ -173,31 +457,95 @@ export function ProjectSessionsPage() {
                 ]}
               />
             </div>
-            {rows.length > PAGE && (
+            {(page > 0 || hasNext) && (
               <div className="flex justify-end px-4 pb-2">
-                <Pager page={current} total={rows.length} onFirst={() => changePage(0)} onPrev={() => changePage(current - 1)}
-                  onNext={() => changePage(current + 1)} hasNext={(current + 1) * PAGE < rows.length} />
+                <Pager
+                  page={page}
+                  total={pagerTotal}
+                  onFirst={() => changePage(0)}
+                  onPrev={() => changePage(page - 1)}
+                  onNext={() => changePage(page + 1)}
+                  hasNext={hasNext}
+                  busy={sessions.isFetching}
+                />
               </div>
             )}
-            <ul key={JSON.stringify([current, q, sort])} className="flex max-h-[calc(100vh-220px)] flex-col gap-0.5 overflow-y-auto px-2 pb-3">
-              {isLoading && !data && [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="mx-2 my-1 h-12" />)}
-              {data && rows.length === 0 && (
-                <li>
-                  <EmptyState icon={<MessagesSquare size={16} />} text={t(q ? "sessions.noResults" : "projects.noSessions")} />
-                </li>
-              )}
-              {rows.slice(current * PAGE, (current + 1) * PAGE).map((s) => (
-                <Row key={s.harness + s.sessionId} s={s} sort={sort} active={s.sessionId === sel?.sessionId && s.harness === sel.harness} onClick={() => select(s)} />
-              ))}
-            </ul>
+            {sessions.isError && !ready ? (
+              <div className="p-4 pt-1">
+                <ReadFailed retry={() => sessions.refetch()} busy={sessions.isFetching} />
+              </div>
+            ) : (
+              <ul
+                key={JSON.stringify([page, q, sort, viewMode])}
+                className="flex max-h-[calc(100vh-220px)] flex-col gap-1 overflow-y-auto px-2 pb-3"
+              >
+                {listLoading &&
+                  [0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="mx-2 my-1 h-12" />)}
+                {ready && pageRows.length === 0 && (
+                  <li>
+                    <EmptyState
+                      icon={<MessagesSquare size={16} />}
+                      text={t(q ? "sessions.noResults" : "projects.noSessions")}
+                    />
+                  </li>
+                )}
+                {pageRows.map((s) => {
+                  const open = grouped && isTaskOpen(s);
+                  const rootSelected =
+                    resolved?.root.sessionId === s.sessionId &&
+                    resolved.root.harness === s.harness &&
+                    !resolved.isChild &&
+                    !resolved.isMainOwn;
+                  const activeChildId =
+                    resolved?.root.sessionId === s.sessionId &&
+                    resolved.root.harness === s.harness &&
+                    (resolved.isChild || resolved.isMainOwn)
+                      ? resolved.target.sessionId
+                      : null;
+                  return (
+                    <Row
+                      key={s.harness + ":" + s.sessionId}
+                      s={s}
+                      sort={sort}
+                      rawView={!grouped}
+                      open={open}
+                      active={rootSelected}
+                      activeChildId={activeChildId}
+                      activeIsMainOwn={Boolean(resolved?.isMainOwn)}
+                      onClick={() => selectTarget(s)}
+                      onToggleExpand={() => toggleExpand(s)}
+                      onPickBreakdown={(target, isMainOwn) => selectTarget(target, { isMainOwn })}
+                    />
+                  );
+                })}
+              </ul>
+            )}
           </Card>
 
-          <div className={cn("col-span-12 lg:col-span-7", !sel && "max-lg:hidden")}>
-            {sel ? (
-              <DetailPanel s={sel} pos={index} total={rows.length} onStep={(d) => step.current(d)} onClose={() => select(null)} projectId={id} />
+          <div className={cn("col-span-12 lg:col-span-7", !resolved && "max-lg:hidden")}>
+            {resolved ? (
+              <DetailPanel
+                s={resolved.target}
+                parentTask={resolved.isChild || resolved.isMainOwn ? resolved.root : null}
+                isMainOwn={resolved.isMainOwn}
+                pos={navIndex}
+                total={navEntries.length}
+                share={share}
+                onStep={(d) => step.current(d)}
+                onClose={() => selectTarget(null)}
+                onSelectTarget={(target, isMainOwn) => selectTarget(target, { isMainOwn })}
+                projectId={id}
+              />
+            ) : selId && lookup.isLoading ? (
+              <Card index={3} className="lg:sticky lg:top-4">
+                <Skeleton className="h-[260px]" />
+              </Card>
             ) : (
               <Card index={3} className="lg:sticky lg:top-4">
-                <EmptyState icon={<List size={16} />} text={t(selId && data ? "projects.noSessions" : "projects.pickSession")} />
+                <EmptyState
+                  icon={<List size={16} />}
+                  text={t(selId && ready && !lookup.isFetching ? "projects.noSessions" : "projects.pickSession")}
+                />
               </Card>
             )}
           </div>
@@ -209,82 +557,29 @@ export function ProjectSessionsPage() {
 
 /* ── stats ── */
 
-interface Stats {
-  count: number;
-  /** a sum with its estimated and unpriced parts (0.29.0) */
-  cost: CostSum;
-  tokens: number;
-  avg: number;
-  longest: SessionSummary | null;
-  busy: number | null;
-  awaiting: number | null;
-  harness: { key: Harness; cost: CostSum; count: number }[];
-  buckets: { ts: number; n: number }[];
-  bucketMs: number;
-}
-
-/** Sessions per day (per hour for a one-day range, per week past ~2 months), by start time. */
-function statsOf(rows: SessionSummary[], range: TimeRange): Stats {
-  const span = range.toMs - range.fromMs;
-  const days = Math.round((dayStart(range.toMs - 1, 1) - dayStart(range.fromMs, 0)) / DAY);
-  const bucketMs = days <= 1 || span <= DAY ? HOUR : days <= 62 ? DAY : 7 * DAY;
-  const n = Math.max(1, Math.ceil(bucketMs === HOUR ? span / HOUR : days / (bucketMs / DAY)));
-  const buckets = Array.from({ length: n }, (_, i) => ({
-    ts: bucketMs === HOUR ? range.fromMs + i * HOUR : dayStart(range.fromMs, i * (bucketMs / DAY)), n: 0,
-  }));
-  const byH = new Map<Harness, { key: Harness; rows: SessionSummary[] }>();
-  let tk = 0;
-  let total = 0;
-  let longest: SessionSummary | null = null;
-  let busy: number | null = null;
-  let awaiting: number | null = null;
-  for (const s of rows) {
-    tk += totalTokens(s.tokens);
-    total += len(s);
-    if (!longest || len(s) > len(longest)) longest = s;
-    if (s.busyMs != null) busy = (busy ?? 0) + s.busyMs;
-    if (s.awaitingUserMs != null) awaiting = (awaiting ?? 0) + s.awaitingUserMs;
-    const h = byH.get(s.harness) ?? { key: s.harness, rows: [] };
-    h.rows.push(s);
-    byH.set(s.harness, h);
-    const start = Math.max(s.startedMs, range.fromMs);
-    const b = bucketMs === HOUR
-      ? Math.floor((start - range.fromMs) / HOUR)
-      : Math.floor(Math.round((dayStart(start, 0) - dayStart(range.fromMs, 0)) / DAY) / (bucketMs / DAY));
-    if (b >= 0 && b < n) buckets[b].n += 1;
-  }
-  return {
-    count: rows.length,
-    cost: addSums(rows),
-    tokens: tk,
-    avg: rows.length ? total / rows.length : 0,
-    longest,
-    busy,
-    awaiting,
-    harness: [...byH.values()].map((h) => ({ key: h.key, cost: addSums(h.rows), count: h.rows.length })).sort((a, b) => b.cost.costUsd - a.cost.costUsd),
-    buckets,
-    bucketMs,
-  };
-}
-
-/** Bucket label: "12/4" per day / week, "14:00" per hour. */
-const tick = (ts: number, bucketMs: number) => (bucketMs === HOUR ? clock(ts) : new Date(ts).toLocaleDateString(locale(), { month: "numeric", day: "numeric" }));
+const tick = (ts: number, bucketMs: number) =>
+  bucketMs === HOUR
+    ? clock(ts)
+    : new Date(ts).toLocaleDateString(locale(), { month: "numeric", day: "numeric" });
 
 function StatsCard({
-  sessions,
+  project,
+  grouped,
   range,
   byModel,
-  onPick,
-  capped,
+  onPickLongest,
 }: {
-  sessions: SessionSummary[] | undefined;
+  project: ProjectSummary | null | undefined;
+  grouped: boolean;
   range: TimeRange;
   byModel: ProjectSummary["byModel"] | undefined;
-  onPick: (s: SessionSummary) => void;
-  capped: boolean;
+  onPickLongest: (item: ProjectLongestItem) => void;
 }) {
   const { t } = useTranslation();
-  const st = useMemo(() => (sessions ? statsOf(sessions, range) : null), [sessions, range]);
+  const st = useMemo(
+    () => buildProjectRangeStats(project, range, grouped),
+    [grouped, project, range],
+  );
   if (!st)
     return (
       <Card index={1}>
@@ -292,21 +587,43 @@ function StatsCard({
       </Card>
     );
   const peak = Math.max(1, ...st.buckets.map((b) => b.n));
-  const bucketLabel = st.bucketMs === HOUR ? t("projects.perHour") : st.bucketMs === DAY ? t("projects.perDay") : t("projects.perWeek");
+  const bucketLabel =
+    st.bucketMs === HOUR
+      ? t("projects.perHour")
+      : st.bucketMs === DAY
+        ? t("projects.perDay")
+        : t("projects.perWeek");
   const worked = (st.busy ?? 0) + (st.awaiting ?? 0);
+  const mix = mixOfSum(st.cost.costUsd, st.cost);
+  const effectiveByModel = byModel ?? (project === null ? [] : undefined);
   return (
     <Card index={1} glow={[{ tone: "violet", className: "-top-24 -right-10", size: 300 }]}>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
-        <Stat label={t("common.sessions")} value={int(st.count)} sub={capped ? t("projects.capped", { n: CAP }) : undefined} />
-        <Stat label={t("projects.totalCost")} value={<RowCost row={st.cost} units />} />
+        <Stat
+          label={grouped ? t("projects.tasksCountLabel") : t("common.sessions")}
+          value={int(st.count)}
+          sub={t("projects.rawSessionsSub", {
+            raw: int(st.rawCount),
+            req: int(st.requests),
+          })}
+        />
+        <Stat
+          label={grouped ? t("projects.knownEstimate") : t("projects.totalCost")}
+          value={<RowCost row={st.cost} units />}
+          sub={<CostNote mix={mix} className="text-[11px]" />}
+        />
         <Stat label={t("common.tokens")} value={tokens(st.tokens)} />
         <Stat label={t("projects.avgSession")} value={duration(st.avg)} />
         <Stat
           label={t("projects.longest")}
-          value={st.longest ? duration(len(st.longest)) : "—"}
+          value={st.longest ? duration(st.longest.durationMs) : "—"}
           sub={
             st.longest ? (
-              <button type="button" onClick={() => onPick(st.longest!)} className="max-w-full truncate text-left hover:text-ink">
+              <button
+                type="button"
+                onClick={() => onPickLongest(st.longest!)}
+                className="max-w-full truncate text-left hover:text-ink"
+              >
                 {st.longest.title ?? st.longest.sessionId}
               </button>
             ) : undefined
@@ -314,13 +631,18 @@ function StatsCard({
         />
         {worked > 0 ? (
           <div className="min-w-0">
-            <div className="mb-1 text-[11.5px] font-medium text-ink-3">{t("projects.busyVsWaiting")}</div>
+            <div className="mb-1 text-[11.5px] font-medium text-ink-3">
+              {t("projects.busyVsWaiting")}
+            </div>
             <div className="num text-[15px] leading-tight text-ink">
-              {duration(st.busy ?? 0)} <span className="text-ink-4">/</span> {duration(st.awaiting ?? 0)}
+              {duration(st.busy ?? 0)} <span className="text-ink-4">/</span>{" "}
+              {duration(st.awaiting ?? 0)}
             </div>
             <div className="sunken mt-2 flex h-1.5 overflow-hidden rounded-full">
               <span style={{ flexGrow: st.busy ?? 0, flexBasis: 0, background: "var(--good)" }} />
-              <span style={{ flexGrow: st.awaiting ?? 0, flexBasis: 0, background: "var(--warn)" }} />
+              <span
+                style={{ flexGrow: st.awaiting ?? 0, flexBasis: 0, background: "var(--warn)" }}
+              />
             </div>
           </div>
         ) : (
@@ -331,30 +653,45 @@ function StatsCard({
       <div className="mt-5 grid grid-cols-12 gap-x-6 gap-y-4 border-t border-hairline-2 pt-4">
         <div className="col-span-12 xl:col-span-5">
           <div className="hud mb-2">{bucketLabel}</div>
-          {/* static bars (scaleY from a fixed height: no layout per bar); one title per bar for the exact count */}
           <div className="flex h-[64px] items-end gap-[2px]">
             {st.buckets.map((b) => (
               <span
                 key={b.ts}
                 title={`${tick(b.ts, st.bucketMs)} · ${b.n}`}
                 className="h-full min-w-0 flex-1 origin-bottom rounded-[2px]"
-                style={{ transform: `scaleY(${b.n ? Math.max(0.06, b.n / peak) : 0.03})`, background: b.n ? "var(--accent)" : "var(--hairline)" } as CSSProperties}
+                style={
+                  {
+                    transform: `scaleY(${b.n ? Math.max(0.06, b.n / peak) : 0.03})`,
+                    background: b.n ? "var(--accent)" : "var(--hairline)",
+                  } as CSSProperties
+                }
               />
             ))}
           </div>
-          <div className="num mt-1 flex justify-between text-[10.5px] text-ink-4">
-            <span>{tick(st.buckets[0].ts, st.bucketMs)}</span>
-            <span>{tick(st.buckets[st.buckets.length - 1].ts, st.bucketMs)}</span>
-          </div>
+          {st.buckets.length > 0 && (
+            <div className="num mt-1 flex justify-between text-[10.5px] text-ink-4">
+              <span>{tick(st.buckets[0].ts, st.bucketMs)}</span>
+              <span>{tick(st.buckets[st.buckets.length - 1].ts, st.bucketMs)}</span>
+            </div>
+          )}
         </div>
         <div className="col-span-12 md:col-span-6 xl:col-span-3">
           <div className="hud mb-2">{t("projects.byHarness")}</div>
-          <StackBar parts={st.harness.map((h) => ({ key: h.key, value: h.cost.costUsd || h.count, color: harnessMeta(h.key).color }))} height={8} />
+          <StackBar
+            parts={st.harness.map((h) => ({
+              key: h.key,
+              value: h.cost.costUsd || h.count,
+              color: harnessMeta(h.key).color,
+            }))}
+            height={8}
+          />
           <ul className="mt-2 flex flex-col gap-1">
             {st.harness.map((h) => (
               <li key={h.key} className="flex items-center gap-2 text-[12px]">
                 <HarnessLogo harness={h.key} size={14} />
-                <span className="min-w-0 flex-1 truncate text-ink-2">{harnessMeta(h.key).short}</span>
+                <span className="min-w-0 flex-1 truncate text-ink-2">
+                  {harnessMeta(h.key).short}
+                </span>
                 <span className="num text-ink-4">{int(h.count)}</span>
                 <span className="num w-14 text-right text-ink">
                   <RowCost row={h.cost} />
@@ -365,9 +702,9 @@ function StatsCard({
         </div>
         <div className="col-span-12 md:col-span-6 xl:col-span-4">
           <div className="hud mb-1">{t("projects.modelMix")}</div>
-          {byModel ? (
+          {effectiveByModel ? (
             <BarList
-              rows={byModel.slice(0, 4).map((m) => ({
+              rows={effectiveByModel.slice(0, 4).map((m) => ({
                 key: m.key,
                 label: <span className="font-mono text-[11.5px]">{shortModel(m.key)}</span>,
                 value: m.costUsd,
@@ -387,73 +724,248 @@ function StatsCard({
 
 /* ── list + detail ── */
 
-function Row({ s, sort, active, onClick }: { s: SessionSummary; sort: SortKey; active: boolean; onClick: () => void }) {
+function formatTimeWindow(s: SessionSummary) {
+  const startDay = new Date(s.startedMs).toLocaleDateString(locale(), {
+    month: "numeric",
+    day: "numeric",
+  });
+  const endDay = new Date(s.lastActiveMs).toLocaleDateString(locale(), {
+    month: "numeric",
+    day: "numeric",
+  });
+  if (startDay === endDay) {
+    return `${startDay} ${clock(s.startedMs)}–${clock(s.lastActiveMs)}`;
+  }
+  return `${startDay} ${clock(s.startedMs)} → ${endDay} ${clock(s.lastActiveMs)}`;
+}
+
+function Row({
+  s,
+  sort,
+  rawView,
+  open,
+  active,
+  activeChildId,
+  activeIsMainOwn,
+  onClick,
+  onToggleExpand,
+  onPickBreakdown,
+}: {
+  s: SessionSummary;
+  sort: SessionSort;
+  rawView: boolean;
+  open: boolean;
+  active: boolean;
+  activeChildId: string | null;
+  activeIsMainOwn: boolean;
+  onClick: () => void;
+  onToggleExpand: () => void;
+  onPickBreakdown: (target: SessionSummary, isMainOwn: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const hasChildren = !rawView && isGroupedTask(s);
+  const hasAgents = !hasChildren && hasAgentBreakdown(s);
+  const expandable = hasChildren || hasAgents;
   return (
-    <li id={`ps-${s.harness}-${s.sessionId}`} className="[contain-intrinsic-size:auto_52px] [content-visibility:auto]">
-      <button
-        type="button"
-        onClick={onClick}
-        aria-current={active || undefined}
-        className={cn("flex w-full items-center gap-2.5 rounded-[16px] px-3 py-2 text-left transition-colors", active ? "glass-strong" : "hover:bg-[var(--hairline-2)]")}
-      >
-        <span className="num w-[52px] shrink-0 text-[10.5px] leading-tight text-ink-3">
-          {new Date(s.startedMs).toLocaleDateString(locale(), { month: "numeric", day: "numeric" })}
-          <br />
-          {clock(s.startedMs)}
-        </span>
-        <HarnessLogo harness={s.harness} size={18} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] text-ink">{s.title ?? s.sessionId}</span>
-          <span className="flex items-center gap-1.5 truncate text-[11px] text-ink-4">
-            {s.models[0] && <span className="font-mono">{shortModel(s.models[0])}</span>}
-            {s.gitBranch && (
-              <>
-                · <GitBranch size={10} /> <span className="truncate font-mono">{s.gitBranch}</span>
-              </>
+    <li
+      id={`ps-${s.harness}-${s.sessionId}`}
+      className={cn(
+        "rounded-[16px] transition-colors",
+        !open && "[contain-intrinsic-size:auto_56px] [content-visibility:auto]",
+        active ? "glass-strong" : open ? "bg-[var(--hairline-2)]/50" : "hover:bg-[var(--hairline-2)]",
+      )}
+    >
+      <div className="flex items-center gap-1.5 px-2 py-2">
+        {expandable ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label={t(
+              hasChildren
+                ? open
+                  ? "sessions.collapseTask"
+                  : "sessions.expandTask"
+                : open
+                  ? "sessions.collapseAgents"
+                  : "sessions.expandAgents",
             )}
+            title={t(
+              hasChildren
+                ? open
+                  ? "sessions.collapseTask"
+                  : "sessions.expandTask"
+                : open
+                  ? "sessions.collapseAgents"
+                  : "sessions.expandAgents",
+            )}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleExpand();
+            }}
+            className="flex size-6 shrink-0 items-center justify-center rounded-full text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink"
+          >
+            <ChevronRight
+              size={14}
+              className={cn("transition-transform duration-150", open && "rotate-90")}
+            />
+          </button>
+        ) : (
+          <span aria-hidden className="w-2 shrink-0" />
+        )}
+        <button
+          type="button"
+          onClick={onClick}
+          aria-current={active || undefined}
+          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+        >
+          <HarnessLogo harness={s.harness} size={18} />
+          <span className="min-w-0 flex-1">
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              <span className="truncate text-[13px] font-medium text-ink">
+                {s.title ?? s.sessionId}
+              </span>
+              <SessionTaskBadges s={s} rawView={rawView} />
+            </span>
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 truncate text-[11px] text-ink-4">
+              <span className="num">{formatTimeWindow(s)}</span>
+              <span>·</span>
+              <span className="num">{t("sessions.requestsN", { n: int(s.requests) })}</span>
+              {s.models[0] && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono">{shortModel(s.models[0])}</span>
+                </>
+              )}
+              {s.gitBranch && (
+                <>
+                  <span>·</span>
+                  <GitBranch size={10} />
+                  <span className="truncate font-mono">{s.gitBranch}</span>
+                </>
+              )}
+            </span>
           </span>
-        </span>
-        <span className={cn("num w-12 text-right text-[11.5px]", sort === "duration" ? "text-ink" : "text-ink-3")}>{duration(len(s))}</span>
-        <span className={cn("num w-14 text-right text-[12.5px]", sort === "cost" ? "text-ink" : "text-ink-2")}>
-          <RowCost row={s} units />
-        </span>
-      </button>
+          <span
+            className={cn(
+              "num w-12 shrink-0 text-right text-[11.5px]",
+              sort === "duration" ? "text-ink" : "text-ink-3",
+            )}
+            title={t("sessions.wallSpanHint")}
+          >
+            {duration(len(s))}
+          </span>
+          <span
+            className={cn(
+              "num w-16 shrink-0 text-right text-[12.5px]",
+              sort === "cost" ? "text-ink" : "text-ink-2",
+            )}
+          >
+            <RowCost row={s} units />
+          </span>
+        </button>
+      </div>
+
+      {open && hasChildren && (
+        <div className="px-2 pb-2.5 pt-0.5">
+          <TaskBreakdownList
+            task={s}
+            compact
+            activeId={activeChildId}
+            activeIsMainOwn={activeIsMainOwn}
+            onSelect={onPickBreakdown}
+          />
+        </div>
+      )}
+      {open && hasAgents && (
+        <div className="px-2 pb-2.5 pt-0.5">
+          <AgentBreakdownList session={s} compact />
+        </div>
+      )}
     </li>
   );
 }
 
 function DetailPanel({
   s,
+  parentTask,
+  isMainOwn,
   pos,
   total,
+  share,
   onStep,
   onClose,
+  onSelectTarget,
   projectId,
 }: {
   s: SessionSummary;
+  parentTask: SessionSummary | null;
+  isMainOwn: boolean;
   pos: number;
   total: number;
+  share: ShareView | null;
   onStep: (d: number) => void;
   onClose: () => void;
+  onSelectTarget: (target: SessionSummary, isMainOwn: boolean) => void;
   projectId: string;
 }) {
   const { t } = useTranslation();
   const [params] = useSearchParams();
   const h = harnessMeta(s.harness);
   const worked = (s.busyMs ?? 0) + (s.awaitingUserMs ?? 0);
-  const day = (ms: number) => new Date(ms).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
+  const mix = mixOfSum(s.costUsd, s);
+  const day = (ms: number) =>
+    new Date(ms).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
+  const roleInfo = !isGroupedTask(s) && s.parentSessionId ? childRoleLabel(s) : null;
+  const shareKey = `${s.harness}:${s.sessionId}`;
+
   return (
-    <Card index={3} className="lg:sticky lg:top-4" key={s.harness + ":" + s.sessionId}>
+    <Card
+      index={3}
+      className="lg:sticky lg:top-4"
+      key={`${s.harness}:${s.sessionId}:${isMainOwn ? "own" : "merged"}`}
+    >
       <div className="flex items-center gap-1">
-        <button type="button" onClick={onClose} className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink lg:hidden">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[12px] text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink lg:hidden"
+        >
           <ArrowLeft size={13} /> {t("projects.backToList")}
         </button>
+        {parentTask && (
+          <button
+            type="button"
+            onClick={() => onSelectTarget(parentTask, false)}
+            className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--hairline-2)] px-2.5 text-[11.5px] text-ink-2 hover:text-ink"
+          >
+            <ArrowLeft size={12} /> {t("sessions.parentTask")}:{" "}
+            <span className="max-w-44 truncate font-medium">
+              {parentTask.title ?? shortSessionId(parentTask.sessionId)}
+            </span>
+          </button>
+        )}
         <span className="flex-1" />
-        {pos >= 0 && <span className="num px-2 text-[11.5px] text-ink-4">{`${pos + 1} / ${total}`}</span>}
-        <button type="button" aria-label={t("projects.prevSession")} title={`${t("projects.prevSession")} (↑)`} disabled={pos <= 0} onClick={() => onStep(-1)} className="flex size-8 items-center justify-center rounded-full text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink disabled:opacity-30">
+        {pos >= 0 && (
+          <span className="num px-2 text-[11.5px] text-ink-4">{`${pos + 1} / ${total}`}</span>
+        )}
+        <button
+          type="button"
+          aria-label={t("projects.prevSession")}
+          title={`${t("projects.prevSession")} (↑)`}
+          disabled={pos <= 0}
+          onClick={() => onStep(-1)}
+          className="flex size-8 items-center justify-center rounded-full text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink disabled:opacity-30"
+        >
           <ChevronUp size={15} />
         </button>
-        <button type="button" aria-label={t("projects.nextSession")} title={`${t("projects.nextSession")} (↓)`} disabled={pos < 0 || pos >= total - 1} onClick={() => onStep(1)} className="flex size-8 items-center justify-center rounded-full text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink disabled:opacity-30">
+        <button
+          type="button"
+          aria-label={t("projects.nextSession")}
+          title={`${t("projects.nextSession")} (↓)`}
+          disabled={pos < 0 || pos >= total - 1}
+          onClick={() => onStep(1)}
+          className="flex size-8 items-center justify-center rounded-full text-ink-3 hover:bg-[var(--hairline-2)] hover:text-ink disabled:opacity-30"
+        >
           <ChevronDown size={15} />
         </button>
       </div>
@@ -461,34 +973,82 @@ function DetailPanel({
       <div className="pl-enter mt-1 flex items-start gap-3">
         <HarnessLogo harness={s.harness} size={32} />
         <div className="min-w-0 flex-1">
-          <h2 className="font-display text-[20px] leading-snug font-light text-ink">{s.title ?? s.sessionId}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-[20px] leading-snug font-light text-ink">
+              {s.title ?? s.sessionId}
+            </h2>
+            {isMainOwn && (
+              <span
+                className="pl-badge"
+                style={{ "--badge": "var(--accent)" } as CSSProperties}
+              >
+                {t("sessions.mainOwn")}
+              </span>
+            )}
+            {roleInfo && (
+              <span
+                className="pl-badge"
+                style={{ "--badge": "var(--ink-2)" } as CSSProperties}
+              >
+                {roleInfo.label}
+              </span>
+            )}
+            <SessionTaskBadges s={s} />
+          </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-3">
             <span>{h.name}</span>
+            <span className="font-mono text-ink-4">#{shortSessionId(s.sessionId)}</span>
             {s.gitBranch && (
               <span className="inline-flex items-center gap-1 font-mono">
                 <GitBranch size={10} /> {s.gitBranch}
               </span>
             )}
             <span className="num">
-              {day(s.startedMs)} {clock(s.startedMs)} → {day(s.lastActiveMs) === day(s.startedMs) ? "" : day(s.lastActiveMs) + " "}
+              {day(s.startedMs)} {clock(s.startedMs)} →{" "}
+              {day(s.lastActiveMs) === day(s.startedMs) ? "" : day(s.lastActiveMs) + " "}
               {clock(s.lastActiveMs)}
             </span>
           </div>
-          {s.cwd && <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-4" title={s.cwd}>{s.cwd}</div>}
+          {s.cwd && (
+            <div className="mt-0.5 truncate font-mono text-[10.5px] text-ink-4" title={s.cwd}>
+              {s.cwd}
+            </div>
+          )}
         </div>
-        <div className="text-right">
+        <div className="shrink-0 text-right">
           <div className="num text-[30px] leading-none font-extralight text-ink">
             <RowCost row={s} units />
           </div>
-          <div className="num mt-1 text-[11.5px] text-ink-3">{tokens(totalTokens(s.tokens))} tok</div>
+          <CostNote mix={mix} className="mt-1 block text-[11px]" />
+          <div className="num mt-1 text-[11.5px] text-ink-3">
+            {t("sessions.requestsN", { n: int(s.requests) })} · {tokens(totalTokens(s.tokens))} tok
+          </div>
         </div>
       </div>
+
+      <div className="mt-2 text-[11px] text-ink-4">{t("sessions.costBasisNote")}</div>
+      <PoolTiles view={share} rowKey={shareKey} className="mt-2" />
+
+      {isGroupedTask(s) && (
+        <div className="mt-4">
+          <div className="hud mb-1.5">{t("sessions.taskBreakdownTitle")}</div>
+          <TaskBreakdownList task={s} onSelect={onSelectTarget} />
+        </div>
+      )}
+      {!isGroupedTask(s) && hasAgentBreakdown(s) && (
+        <div className="mt-4">
+          <div className="hud mb-1.5">{t("sessions.agentBreakdownTitle")}</div>
+          <AgentBreakdownList session={s} />
+        </div>
+      )}
 
       {worked > 0 && (
         <div className="mt-4">
           <div className="sunken flex h-2 overflow-hidden rounded-full">
             <span style={{ flexGrow: s.busyMs ?? 0, flexBasis: 0, background: "var(--good)" }} />
-            <span style={{ flexGrow: s.awaitingUserMs ?? 0, flexBasis: 0, background: "var(--warn)" }} />
+            <span
+              style={{ flexGrow: s.awaitingUserMs ?? 0, flexBasis: 0, background: "var(--warn)" }}
+            />
           </div>
           <div className="mt-1 flex justify-between text-[11px] text-ink-3">
             <span>
@@ -504,13 +1064,35 @@ function DetailPanel({
       <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1">
         {s.models.map((m) => (
           <span key={m} className="inline-flex items-center gap-1 font-mono text-[11px] text-ink-2">
-            <span className="size-1.5 rounded-full" style={{ background: tuned(modelColor(m)) }} />
+            <span
+              className="size-1.5 rounded-full"
+              style={{ background: tuned(modelColor(m)) }}
+            />
             {shortModel(m)}
           </span>
         ))}
+        {s.efforts?.length ? (
+          <span className="rounded-full bg-[var(--hairline-2)] px-2 py-0.5 font-mono text-[10.5px] text-ink-3">
+            {t("sessions.effortLabel")}: {s.efforts.join(", ")}
+          </span>
+        ) : null}
+        {isGuardianSession(s) && (
+          <span className="rounded-full bg-[var(--hairline-2)] px-2 py-0.5 text-[10.5px] text-ink-3">
+            {t("sessions.guardianReview")}
+          </span>
+        )}
       </div>
 
       <SessionDetailGrid s={s} className="mt-4 border-t border-hairline-2 pt-4" />
+      {s.parentSessionId && (
+        <div className="mt-2 grid grid-cols-2 gap-x-8 gap-y-2 text-[12px] md:grid-cols-4">
+          <Detail
+            label={t("sessions.parentTask")}
+            value={<span className="font-mono text-[11px] break-all">{s.parentSessionId}</span>}
+          />
+          {roleInfo && <Detail label={t("sessions.colRole")} value={roleInfo.label} />}
+        </div>
+      )}
 
       <div className="mt-4 flex items-center gap-1 border-t border-hairline-2 pt-3">
         <RatingControls s={s} />

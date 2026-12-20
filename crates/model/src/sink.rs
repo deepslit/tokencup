@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::{
-    CaptureBatch, FileCursor, Harness, ModelResult, QuotaSnapshot, SessionMeta, UsageEvent,
+    CaptureBatch, EventAgentAttribution, FileCursor, Harness, ModelResult, QuotaSnapshot,
+    SessionLineage, SessionMeta, SpawnClaim, UsageEvent,
 };
 
 /// Where collectors write. Implemented by `tokencup-store` (SQLite) and by
@@ -54,6 +55,36 @@ pub trait UsageSink {
         _harness: Harness,
         _session_id: &str,
         _totals_ms: Option<(u64, u64)>,
+    ) -> ModelResult<()> {
+        Ok(())
+    }
+
+    /// Persist verifiable parent-child lineage, role, kind, and effort metadata for a session.
+    fn record_session_lineage(
+        &mut self,
+        _harness: Harness,
+        _session_id: &str,
+        _lineage: SessionLineage,
+    ) -> ModelResult<()> {
+        Ok(())
+    }
+
+    /// Persist same-session sub-agent attribution for already-emitted events without duplicating rows.
+    fn record_event_agents(
+        &mut self,
+        _harness: Harness,
+        _session_id: &str,
+        _attributions: Vec<EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        Ok(())
+    }
+
+    /// Persist verifiable parent tool-call spawn claims (`call_id -> child_session_id`).
+    fn record_spawn_claims(
+        &mut self,
+        _harness: Harness,
+        _parent_session_id: &str,
+        _claims: Vec<SpawnClaim>,
     ) -> ModelResult<()> {
         Ok(())
     }
@@ -127,6 +158,9 @@ pub trait QuotaProvider: Send + Sync {
 pub struct MemorySink {
     pub cursors: HashMap<String, FileCursor>,
     pub sessions: HashMap<(Harness, String), SessionMeta>,
+    pub session_lineages: HashMap<(Harness, String), SessionLineage>,
+    pub event_agents: HashMap<String, (Harness, String, EventAgentAttribution)>,
+    pub spawn_claims: HashMap<(Harness, String, String), String>,
     pub events: HashMap<String, UsageEvent>,
     pub quotas: Vec<QuotaSnapshot>,
 }
@@ -164,6 +198,70 @@ impl UsageSink for MemorySink {
             None => {
                 self.sessions.insert(key, s);
             }
+        }
+        Ok(())
+    }
+
+    fn record_session_lineage(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        lineage: SessionLineage,
+    ) -> ModelResult<()> {
+        if lineage.is_empty() {
+            return Ok(());
+        }
+        let entry = self
+            .session_lineages
+            .entry((harness, session_id.to_owned()))
+            .or_default();
+        if lineage.parent_session_id.is_some() {
+            entry.parent_session_id = lineage.parent_session_id;
+        }
+        if lineage.parent_call_id.is_some() {
+            entry.parent_call_id = lineage.parent_call_id;
+        }
+        if lineage.agent_role.is_some() {
+            entry.agent_role = lineage.agent_role;
+        }
+        if lineage.agent_path.is_some() {
+            entry.agent_path = lineage.agent_path;
+        }
+        if lineage.session_kind.is_some() {
+            entry.session_kind = lineage.session_kind;
+        }
+        if lineage.effort.is_some() {
+            entry.effort = lineage.effort;
+        }
+        Ok(())
+    }
+
+    fn record_event_agents(
+        &mut self,
+        harness: Harness,
+        session_id: &str,
+        attributions: Vec<EventAgentAttribution>,
+    ) -> ModelResult<()> {
+        for attr in attributions {
+            self.event_agents.insert(
+                attr.event_id.clone(),
+                (harness, session_id.to_owned(), attr),
+            );
+        }
+        Ok(())
+    }
+
+    fn record_spawn_claims(
+        &mut self,
+        harness: Harness,
+        parent_session_id: &str,
+        claims: Vec<SpawnClaim>,
+    ) -> ModelResult<()> {
+        for claim in claims {
+            self.spawn_claims.insert(
+                (harness, parent_session_id.to_owned(), claim.call_id),
+                claim.child_session_id,
+            );
         }
         Ok(())
     }

@@ -22,6 +22,12 @@ pub(super) struct Cursor {
     /// Fingerprint of the rows up to `frontier` that were not pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settled: Option<Vec<i64>>,
+    #[serde(default)]
+    agent_attribution: bool,
+    /// Subagent request rowids whose ancestor session was missing when read,
+    /// keyed by the missing ancestor session ID so lazy arrival triggers a targeted re-read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unresolved: BTreeMap<String, Vec<i64>>,
 }
 
 #[derive(Default)]
@@ -29,14 +35,19 @@ pub(super) struct Batch {
     pub(super) cursor: Cursor,
     pub(super) sessions: BTreeMap<String, SessionMeta>,
     pub(super) events: Vec<UsageEvent>,
+    pub(super) event_agents: Vec<(String, tokencup_model::EventAgentAttribution)>,
     /// The database changed, but no stored request did.
     pub(super) unchanged: bool,
 }
 
-enum Start<'a> {
+enum Start {
     Full,
     Unchanged,
-    After(i64, &'a [i64]),
+    After {
+        after: i64,
+        retry: Vec<i64>,
+        still_unresolved: BTreeMap<String, Vec<i64>>,
+    },
 }
 
 pub(super) fn batch(
@@ -48,6 +59,7 @@ pub(super) fn batch(
     if usage.is_empty() {
         return Ok(Batch::default());
     }
+    let sessions = columns(conn, "session")?;
     let frontier: Option<(i64, String)> = conn
         .query_row(
             "SELECT rowid, id FROM model_usage ORDER BY rowid DESC LIMIT 1",
@@ -55,26 +67,32 @@ pub(super) fn batch(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    let (after, pending) = match incremental_start(conn, &usage, previous, frontier.as_ref())? {
-        Start::Unchanged => {
-            return Ok(Batch {
-                cursor: previous.cloned().unwrap_or_default(),
-                unchanged: true,
-                ..Batch::default()
-            })
-        }
-        Start::Full => (None, &[][..]),
-        Start::After(after, pending) => (Some(after), pending),
-    };
+    let (after, retry, still_unresolved) =
+        match incremental_start(conn, &usage, &sessions, previous, frontier.as_ref())? {
+            Start::Unchanged => {
+                return Ok(Batch {
+                    cursor: previous.cloned().unwrap_or_default(),
+                    unchanged: true,
+                    ..Batch::default()
+                })
+            }
+            Start::Full => (None, Vec::new(), BTreeMap::new()),
+            Start::After {
+                after,
+                retry,
+                still_unresolved,
+            } => (Some(after), retry, still_unresolved),
+        };
     let mut batch = Batch {
         cursor: Cursor {
             frontier,
+            agent_attribution: true,
+            unresolved: still_unresolved,
             ..Cursor::default()
         },
         ..Batch::default()
     };
 
-    let sessions = columns(conn, "session")?;
     let join = if sessions.contains("id") {
         "LEFT JOIN session s ON m.session_id = s.id"
     } else {
@@ -108,8 +126,8 @@ pub(super) fn batch(
     );
     let mut query = conn.prepare(&sql)?;
     let mut rows = if let Some(after) = after {
-        let pending = Value::from(pending).to_string();
-        query.query(params![after, pending])?
+        let retry = Value::from(retry).to_string();
+        query.query(params![after, retry])?
     } else {
         query.query([])?
     };
@@ -119,9 +137,10 @@ pub(super) fn batch(
         .all(|column| parts.contains(column));
     let mut tree = Tree::new(conn, &sessions);
     while let Some(row) = rows.next()? {
+        let rowid: i64 = row.get(0)?;
         let status: String = row.get(10)?;
         if status == "running" {
-            batch.cursor.pending.push(row.get(0)?);
+            batch.cursor.pending.push(rowid);
             continue;
         }
         let Some(request) = Request::read(row, &status, path)? else {
@@ -133,30 +152,54 @@ pub(super) fn batch(
         };
         let mut event = request.event(tools);
         let mut session = request.session;
-        if let Some(root) = request
-            .parent
-            .as_deref()
-            .filter(|_| request.is_subagent)
-            .map(|parent| tree.root(&session.session_id, parent))
-            .transpose()?
-            .flatten()
-        {
-            // Subagent usage belongs to the session that started it, like the
-            // transcript readers do with their subagent files.
-            let meta = tree.meta(&root, path)?;
-            event.session_id.clone_from(&root);
-            event.cwd = event.cwd.or_else(|| meta.as_ref()?.cwd.clone());
-            event.git_branch = event
-                .git_branch
-                .or_else(|| meta.as_ref()?.git_branch.clone());
-            let child = (session.started_ms, session.last_active_ms);
-            session = meta.unwrap_or(SessionMeta {
-                session_id: root,
-                title: None,
-                ..session
-            });
-            session.started_ms = session.started_ms.min(child.0).min(event.ts_ms);
-            session.last_active_ms = session.last_active_ms.max(child.1).max(event.ts_ms);
+        if request.is_subagent && request.parent.is_some() {
+            match tree.resolve(&session.session_id)? {
+                RootResolution::Verified(root) => {
+                    // Subagent usage belongs to the verified top-level session above it,
+                    // like the transcript readers do with their subagent files.
+                    let orig_session_id = session.session_id.clone();
+                    let direct_parent = request.parent.clone();
+                    let meta = tree.meta(&root, path)?;
+                    event.session_id.clone_from(&root);
+                    if orig_session_id != root {
+                        let parent_agent_id = direct_parent
+                            .filter(|parent| parent != &root && parent != &orig_session_id);
+                        batch.event_agents.push((
+                            root.clone(),
+                            tokencup_model::EventAgentAttribution {
+                                event_id: event.id.clone(),
+                                agent_id: orig_session_id,
+                                parent_agent_id,
+                                agent_role: request
+                                    .task_type
+                                    .filter(|task| !task.trim().is_empty()),
+                                agent_path: None,
+                            },
+                        ));
+                    }
+                    event.cwd = event.cwd.or_else(|| meta.as_ref()?.cwd.clone());
+                    event.git_branch = event
+                        .git_branch
+                        .or_else(|| meta.as_ref()?.git_branch.clone());
+                    let child = (session.started_ms, session.last_active_ms);
+                    session = meta.unwrap_or(SessionMeta {
+                        session_id: root,
+                        title: None,
+                        ..session
+                    });
+                    session.started_ms = session.started_ms.min(child.0).min(event.ts_ms);
+                    session.last_active_ms = session.last_active_ms.max(child.1).max(event.ts_ms);
+                }
+                RootResolution::MissingParent(missing) => {
+                    batch
+                        .cursor
+                        .unresolved
+                        .entry(missing)
+                        .or_default()
+                        .push(rowid);
+                }
+                RootResolution::Rejected => {}
+            }
         }
         batch.events.push(event);
         batch
@@ -168,6 +211,10 @@ pub(super) fn batch(
             })
             .or_insert(session);
     }
+    for rowids in batch.cursor.unresolved.values_mut() {
+        rowids.sort_unstable();
+        rowids.dedup();
+    }
     if let Some((latest, _)) = &batch.cursor.frontier {
         batch.cursor.settled = Some(fingerprint(conn, &usage, *latest, &batch.cursor.pending)?);
     }
@@ -176,15 +223,19 @@ pub(super) fn batch(
 
 /// Where to resume. A full read is needed after a delete, a table rewrite, a change to
 /// a request already read, or with a cursor from before the fingerprint.
-fn incremental_start<'a>(
+fn incremental_start(
     conn: &Connection,
     usage: &HashSet<String>,
-    previous: Option<&'a Cursor>,
+    sessions: &HashSet<String>,
+    previous: Option<&Cursor>,
     frontier: Option<&(i64, String)>,
-) -> rusqlite::Result<Start<'a>> {
+) -> rusqlite::Result<Start> {
     let (Some(previous), Some((latest, _))) = (previous, frontier) else {
         return Ok(Start::Full);
     };
+    if !previous.agent_attribution {
+        return Ok(Start::Full);
+    }
     let (Some((old, old_id)), Some(settled)) =
         (previous.frontier.as_ref(), previous.settled.as_ref())
     else {
@@ -205,11 +256,37 @@ fn incremental_start<'a>(
     {
         return Ok(Start::Full);
     }
-    if latest == old && previous.pending.is_empty() {
+    let mut retry = previous.pending.clone();
+    let mut still_unresolved = BTreeMap::new();
+    if !previous.unresolved.is_empty() {
+        let has_sessions = sessions.contains("id");
+        for (missing, rowids) in &previous.unresolved {
+            let arrived = has_sessions
+                && conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM session WHERE id = ?1)",
+                        [missing],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map(|flag| flag != 0)?;
+            if arrived {
+                retry.extend(rowids.iter().copied());
+            } else {
+                still_unresolved.insert(missing.clone(), rowids.clone());
+            }
+        }
+    }
+    if latest == old && retry.is_empty() {
         // Sessions, messages and parts change during a chat; stored requests did not.
         return Ok(Start::Unchanged);
     }
-    Ok(Start::After(*old, &previous.pending))
+    retry.sort_unstable();
+    retry.dedup();
+    Ok(Start::After {
+        after: *old,
+        retry,
+        still_unresolved,
+    })
 }
 
 /// Counts and column totals of the rows up to `through` that are not pending. One pass
@@ -275,57 +352,104 @@ fn is_child(task: Option<&str>, parent: Option<&str>) -> bool {
             && !matches!(task, Some("fork" | "workflow_parent")))
 }
 
-/// Child session -> (parent session, task type of the child).
-type Parents = HashMap<String, (String, Option<String>)>;
+struct SessionNode {
+    parent: Option<String>,
+    task: Option<String>,
+    cwd: Option<String>,
+}
 
-fn parents(conn: &Connection, sessions: &HashSet<String>) -> rusqlite::Result<Parents> {
-    let mut parents = HashMap::new();
-    if !(sessions.contains("id") && sessions.contains("parent_id")) {
-        return Ok(parents);
+type SessionGraph = HashMap<String, SessionNode>;
+
+enum RootResolution {
+    Verified(String),
+    MissingParent(String),
+    Rejected,
+}
+
+fn load_session_graph(
+    conn: &Connection,
+    sessions: &HashSet<String>,
+) -> rusqlite::Result<SessionGraph> {
+    let mut graph = HashMap::new();
+    if !sessions.contains("id") {
+        return Ok(graph);
     }
     let mut query = conn.prepare(&format!(
-        "SELECT id, parent_id, {} FROM session WHERE parent_id IS NOT NULL AND parent_id != ''",
-        column_or_null(sessions, "task_type")
+        "SELECT id, {}, {}, {} FROM session WHERE id IS NOT NULL AND id != ''",
+        column_or_null(sessions, "parent_id"),
+        column_or_null(sessions, "task_type"),
+        column_or_null(sessions, "directory"),
     ))?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
-        if let (Some(id), Some(parent)) = (
-            row.get::<_, Option<String>>(0)?,
-            row.get::<_, Option<String>>(1)?,
-        ) {
-            parents.insert(id, (parent, row.get(2)?));
+        if let Some(id) = row.get::<_, Option<String>>(0)?.filter(|id| !id.is_empty()) {
+            let parent = row.get::<_, Option<String>>(1)?.filter(|id| !id.is_empty());
+            let task = row.get::<_, Option<String>>(2)?;
+            let cwd = row
+                .get::<_, Option<String>>(3)?
+                .as_deref()
+                .and_then(normalize_project_path);
+            graph.insert(id, SessionNode { parent, task, cwd });
         }
     }
-    Ok(parents)
+    Ok(graph)
 }
 
-/// Walk up from a subagent session to the first session that is not a subagent.
-/// `None` for a parent loop: the session then stays on its own.
-fn walk(parents: &Parents, session: &str, parent: &str) -> Option<String> {
-    if parent.is_empty() || parent == session {
-        return None;
+/// Walk up from a subagent session to the first verified top-level session.
+/// Rejects self-links, cycles, ordinary forks, and cross-project links; keeps
+/// sessions with a missing ancestor independent until that ancestor exists.
+fn resolve_root(graph: &SessionGraph, session: &str) -> RootResolution {
+    let Some(start) = graph.get(session) else {
+        return RootResolution::Rejected;
+    };
+    if !is_child(start.task.as_deref(), start.parent.as_deref()) {
+        return RootResolution::Rejected;
+    }
+    let Some(first_parent) = start.parent.as_deref().filter(|id| !id.is_empty()) else {
+        return RootResolution::Rejected;
+    };
+    if first_parent == session {
+        return RootResolution::Rejected;
     }
     let mut seen = HashSet::from([session]);
-    let mut current = parent;
-    while let Some((next, task)) = parents.get(current) {
-        if !is_child(task.as_deref(), Some(next)) {
-            break;
+    let mut effective_cwd = start.cwd.as_deref();
+    let mut current = first_parent;
+    loop {
+        let Some(node) = graph.get(current) else {
+            return RootResolution::MissingParent(current.to_owned());
+        };
+        if let Some(node_cwd) = node.cwd.as_deref() {
+            if let Some(seen_cwd) = effective_cwd {
+                if seen_cwd != node_cwd {
+                    return RootResolution::Rejected;
+                }
+            } else {
+                effective_cwd = Some(node_cwd);
+            }
         }
-        if !seen.insert(current) || seen.contains(next.as_str()) {
-            return None;
+        if !is_child(node.task.as_deref(), node.parent.as_deref()) {
+            return RootResolution::Verified(current.to_owned());
+        }
+        let Some(next) = node.parent.as_deref().filter(|id| !id.is_empty()) else {
+            return RootResolution::Rejected;
+        };
+        if !seen.insert(current) || seen.contains(next) {
+            return RootResolution::Rejected;
         }
         current = next;
     }
-    Some(current.to_owned())
 }
 
-/// The top-level session of every subagent session.
+/// The verified top-level session of every subagent session.
+/// Shared by both native ZCode collection and cc-switch history import.
 pub(super) fn subagent_roots(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
-    let parents = parents(conn, &columns(conn, "session")?)?;
-    Ok(parents
-        .iter()
-        .filter(|(_, (parent, task))| is_child(task.as_deref(), Some(parent)))
-        .filter_map(|(id, (parent, _))| Some((id.clone(), walk(&parents, id, parent)?)))
+    let graph = load_session_graph(conn, &columns(conn, "session")?)?;
+    Ok(graph
+        .keys()
+        .filter_map(|id| match resolve_root(&graph, id) {
+            RootResolution::Verified(root) => Some((id.clone(), root)),
+            RootResolution::MissingParent(_) | RootResolution::Rejected => None,
+        })
         .collect())
 }
 
@@ -333,7 +457,7 @@ pub(super) fn subagent_roots(conn: &Connection) -> rusqlite::Result<HashMap<Stri
 struct Tree<'a> {
     conn: &'a Connection,
     sessions: &'a HashSet<String>,
-    parents: Option<Parents>,
+    graph: Option<SessionGraph>,
     metas: HashMap<String, Option<SessionMeta>>,
 }
 
@@ -342,20 +466,22 @@ impl<'a> Tree<'a> {
         Self {
             conn,
             sessions,
-            parents: None,
+            graph: None,
             metas: HashMap::new(),
         }
     }
 
-    /// The top-level session above a subagent session, or `None` for a parent loop.
-    fn root(&mut self, session: &str, parent: &str) -> rusqlite::Result<Option<String>> {
-        if self.parents.is_none() {
-            self.parents = Some(parents(self.conn, self.sessions)?);
+    /// Resolve the verified top-level session above a subagent session.
+    fn resolve(&mut self, session: &str) -> rusqlite::Result<RootResolution> {
+        if self.graph.is_none() {
+            self.graph = Some(load_session_graph(self.conn, self.sessions)?);
         }
         Ok(self
-            .parents
+            .graph
             .as_ref()
-            .and_then(|parents| walk(parents, session, parent)))
+            .map_or(RootResolution::Rejected, |graph| {
+                resolve_root(graph, session)
+            }))
     }
 
     fn meta(&mut self, id: &str, path: &Path) -> rusqlite::Result<Option<SessionMeta>> {
@@ -425,6 +551,7 @@ struct Request {
     is_error: bool,
     capture: tokencup_model::RequestCapture,
     is_subagent: bool,
+    task_type: Option<String>,
     /// The session that started this one, for a subagent session.
     parent: Option<String>,
     message_id: Option<String>,
@@ -520,6 +647,7 @@ impl Request {
                     .and_then(|value| crate::capture::effort(&Value::String(value))),
             },
             is_subagent,
+            task_type: task,
             parent: parent.filter(|id| !id.is_empty()),
             message_id: row.get(20)?,
             session,

@@ -5920,11 +5920,14 @@ version = "0.1.8"
 dependencies = [
  "chrono",
  "jiff 0.2.46",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tokencup-collector",
  "tokencup-model",
  "tokencup-peerdata",
+ "tokencup-pricing",
  "tokencup-store",
  "zstd",
 ]

@@ -289,3 +289,60 @@ fn usage_replay_reads_only_wires_with_model_steps() {
         assert_eq!(event.model, "demo-provider-model");
     }
 }
+
+#[test]
+fn main_and_subagent_wire_charging_is_idempotent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write_file(home, "sessions/ws/idem/session-meta/state.json", STATE);
+    let main_path = write_file(home, "sessions/ws/idem/agents/main/wire.jsonl", WIRE);
+    let sub_path = write_file(home, "sessions/ws/idem/agents/agent-1/wire.jsonl", SUBAGENT);
+
+    let source = KimiSource::new(home);
+    let mut sink = MemorySink::default();
+
+    let first = source.sync(&mut sink);
+    assert!(first.errors.is_empty(), "{first:?}");
+    assert_eq!(first.events_inserted, 3);
+    let total_tokens =
+        |s: &MemorySink| -> u64 { s.events.values().map(|e| e.tokens.total()).sum() };
+    let initial_tokens = total_tokens(&sink);
+
+    // Repeated sync with no changes must insert nothing and keep totals identical.
+    let second = source.sync(&mut sink);
+    assert!(second.errors.is_empty(), "{second:?}");
+    assert_eq!((second.files_changed, second.events_inserted), (0, 0));
+    assert_eq!(total_tokens(&sink), initial_tokens);
+
+    // Appending a foreign-agent record to main and a duplicate step to agent-1 must not double-bill.
+    {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(&main_path)
+            .unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"context.append_loop_event","agentId":"agent-1","time":1780418405000,"event":{{"type":"step.end","uuid":"agent-step","usage":{{"inputOther":4,"output":27,"inputCacheRead":17}}}}}}"#
+        )
+        .unwrap();
+    }
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&sub_path).unwrap();
+        writeln!(
+            f,
+            r#"{{"type":"context.append_loop_event","agentId":"agent-1","time":1780418406000,"event":{{"type":"step.end","uuid":"agent-step","model":"kimi-k2.5","usage":{{"inputOther":4,"output":27,"inputCacheRead":17}}}}}}"#
+        )
+        .unwrap();
+    }
+    let third = source.sync(&mut sink);
+    assert!(third.errors.is_empty(), "{third:?}");
+    assert_eq!(third.events_inserted, 0);
+    assert_eq!(sink.events.len(), 3);
+    assert_eq!(total_tokens(&sink), initial_tokens);
+
+    // Fresh replay produces the exact same event set and totals.
+    let mut replay = MemorySink::default();
+    let replayed = KimiSource::new(home).sync(&mut replay);
+    assert!(replayed.errors.is_empty(), "{replayed:?}");
+    assert_eq!(replay.events, sink.events);
+}
