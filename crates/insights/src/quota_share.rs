@@ -37,7 +37,7 @@ const RESET_TOLERANCE_MS: i64 = 2 * 60_000;
 const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
 // Replay old snapshots once to remove rises from temporary undated zeroes.
-const CURSOR_VERSION: u32 = 4;
+const CURSOR_VERSION: u32 = 5;
 /// 2 gives accelerated Codex requests their own weight.
 const FIT_VERSION: u32 = 2;
 const EVIDENCE_VERSION: u32 = 1;
@@ -114,17 +114,17 @@ impl Reading {
         // deadline jumps later and the new window began after the last reading.
         // Usage then counts from zero at that start, even when it went up, or
         // the gap's spending in the old window lands on the new window's rise.
-        let restarted = !same_reset
-            && !unstarted
-            && self
-                .reset_ms
-                .zip(point.resets_at_ms)
-                .is_some_and(|(current, incoming)| {
-                    incoming.saturating_sub(current) > WINDOW_SHIFT_MS
-                })
-            && self.reset_boundary(at, point, None).is_some();
-        // The vendor can revise consumption downward inside the same window.
-        let reset = (used < self.used && !same_reset) || known_reset.is_some() || restarted;
+        let shifted = self
+            .reset_ms
+            .zip(point.resets_at_ms)
+            .is_some_and(|(old, new)| new.saturating_sub(old) > WINDOW_SHIFT_MS);
+        let new_start = self.reset_boundary(at, point, None).is_some();
+        let restarted = !unstarted && shifted && new_start;
+        // Keep the high-water mark through partial refunds, even when a
+        // deadline is missing or rounded differently by a second source.
+        // A dated new start still wins, including short, early restarts.
+        let drop_reset = used < self.used && !same_reset && (used == 0.0 || new_start || shifted);
+        let reset = drop_reset || known_reset.is_some() || restarted;
         Observation::Accepted { reset, known_reset }
     }
 
@@ -435,13 +435,23 @@ impl Pool {
         if different_plan {
             self.before_zero = None;
         } else if let Some(old) = &self.before_zero {
-            match (old.reading.reset_ms, point.resets_at_ms) {
+            let restore = match (old.reading.reset_ms, point.resets_at_ms) {
                 // A percentage without a deadline can belong to either
                 // window. Show it, but wait for a dated sample to train.
                 (Some(end), None) if at < end => {
                     self.reading.last_ms = at;
                     self.reading.last_used = Some(point.used_percent);
                     return Ok(previous_used != self.reading.last_used);
+                }
+                (None, None) if point.used_percent == 0.0 => {
+                    self.reading.last_ms = at;
+                    return Ok(false);
+                }
+                // When the original deadline is unknown, a rebound alone
+                // cannot establish a second window of consumption.
+                (None, _) => {
+                    point.used_percent >= old.reading.used
+                        && old.reading.reset_boundary(at, point, None).is_none()
                 }
                 // A lagging source can still report an even older week
                 // while the current window is unresolved.
@@ -450,14 +460,18 @@ impl Pool {
                 {
                     return Ok(false);
                 }
-                (Some(end), Some(incoming))
-                    if end.abs_diff(incoming) <= RESET_TOLERANCE_MS as u64 =>
-                {
-                    self.reading = old.reading.clone();
-                    self.window_start = old.window_start;
-                    self.increase_ms = old.increase_ms;
+                (Some(end), Some(incoming)) => {
+                    end.abs_diff(incoming) <= RESET_TOLERANCE_MS as u64
+                        || (end > at
+                            && incoming.saturating_sub(end) <= WINDOW_SHIFT_MS
+                            && old.reading.reset_boundary(at, point, None).is_none())
                 }
-                _ => {}
+                (Some(_), None) => false,
+            };
+            if restore {
+                self.reading = old.reading.clone();
+                self.window_start = old.window_start;
+                self.increase_ms = old.increase_ms;
             }
             self.before_zero = None;
         }
@@ -492,14 +506,12 @@ impl Pool {
         }
 
         if reset {
-            // Codex can temporarily return zero without a deadline. Publish
-            // zero immediately, but retain the old high-water mark across
-            // batches in case the same window returns.
-            if self.harness == Harness::Codex
-                && !different_plan
+            // Any vendor can temporarily return zero without a deadline.
+            // Keep the high-water mark across batches in case it rebounds.
+            if !different_plan
                 && point.used_percent == 0.0
                 && point.resets_at_ms.is_none()
-                && self.reading.reset_ms.is_some_and(|end| end > at)
+                && self.reading.reset_ms.is_none_or(|end| end > at)
             {
                 self.before_zero = Some(WindowBaseline {
                     reading: self.reading.clone(),
@@ -701,11 +713,10 @@ fn observe_snapshot(
     let mut changed = false;
     for point in &snapshot.windows {
         let scope = point.scope.as_deref().filter(|scope| !scope.is_empty());
-        // A delayed Codex response may carry the previous window's full
-        // percentage or an expired rollout zero after the new one started.
+        // A delayed response may describe a window that already expired
+        // at collection time. Never apply it to a more recent window.
         if !(0.0..=100.0).contains(&point.used_percent)
-            || (snapshot.harness == Harness::Codex
-                && point.resets_at_ms.is_some_and(|end| end <= at))
+            || point.resets_at_ms.is_some_and(|end| end <= at)
             || (snapshot.harness == Harness::Antigravity
                 && !matches!(scope, Some("Gemini" | "Claude and GPT")))
         {
