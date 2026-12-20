@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.8 - 2026-12-20
+
+- Fixed quota usage estimates across supported providers. A temporary zero or a refund followed by a rebound could count the same usage twice. Closely spaced resets could also hide new usage.
+- Tokencup recalculates estimates from saved quota history in the background after the update. Five-hour and weekly windows are handled separately.
+
 ## 0.1.7 - 2026-12-20
 
 - You can now select a hidden account in Overview to see its past usage and expand its billing history in Payback. Hidden accounts stay out of the widget and Payback totals.
