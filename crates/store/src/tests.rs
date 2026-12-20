@@ -2057,6 +2057,131 @@ fn legacy_file_reopens_in_place_with_events_and_settings() -> TestResult {
 }
 
 #[test]
+fn recent_model_search_keeps_ties_old_usage_and_sparse_matches() -> TestResult {
+    let mut store = Store::open_in_memory()?;
+    let mut events = Vec::new();
+    for i in 0..540 {
+        let id = format!("raw-{i:03}");
+        // Pairs share a timestamp, including across the page boundary.
+        let ts = START + (i / 2 + 1) * 60_000;
+        store.upsert_session(SessionMeta {
+            last_active_ms: ts,
+            ..session(&id)
+        })?;
+        events.push(UsageEvent {
+            session_id: id.clone(),
+            model: if i < 5 { "rare-model" } else { "dense-model" }.into(),
+            ..event(&id, ts)
+        });
+    }
+    // An event-only row ranks first, and a recent row also has older spend.
+    for id in ["event-only", "raw-539"] {
+        events.push(UsageEvent {
+            session_id: id.into(),
+            model: "dense-model".into(),
+            ..event(
+                &format!("extra-{id}"),
+                if id == "event-only" {
+                    START + DAY
+                } else {
+                    START + 1
+                },
+            )
+        });
+    }
+    store.insert_events(events)?;
+    let mut q = SessionQuery {
+        range: Some(TimeRange {
+            from_ms: START + 1,
+            to_ms: START + DAY + 1,
+        }),
+        limit: 4,
+        search: Some("DENSE-MODEL".into()),
+        ..Default::default()
+    };
+    let page = store.sessions(&q)?;
+    assert_eq!(page[0].meta.session_id, "event-only");
+    assert_eq!(page[2].meta.session_id, "raw-539");
+    assert_eq!(page[2].requests, 2);
+    for offset in [0, 4, 12] {
+        q.offset = offset;
+        assert_eq!(
+            store.sessions(&q)?,
+            store.session_rows(&q, i64::MIN, START + 1, None, None)?
+        );
+    }
+    // A model name is only a hint. All five hits predate the indexed probe.
+    q.search = Some("rare-model".into());
+    q.offset = 3;
+    let sparse = store.sessions(&q)?;
+    assert_eq!(sparse.len(), 2);
+    assert_eq!(
+        sparse,
+        store.session_rows(&q, i64::MIN, START + 1, None, None)?
+    );
+    Ok(())
+}
+
+#[test]
+fn grouped_window_preserves_old_child_matches_and_falls_back_on_skew() -> TestResult {
+    let mut store = Store::open_in_memory()?;
+    let mut events = Vec::new();
+    for i in 0..1200 {
+        let id = format!("tree-{i:04}");
+        let ts = START + (i / 3 + 1) * 60_000 + i64::from(i == 1199);
+        store.upsert_session(SessionMeta {
+            title: (i < 850).then(|| "archive".into()),
+            last_active_ms: ts,
+            ..session(&id)
+        })?;
+        events.push(UsageEvent {
+            session_id: id.clone(),
+            ..event(&id, ts)
+        });
+        if i < 810 || i % 2 == 0 {
+            store.write_session_lineage(
+                Harness::Codex,
+                &id,
+                tokencup_model::SessionLineage {
+                    parent_session_id: (i == 0).then(|| "tree-1199".into()),
+                    agent_role: Some("reviewer".into()),
+                    ..Default::default()
+                },
+            )?;
+        }
+    }
+    store.insert_events(events)?;
+    for term in ["reviewer", "archive"] {
+        let mut q = SessionQuery {
+            range: Some(TimeRange {
+                from_ms: START,
+                to_ms: START + DAY,
+            }),
+            group_by_task: Some(true),
+            limit: 2000, // Full scan as the reference for each ordered page.
+            search: Some(term.into()),
+            ..Default::default()
+        };
+        let all = store.sessions(&q)?;
+        assert!(all.len() > 800);
+        assert_eq!(all[0].meta.session_id, "tree-1199");
+        assert_eq!(all[0].requests, 2);
+        assert_eq!(
+            all[0].matched_child_ids.as_deref(),
+            Some(&["tree-0000".to_string()][..])
+        );
+        // Most archive matches are old. Never return a short window as a full page.
+        q.limit = 17;
+        for offset in [0, 17, 34, 119] {
+            q.offset = offset;
+            let page = store.sessions(&q)?;
+            assert_eq!(page, &all[offset as usize..offset as usize + 17]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn large_session_search_null_columns_unicode_wildcards_event_only_and_hidden() -> TestResult {
     let mut store = Store::open_in_memory()?;
     let hour = DAY / 24;

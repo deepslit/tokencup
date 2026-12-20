@@ -551,6 +551,14 @@ fn is_possible_session_kind_query(search: &str) -> bool {
 }
 
 type LoadedCandidates = (Vec<CandidateNode>, HashSet<(Harness, String)>);
+
+enum SearchPlan {
+    Exact(LoadedCandidates),
+    Window,
+    // Count only complete candidate sets, never a prefix cut off by a limit.
+    WindowWithHits(usize),
+}
+
 type SpawnClaimMap = HashMap<(Harness, String, String), String>;
 
 #[derive(Default, Clone)]
@@ -1294,8 +1302,9 @@ impl Store {
         let sort = query.sort.unwrap_or_default();
 
         // Path 1: Targeted exact-session lookup or Subtree-Closure Search.
+        let mut hit_count = None;
         if query.session_id.is_some() || !search.is_empty() {
-            if let Some((candidates, extra_matches)) = self.try_load_search_closure_candidates(
+            match self.try_load_search_closure_candidates(
                 query,
                 project_id.as_deref(),
                 &search,
@@ -1303,18 +1312,22 @@ impl Store {
                 (full_start, full_end),
                 has_range,
             )? {
-                return self.finish_grouped_with_matches(
-                    candidates,
-                    extra_matches,
-                    query,
-                    project_id.as_deref(),
-                    &search,
-                    (from_ms, to_ms),
-                    (full_start, full_end),
-                    min_last_active_ms,
-                    None,
-                    true,
-                );
+                SearchPlan::Window => {}
+                SearchPlan::WindowWithHits(n) => hit_count = Some(n),
+                SearchPlan::Exact((candidates, extra_matches)) => {
+                    return self.finish_grouped_with_matches(
+                        candidates,
+                        extra_matches,
+                        query,
+                        project_id.as_deref(),
+                        &search,
+                        (from_ms, to_ms),
+                        (full_start, full_end),
+                        min_last_active_ms,
+                        None,
+                        true,
+                    )
+                }
             }
         }
 
@@ -1333,6 +1346,7 @@ impl Store {
                 (full_start, full_end),
                 has_range,
                 min_last_active_ms,
+                hit_count,
             )? {
                 return Ok(page);
             }
@@ -1948,6 +1962,15 @@ impl Store {
             return Ok(None);
         }
 
+        let matching_models = self.distinct_matching_models(&search)?;
+        if !matching_models.is_empty() {
+            if let Some(page) =
+                self.try_recent_raw_page(query, min_last_active_ms, (from_ms, to_ms))?
+            {
+                return Ok(Some(page));
+            }
+        }
+
         let caseless = is_caseless_search(&search);
         let ascii_fast = !caseless && can_use_ascii_lower(&search);
         let like_pat = if ascii_fast {
@@ -2301,7 +2324,6 @@ impl Store {
         }
 
         // Model matches via compact `daily_rollups` -> `rollup_sessions`.
-        let matching_models = self.distinct_matching_models(&search)?;
         let utc_date = |ts| {
             events::local_time(ts, Utc.fix())
                 .ok()
@@ -2395,7 +2417,7 @@ impl Store {
 
     /// Path 1: Find seed `(harness, session_id)` rows matching `session_id` or `search`,
     /// compute their complete ancestor+descendant lineage closure, and load usage by PK.
-    /// Returns `None` if the match set exceeds `SUBTREE_CLOSURE_MAX_KEYS` (falls back to Path 3).
+    /// If the complete closure would be too large, let the caller try an activity window.
     fn try_load_search_closure_candidates(
         &self,
         query: &SessionQuery,
@@ -2404,7 +2426,7 @@ impl Store {
         (from_ms, to_ms): (i64, i64),
         (full_start, full_end): (i64, i64),
         has_range: bool,
-    ) -> StoreResult<Option<LoadedCandidates>> {
+    ) -> StoreResult<SearchPlan> {
         let mut seeds: HashSet<(Harness, String)> = HashSet::new();
         let mut extra_matches: HashSet<(Harness, String)> = HashSet::new();
 
@@ -2432,7 +2454,7 @@ impl Store {
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM read_pending)")?
                 .query_row([], |r| r.get(0))?;
             if has_pending {
-                return Ok(None);
+                return Ok(SearchPlan::Window);
             }
             const DAY: i64 = 86_400_000;
             let utc_date = |ts| {
@@ -2526,7 +2548,7 @@ impl Store {
                     extra_matches.insert(key.clone());
                     seeds.insert(key);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             }
@@ -2534,10 +2556,10 @@ impl Store {
             if use_proj_idx {
                 if let Some(pid) = canonical_project {
                     if hidden_ids.contains(pid) {
-                        return Ok(Some((Vec::new(), extra_matches)));
+                        return Ok(SearchPlan::Exact((Vec::new(), extra_matches)));
                     }
                     if matching_proj_ids.iter().any(|m| m == pid) {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                     if let Some(fast) = self.try_project_search_closure_fast(
                         pid,
@@ -2548,7 +2570,7 @@ impl Store {
                         (full_start, full_end),
                         has_range,
                     )? {
-                        return Ok(Some(fast));
+                        return Ok(SearchPlan::Exact(fast));
                     }
                 }
                 let sql_proj = if caseless {
@@ -2689,7 +2711,7 @@ impl Store {
                     }
                     seeds.insert((h, sid));
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
 
@@ -2786,7 +2808,7 @@ impl Store {
                     extra_matches.insert(key.clone());
                     seeds.insert(key);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
 
@@ -2830,7 +2852,7 @@ impl Store {
                 for item in lin_rows {
                     seeds.insert(item?);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             } else {
@@ -2970,7 +2992,7 @@ impl Store {
                     }
                     seeds.insert((h, sid));
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
 
@@ -3028,7 +3050,7 @@ impl Store {
                 for item in lin_rows {
                     seeds.insert(item?);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             }
@@ -3060,7 +3082,7 @@ impl Store {
                     let key = item?;
                     seeds.insert(key);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             }
@@ -3078,11 +3100,11 @@ impl Store {
                     extra_matches.insert(key.clone());
                     seeds.insert(key);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             } else {
-                return Ok(None);
+                return Ok(SearchPlan::Window);
             }
 
             // Same-session sub-agent matches (`event_agents`: agent_id / agent_role / agent_path).
@@ -3097,11 +3119,11 @@ impl Store {
                     extra_matches.insert(key.clone());
                     seeds.insert(key);
                     if seeds.len() > SUBTREE_CLOSURE_MAX_KEYS {
-                        return Ok(None);
+                        return Ok(SearchPlan::Window);
                     }
                 }
             } else {
-                return Ok(None);
+                return Ok(SearchPlan::Window);
             }
 
             if canonical_project.is_none()
@@ -3111,12 +3133,12 @@ impl Store {
                 && query.offset.saturating_add(query.limit) <= 500
                 && seeds.len() > 800
             {
-                return Ok(None);
+                return Ok(SearchPlan::WindowWithHits(seeds.len()));
             }
         }
 
         if seeds.is_empty() {
-            return Ok(Some((Vec::new(), extra_matches)));
+            return Ok(SearchPlan::Exact((Vec::new(), extra_matches)));
         }
 
         let Some(candidates) = self.load_closure_candidates_for_seeds(
@@ -3129,9 +3151,9 @@ impl Store {
             true,
         )?
         else {
-            return Ok(None);
+            return Ok(SearchPlan::Window);
         };
-        Ok(Some((candidates, extra_matches)))
+        Ok(SearchPlan::Exact((candidates, extra_matches)))
     }
 
     /// Fast single-scan project-scoped grouped search: loads all `(sessions LEFT JOIN session_lineages)`
@@ -3593,10 +3615,23 @@ impl Store {
         (full_start, full_end): (i64, i64),
         has_range: bool,
         min_last_active_ms: i64,
+        hit_count: Option<usize>,
     ) -> StoreResult<Option<Vec<SessionRow>>> {
         let wanted = query.offset.saturating_add(query.limit) as usize;
         let seek_offset = if search.is_empty() {
             (wanted * 4).max(200) as i64
+        } else if let Some(hits) = hit_count {
+            // Several hits may belong to one root, or be outside the selected range.
+            // Allow 50% extra rows, bounded by the closure limit. Density
+            // only affects cost: the trusted-root check below still guards pagination.
+            let total: usize = self
+                .conn
+                .prepare_cached("SELECT COUNT(*) FROM sessions")?
+                .query_row([], |row| row.get(0))?;
+            let estimate = total
+                .saturating_mul(wanted + wanted.div_ceil(2))
+                .div_ceil(hits);
+            estimate.clamp(600, SUBTREE_CLOSURE_MAX_KEYS - 1) as i64
         } else {
             (wanted * 12).max(600) as i64
         };

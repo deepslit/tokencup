@@ -510,17 +510,7 @@ impl Store {
                             recent
                         }
                     } else {
-                        self.conn
-                            .prepare_cached(
-                                "SELECT last_active_ms FROM sessions
-                                 WHERE last_active_ms BETWEEN ? AND ?
-                                 ORDER BY last_active_ms DESC LIMIT 1 OFFSET ?",
-                            )?
-                            .query_row(
-                                params![base_floor, to_ms, query.limit + query.offset - 1],
-                                |row| row.get::<_, i64>(0),
-                            )
-                            .optional()?
+                        self.activity_at_offset(base_floor, to_ms, query.limit + query.offset - 1)?
                             .unwrap_or(recent)
                     }
                 } else {
@@ -541,6 +531,42 @@ impl Store {
             None,
             None,
         )
+    }
+
+    fn activity_at_offset(&self, from: i64, to: i64, offset: u32) -> StoreResult<Option<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT last_active_ms FROM sessions
+             WHERE last_active_ms BETWEEN ? AND ?
+             ORDER BY last_active_ms DESC LIMIT 1 OFFSET ?",
+            )?
+            .query_row(params![from, to, offset], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// Model substrings often cover almost every session. Try an indexed slice before
+    /// building a database-wide set of matching IDs. The activity cutoff only limits
+    /// *candidates*: all predicates and amounts still use the requested range.
+    pub(crate) fn try_recent_raw_page(
+        &self,
+        query: &SessionQuery,
+        min_last_active_ms: i64,
+        (from_ms, to_ms): (i64, i64),
+    ) -> StoreResult<Option<Vec<SessionRow>>> {
+        let wanted = query.offset.saturating_add(query.limit);
+        if !(1..=500).contains(&wanted) || query.harness.is_some() || query.project_id.is_some() {
+            return Ok(None);
+        }
+        let base = from_ms.max(min_last_active_ms);
+        let cutoff = self.activity_at_offset(base, to_ms, 2 * wanted - 1)?;
+        let Some(floor) = cutoff.filter(|v| *v > base) else {
+            return Ok(None);
+        };
+        // Include ties, events without session metadata, and sessions with a newer
+        // timestamp outside the range. A short page proves nothing about older hits.
+        let page = self.session_rows(query, floor, floor, None, None)?;
+        Ok((page.len() == query.limit as usize).then_some(page))
     }
 
     /// Streaming primary-key-order session count & last-activity aggregation for
