@@ -37,7 +37,7 @@ const RESET_TOLERANCE_MS: i64 = 2 * 60_000;
 const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
 // Replay old snapshots once to remove rises from temporary undated zeroes.
-const CURSOR_VERSION: u32 = 5;
+const CURSOR_VERSION: u32 = 6;
 /// 2 gives accelerated Codex requests their own weight.
 const FIT_VERSION: u32 = 2;
 const EVIDENCE_VERSION: u32 = 1;
@@ -110,20 +110,28 @@ impl Reading {
         let known_reset = self
             .reset_ms
             .filter(|reset| *reset > self.last_ms && *reset <= at && !same_reset && !unstarted);
-        // The vendor can also start a new window before the old deadline: the
-        // deadline jumps later and the new window began after the last reading.
-        // Usage then counts from zero at that start, even when it went up, or
-        // the gap's spending in the old window lands on the new window's rise.
+        // Two resets can be minutes apart. A new start strictly between
+        // samples of an active window is stronger evidence than a deadline
+        // shift alone. Allow for clock rounding at the previous observation.
         let shifted = self
             .reset_ms
             .zip(point.resets_at_ms)
             .is_some_and(|(old, new)| new.saturating_sub(old) > WINDOW_SHIFT_MS);
-        let new_start = self.reset_boundary(at, point, None).is_some();
-        let restarted = !unstarted && shifted && new_start;
+        let new_start = self.reported_start(at, point);
+        let restarted = !unstarted
+            && !same_reset
+            && new_start.is_some_and(|start| {
+                shifted
+                    || (self.used == 0.0 && self.reset_ms.is_none())
+                    || (self.used > 0.0
+                        && self.reset_ms.is_some()
+                        && start.saturating_sub(self.last_ms) > RESET_TOLERANCE_MS)
+            });
         // Keep the high-water mark through partial refunds, even when a
         // deadline is missing or rounded differently by a second source.
         // A dated new start still wins, including short, early restarts.
-        let drop_reset = used < self.used && !same_reset && (used == 0.0 || new_start || shifted);
+        let drop_reset =
+            used < self.used && !same_reset && (used == 0.0 || new_start.is_some() || shifted);
         let reset = drop_reset || known_reset.is_some() || restarted;
         Observation::Accepted { reset, known_reset }
     }
@@ -139,17 +147,10 @@ impl Reading {
         self.reset_ms = point.resets_at_ms.or(self.reset_ms.filter(|_| !reset));
     }
 
-    fn reset_boundary(
-        &self,
-        at: i64,
-        point: &QuotaWindow,
-        known_reset: Option<i64>,
-    ) -> Option<i64> {
-        known_reset.or_else(|| {
-            let length = i64::from(point.window_minutes?) * 60_000;
-            let start = point.resets_at_ms?.saturating_sub(length);
-            (start > self.last_ms && start <= at).then_some(start)
-        })
+    fn reported_start(&self, at: i64, point: &QuotaWindow) -> Option<i64> {
+        let length = i64::from(point.window_minutes.filter(|m| *m > 0)?) * 60_000;
+        let start = point.resets_at_ms?.saturating_sub(length);
+        (start > self.last_ms && start <= at).then_some(start)
     }
 }
 
@@ -451,7 +452,7 @@ impl Pool {
                 // cannot establish a second window of consumption.
                 (None, _) => {
                     point.used_percent >= old.reading.used
-                        && old.reading.reset_boundary(at, point, None).is_none()
+                        && old.reading.reported_start(at, point).is_none()
                 }
                 // A lagging source can still report an even older week
                 // while the current window is unresolved.
@@ -464,7 +465,7 @@ impl Pool {
                     end.abs_diff(incoming) <= RESET_TOLERANCE_MS as u64
                         || (end > at
                             && incoming.saturating_sub(end) <= WINDOW_SHIFT_MS
-                            && old.reading.reset_boundary(at, point, None).is_none())
+                            && old.reading.reported_start(at, point).is_none())
                 }
                 (Some(_), None) => false,
             };
@@ -519,10 +520,20 @@ impl Pool {
                     increase_ms: self.increase_ms,
                 });
             }
-            if let Some(window) = known_reset.and_then(|_| self.expired_window(at)) {
+            // While offline we may have passed a deadline that a reset
+            // already replaced. Do not close the old window over new usage.
+            let boundary = match (known_reset, self.reading.reported_start(at, point)) {
+                (Some(end), Some(start)) if end.abs_diff(start) <= RESET_TOLERANCE_MS as u64 => {
+                    Some(end)
+                }
+                (old, start) => start.or(old),
+            };
+            if let Some(window) = known_reset
+                .filter(|end| boundary.is_some_and(|start| start >= *end))
+                .and_then(|_| self.expired_window(at))
+            {
                 store.record_quota_rate_closed_window(&self.id, window)?;
             }
-            let boundary = self.reading.reset_boundary(at, point, known_reset);
             self.window_start = boundary.unwrap_or(at);
             self.increase_ms = boundary.map_or(at, |start| start.saturating_sub(1));
         }
