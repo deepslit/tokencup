@@ -2224,6 +2224,90 @@ fn standard_and_fast_are_two_rows_with_their_own_quota() {
 }
 
 #[test]
+fn flat_quota_across_context_tiers_uses_tokens_in_rollups_and_partial_hours() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    weekly(&mut fixture, START, 0., START + WEEK);
+    for i in 1..=20 {
+        let at = START + i * 6 * HOUR;
+        let long = i % 2 == 0;
+        let mut row = event(
+            &format!("context-{i}"),
+            at - MINUTE,
+            Harness::Codex,
+            None,
+            if long { 8. } else { 4. },
+        );
+        row.model = MAIN.into();
+        row.tokens = if long {
+            tokencup_model::TokenCounts {
+                cache_read: 10_000_000,
+                ..Default::default()
+            }
+        } else {
+            tokencup_model::TokenCounts {
+                output: 100_000,
+                reasoning: 60_000,
+                ..Default::default()
+            }
+        };
+        fixture.store.insert_events(vec![row]).unwrap();
+        weekly(&mut fixture, at, i as f64 * 4., START + WEEK);
+    }
+    fixture
+        .store
+        .set_price_table(tokencup_pricing::PriceTable::bundled());
+    let now = START + 5 * DAY + 1;
+    drain(&fixture, now, 64);
+    for group in [
+        QuotaShareGroup::Session,
+        QuotaShareGroup::Model,
+        QuotaShareGroup::Total,
+    ] {
+        let result = read(&fixture, range(START, now), group, None);
+        assert!((sum(&result) - 80.).abs() < 1e-6);
+        assert!((result.pools[0].estimate_percent_now.unwrap() - 80.).abs() < 1e-6);
+        let tail = read(&fixture, range(now - 2 * MINUTE, now), group, None);
+        assert!((sum(&tail) - 4.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn recalibration_keeps_existing_fast_weights_and_needs_no_new_reading() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train_tiers(&mut fixture, START, 24, "pro", 2.0, FAST);
+    let now = START + 6 * DAY + 1;
+    drain(&fixture, now, 64);
+    let mut cursor: serde_json::Value = fixture.store.kv_get("quota_rate:cursor").unwrap().unwrap();
+    cursor["fit_version"] = 2.into();
+    fixture.store.kv_set("quota_rate:cursor", &cursor).unwrap();
+    let mut fits: serde_json::Value = fixture
+        .store
+        .kv_get("quota_rate:plan_fits")
+        .unwrap()
+        .unwrap();
+    fits[0][1]["version"] = 2.into();
+    fits[0][1]["drift_errors"][format!("codex:{ACCOUNT}|weekly|")] = 0.75.into();
+    fixture.store.kv_set("quota_rate:plan_fits", &fits).unwrap();
+
+    let error = || {
+        read(&fixture, range(START, now), QuotaShareGroup::Total, None).pools[0]
+            .rate
+            .uncertainty
+            .unwrap()
+    };
+    assert_eq!(error(), 0.75);
+    assert!((weight(&fixture, FAST).weight - 2.0).abs() < 0.05);
+    let step = advance(&fixture.ctx(now), 64).unwrap();
+    assert!(step.fitted);
+    assert_eq!(step.snapshots, 0);
+    assert!(error() < 0.01);
+    assert!((weight(&fixture, FAST).weight - 2.0).abs() < 0.05);
+    assert!(!advance(&fixture.ctx(now), 64).unwrap().fitted);
+}
+
+#[test]
 fn an_upgrade_keeps_the_saved_fit_until_old_requests_are_marked() {
     let build = || {
         let mut fixture = Fixture::new();

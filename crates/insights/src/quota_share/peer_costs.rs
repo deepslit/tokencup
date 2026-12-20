@@ -17,6 +17,12 @@ pub(super) struct PeerCost<'a> {
     pub session: Option<&'a str>,
     /// Dollars per millisecond within this summary slice.
     pub pace: f64,
+    pub tokens_per_ms: [f64; 3],
+}
+
+fn token_pace(usage: &tokencup_store::devices::Usage, width: i64) -> [f64; 3] {
+    let t = usage.token_counts();
+    [t.input, t.cache_read, t.output].map(|n| n as f64 / width as f64)
 }
 
 fn bounds(date: Date, zone: &TimeZone) -> Option<TimeRange> {
@@ -122,6 +128,7 @@ pub(super) fn visit(
                         project: row.project_id.as_deref(),
                         session: Some(hash),
                         pace: usage.cost_usd / width as f64,
+                        tokens_per_ms: token_pace(usage, width),
                     });
                 }
             }
@@ -182,6 +189,7 @@ pub(super) fn visit(
                     project: session.and_then(|session| session.project_id.as_deref()),
                     session: Some(hash),
                     pace: usage.cost_usd / width as f64,
+                    tokens_per_ms: token_pace(usage, width),
                 });
             }
         }
