@@ -1487,7 +1487,11 @@ fn stale_and_same_window_antigravity_revisions_are_not_rises() {
 }
 
 fn undated_zero(fixture: &mut Fixture, at: i64) {
-    let mut window = point(QuotaWindowKind::Weekly, None, 0.0, 0);
+    undated_week(fixture, at, 0.0);
+}
+
+fn undated_week(fixture: &mut Fixture, at: i64, used: f64) {
+    let mut window = point(QuotaWindowKind::Weekly, None, used, 0);
     window.resets_at_ms = None;
     let mut quota = snapshot(Harness::Codex, ACCOUNT, at, vec![window]);
     quota.plan = Some("plus".into());
@@ -1533,6 +1537,87 @@ fn codex_weekly_reset_does_not_charge_a_returning_window_twice() {
         let after = read(&fixture, range(at, now), QuotaShareGroup::Total, None);
         assert_eq!(after.pools[0].rate.status, QuotaRateStatus::Ready);
         assert!(sum(&after) > 0.0);
+    }
+}
+
+#[test]
+fn codex_mixed_sources_and_repeated_early_resets_preserve_exact_rises() {
+    for batch in [1, 48] {
+        let mut fixture = Fixture::new();
+        subscription(&mut fixture, Harness::Codex, ACCOUNT);
+        weekly(&mut fixture, START, 72.0, START + WEEK);
+        // A later fetch can still describe the previous week, even after
+        // the old deadline. Neither its percentage nor its zero is current.
+        for day in 1..=3 {
+            let at = START + day * DAY;
+            let end = at + WEEK;
+            weekly(&mut fixture, at, 0.0, end);
+            undated_zero(&mut fixture, at + MINUTE);
+            weekly(&mut fixture, at + 2 * MINUTE, 4.0, end);
+            weekly(&mut fixture, at + 3 * MINUTE, 3.0, end + 1000);
+            weekly(&mut fixture, at + 4 * MINUTE, 92.0, end - DAY);
+            weekly(&mut fixture, at + 5 * MINUTE, 6.0, end);
+        }
+        let end = START + 3 * DAY + WEEK;
+        weekly(&mut fixture, end, 0.0, end + WEEK);
+        weekly(&mut fixture, end + HOUR, 2.0, end + WEEK);
+        weekly(&mut fixture, end + 2 * HOUR, 98.0, end);
+        weekly(&mut fixture, end + 3 * HOUR, 0.0, end);
+        weekly(&mut fixture, end + 4 * HOUR, 3.0, end + WEEK);
+        let now = end + DAY;
+        drain(&fixture, now, batch);
+        let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+        let rises = fixture
+            .store
+            .quota_rate_rises(&shares.pools[0].id, "plus", START)
+            .unwrap();
+        assert_eq!(
+            rises.iter().map(|r| r.percent).collect::<Vec<_>>(),
+            [4.0, 2.0, 4.0, 2.0, 4.0, 2.0, 2.0, 1.0]
+        );
+    }
+}
+
+#[test]
+fn codex_undated_rebound_waits_for_window_identity() {
+    for same in [true, false] {
+        let mut fixture = Fixture::new();
+        subscription(&mut fixture, Harness::Codex, ACCOUNT);
+        let end = START + WEEK;
+        weekly(&mut fixture, START, 81.0, end);
+        undated_zero(&mut fixture, START + HOUR);
+        let mut stale = snapshot(
+            Harness::Codex,
+            ACCOUNT,
+            START + HOUR + MINUTE,
+            vec![point(QuotaWindowKind::Weekly, None, 99.0, end - DAY)],
+        );
+        stale.source = QuotaSource::SessionLog;
+        stale.plan = Some("plus".into());
+        fixture.store.record_quota(stale).unwrap();
+        undated_week(&mut fixture, START + 2 * HOUR, 81.0);
+        let now = START + 3 * HOUR;
+        drain(&fixture, now, 1);
+        let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+        let pool = &shares.pools[0];
+        assert_eq!(pool.used_percent_now, Some(81.0));
+        assert!(fixture
+            .store
+            .quota_rate_rises(&pool.id, "plus", START)
+            .unwrap()
+            .is_empty());
+        if same {
+            weekly(&mut fixture, now, 83.0, end + 1000);
+        } else {
+            weekly(&mut fixture, now, 2.0, end + HOUR);
+        }
+        drain(&fixture, now + DAY, 1);
+        let rises = fixture
+            .store
+            .quota_rate_rises(&pool.id, "plus", START)
+            .unwrap();
+        assert_eq!(rises.len(), 1);
+        assert_eq!(rises[0].percent, 2.0);
     }
 }
 

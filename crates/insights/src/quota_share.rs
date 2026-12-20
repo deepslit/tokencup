@@ -429,25 +429,37 @@ impl Pool {
         let different_plan = plan.is_some_and(|plan| plan != self.plan());
         let previous_used = self.reading.last_used;
         let previous_reset = self.reading.reset_ms;
-        if self.before_zero.is_some() && at >= self.reading.last_ms {
-            if different_plan {
-                self.before_zero = None;
-            } else if point.resets_at_ms.is_some() || point.used_percent > 0.0 {
-                if let Some(old) = self.before_zero.take().filter(|old| {
-                    old.reading
-                        .reset_ms
-                        .zip(point.resets_at_ms)
-                        .is_some_and(|(a, b)| a.abs_diff(b) <= RESET_TOLERANCE_MS as u64)
-                }) {
-                    if point.resets_at_ms.is_some_and(|end| end <= at) {
-                        self.before_zero = Some(old);
-                        return Ok(false);
-                    }
-                    self.reading = old.reading;
+        if at < self.reading.last_ms {
+            return Ok(false);
+        }
+        if different_plan {
+            self.before_zero = None;
+        } else if let Some(old) = &self.before_zero {
+            match (old.reading.reset_ms, point.resets_at_ms) {
+                // A percentage without a deadline can belong to either
+                // window. Show it, but wait for a dated sample to train.
+                (Some(end), None) if at < end => {
+                    self.reading.last_ms = at;
+                    self.reading.last_used = Some(point.used_percent);
+                    return Ok(previous_used != self.reading.last_used);
+                }
+                // A lagging source can still report an even older week
+                // while the current window is unresolved.
+                (Some(end), Some(incoming))
+                    if end.saturating_sub(incoming) > RESET_TOLERANCE_MS =>
+                {
+                    return Ok(false);
+                }
+                (Some(end), Some(incoming))
+                    if end.abs_diff(incoming) <= RESET_TOLERANCE_MS as u64 =>
+                {
+                    self.reading = old.reading.clone();
                     self.window_start = old.window_start;
                     self.increase_ms = old.increase_ms;
                 }
+                _ => {}
             }
+            self.before_zero = None;
         }
         // An identical percent/reset can still announce a different plan.
         let (reset, known_reset) = match self.reading.classify(at, point) {
@@ -689,7 +701,11 @@ fn observe_snapshot(
     let mut changed = false;
     for point in &snapshot.windows {
         let scope = point.scope.as_deref().filter(|scope| !scope.is_empty());
+        // A delayed Codex response may carry the previous window's full
+        // percentage or an expired rollout zero after the new one started.
         if !(0.0..=100.0).contains(&point.used_percent)
+            || (snapshot.harness == Harness::Codex
+                && point.resets_at_ms.is_some_and(|end| end <= at))
             || (snapshot.harness == Harness::Antigravity
                 && !matches!(scope, Some("Gemini" | "Claude and GPT")))
         {
