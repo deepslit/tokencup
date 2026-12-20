@@ -2720,3 +2720,204 @@ fn real_v26_upgrade_preserves_time_scoped_efforts_and_invalidates_on_update() ->
     }
     Ok(())
 }
+
+#[test]
+fn ranked_pages_match_full_rows_and_subtrees() -> TestResult {
+    use tokencup_model::{SessionLineage, SessionSort};
+    let mut store = Store::open_in_memory()?;
+    let mut events = Vec::new();
+    for i in 0..30 {
+        let id = format!("rank-{i:02}");
+        if i != 29 {
+            store.upsert_session(session(&id))?;
+        }
+        if i < 27 && i % 3 != 0 {
+            store.write_session_lineage(
+                Harness::Codex,
+                &id,
+                SessionLineage {
+                    parent_session_id: Some(format!("rank-{:02}", i - 1)),
+                    ..Default::default()
+                },
+            )?;
+        }
+        if i == 28 {
+            continue;
+        } // metadata only
+        for j in 0..3 {
+            let ts = START + (j + 1) * 3_600_000 + i % 4 * j;
+            events.push(UsageEvent {
+                session_id: id.clone(),
+                cost_usd: Some(((i + j) % 5) as f64 / 8.0),
+                model: format!("model-{j}"),
+                ..event(&format!("{id}-{j}"), ts)
+            });
+        }
+    }
+    store.insert_events(events)?;
+    for group in [false, true] {
+        for sort in [SessionSort::Cost, SessionSort::Duration] {
+            for range in [
+                None,
+                Some(TimeRange {
+                    from_ms: START,
+                    to_ms: START + DAY,
+                }),
+                Some(TimeRange {
+                    from_ms: START + 3_600_001,
+                    to_ms: START + 10_800_004,
+                }),
+            ] {
+                for floor in [i64::MIN, START + 10_800_002] {
+                    let mut q = SessionQuery {
+                        range,
+                        group_by_task: Some(group),
+                        sort: Some(sort),
+                        limit: 4,
+                        ..Default::default()
+                    };
+                    for offset in [0, 4, 9, 28, 31] {
+                        q.offset = offset;
+                        let reference = if group {
+                            store.sessions_grouped(&q, floor)?
+                        } else {
+                            store.sessions_raw_sorted(&q, floor)?
+                        };
+                        assert_eq!(
+                            store.try_ranked_page(&q, floor)?,
+                            Some(reference),
+                            "{sort:?} grouped={group} offset={offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hourly_reads_match_detail_across_edges_login_gaps_and_repairs() -> TestResult {
+    use tokencup_model::{RequestQuery, RequestStatus};
+    let mut store = Store::open_in_memory()?;
+    const H: i64 = 3_600_000;
+    let range = TimeRange {
+        from_ms: START + 1,
+        to_ms: START + 4 * H + 10,
+    };
+    let h = Harness::Codex;
+    for (offset, account) in [
+        (H, Some("0000000000000001")),
+        (H + 10, None),
+        (H + 20, Some("0000000000000002")),
+        (3 * H, Some("0000000000000001")),
+    ] {
+        store.record_account_login(h, account, START + offset)?;
+    }
+    let events = [
+        0,
+        1,
+        H,
+        H + 9,
+        H + 10,
+        H + 20,
+        2 * H,
+        3 * H,
+        4 * H,
+        4 * H + 10,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, t)| UsageEvent {
+        is_error: i % 2 == 0,
+        ..event(&format!("sample-{i}"), START + t)
+    })
+    .collect();
+    store.insert_events(events)?;
+    store.conn.execute_batch(
+        "UPDATE events SET imported_route='official' WHERE id='sample-6';
+         UPDATE projects SET hidden=1;",
+    )?;
+    heavy_reads::refresh(&store.conn)?;
+    let compare = |store: &Store| -> TestResult {
+        for unrouted in [true, false] {
+            let read = |after| -> StoreResult<Vec<_>> {
+                Ok(store
+                    .subscription_usage_by_login_rows(range, unrouted, after, None)?
+                    .into_iter()
+                    .map(|r| (r.harness, r.model, r.account_key, r.totals))
+                    .collect())
+            };
+            assert_eq!(read(None)?, read(Some(0))?);
+            assert_eq!(
+                store.subscription_usage(range, unrouted)?[0].2.requests_7d,
+                if unrouted { 7 } else { 8 }
+            );
+        }
+        let filter = UsageFilter {
+            harness: Some(h),
+            subscription_route: Some(&SubscriptionRoute::Legacy),
+            include_hidden: true,
+            ..Default::default()
+        };
+        let total = store.subscription_routed_totals(range, filter, None, None)?;
+        assert_eq!(total.requests_7d, 7);
+        assert_eq!(
+            total,
+            store.subscription_routed_totals(range, filter, Some(0), None)?
+        );
+        for status in [None, Some(RequestStatus::Ok), Some(RequestStatus::Error)] {
+            let q = RequestQuery {
+                range,
+                harness: Some(h),
+                model: Some("test-model".into()),
+                project_id: None,
+                session_id: None,
+                status,
+                sort: None,
+                limit: 2,
+                offset: 0,
+                cursor: None,
+            };
+            let page = store.request_page(&q, None, &[])?;
+            let alias_page = store.request_page(
+                &RequestQuery {
+                    harness: None,
+                    ..q.clone()
+                },
+                None,
+                &[],
+            )?;
+            assert_eq!(page, alias_page);
+            let detail = store.request_page(
+                &RequestQuery {
+                    session_id: Some("thread-1".into()),
+                    ..q.clone()
+                },
+                None,
+                &[],
+            )?;
+            assert_eq!(page, detail);
+            assert_eq!(page.total, if status.is_some() { 4 } else { 8 });
+            let next = store.request_page(
+                &RequestQuery {
+                    cursor: page.next_cursor,
+                    ..q
+                },
+                None,
+                &[],
+            )?;
+            assert_eq!(next.total, page.total);
+            assert_eq!(next.rows.len(), 2);
+        }
+        Ok(())
+    };
+    compare(&store)?;
+    store
+        .conn
+        .execute("UPDATE events SET input=987 WHERE id='sample-7'", [])?;
+    assert!(!heavy_reads::hours_current(&store.conn)?);
+    compare(&store)?;
+    heavy_reads::refresh(&store.conn)?;
+    compare(&store)
+}

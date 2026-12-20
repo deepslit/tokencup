@@ -26,14 +26,22 @@ const SPEED_HISTOGRAM_PROGRESS: &str = "read.speed_histogram_v3";
 /// Shorter ones have no reliable timing; they are not timing errors.
 pub const UNTIMED_MIN_OUTPUT: u64 = 1_000;
 
-pub(crate) fn refresh(conn: &Connection) -> StoreResult<()> {
-    let (has_pending, has_dirty_days, has_dirty_hours): (bool, bool, bool) = conn
+fn pending_changes(conn: &Connection) -> StoreResult<(bool, bool, bool)> {
+    Ok(conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM read_pending),
                     EXISTS(SELECT 1 FROM read_dirty_days),
                     EXISTS(SELECT 1 FROM read_dirty_hours)",
         )?
-        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
+}
+
+pub(crate) fn hours_current(conn: &Connection) -> StoreResult<bool> {
+    Ok(pending_changes(conn)? == (false, false, false))
+}
+
+pub(crate) fn refresh(conn: &Connection) -> StoreResult<()> {
+    let (has_pending, has_dirty_days, has_dirty_hours) = pending_changes(conn)?;
     if !has_pending && !has_dirty_days && !has_dirty_hours {
         return Ok(());
     }

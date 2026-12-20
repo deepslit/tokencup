@@ -550,7 +550,7 @@ fn filtered_buckets(
     Ok(result)
 }
 
-fn retained_buckets(
+fn retained_totals(
     store: &Store,
     range: TimeRange,
     filter: UsageFilter<'_>,
@@ -565,6 +565,15 @@ fn retained_buckets(
         bucket.totals.add(detail.totals);
         bucket.last_active_ms = bucket.last_active_ms.max(Some(activity));
     }
+    Ok(result)
+}
+
+fn retained_buckets(
+    store: &Store,
+    range: TimeRange,
+    filter: UsageFilter<'_>,
+) -> Result<BTreeMap<BucketKey, Bucket>> {
+    let mut result = retained_totals(store, range, filter)?;
     for row in store.filtered_daily_sessions(range, filter)? {
         let key = BucketKey {
             day: row.local_date,
@@ -633,6 +642,39 @@ pub(crate) fn complete_groups(
     ))
 }
 
+// A range cutting through a day can still use hourly totals if all its
+// detail survives and no timezone shift moves usage across the date bounds.
+fn retained_groups(
+    store: &Store,
+    calendar: &Calendar,
+    range: TimeRange,
+    filter: UsageFilter<'_>,
+) -> Result<Option<BTreeMap<BucketKey, Bucket>>> {
+    if let Some(groups) = complete_groups(store, calendar, range, filter)? {
+        return Ok(Some(groups));
+    }
+    if range.from_ms >= range.to_ms || filter.subscription_route.is_some() {
+        return Ok(None);
+    }
+    let first = calendar.date(range.from_ms)?;
+    let last = calendar.date(range.to_ms - 1)?;
+    if store.has_archived_usage(&first, &last)?
+        || store.may_have_detail_outside_days(&first, &last, range)?
+    {
+        return Ok(None);
+    }
+    if let Some(days) = calendar.full_days(range)? {
+        if store.rollup_activity_spills(
+            &calendar.date(days.from_ms)?,
+            &calendar.date(days.to_ms - 1)?,
+            range,
+        )? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(retained_totals(store, range, filter)?))
+}
+
 pub(crate) struct RecapBuckets {
     pub(crate) groups: BTreeMap<BucketKey, Bucket>,
     pub(crate) longest: Option<tokencup_store::SessionRow>,
@@ -643,7 +685,7 @@ pub(crate) fn complete_recap_buckets(
     calendar: &Calendar,
     range: TimeRange,
 ) -> Result<Option<RecapBuckets>> {
-    let Some(mut groups) = complete_groups(store, calendar, range, UsageFilter::default())? else {
+    let Some(mut groups) = retained_groups(store, calendar, range, UsageFilter::default())? else {
         return Ok(None);
     };
     let longest = fill_activity(store, range, &mut groups, true)?;
@@ -993,6 +1035,13 @@ fn overview_snapshot(
             event_buckets(ctx.store, &calendar, range, filter)?
         } else {
             retained_buckets(ctx.store, range, filter)?
+        }
+    } else if filter == UsageFilter::default() {
+        if let Some(mut groups) = retained_groups(ctx.store, &calendar, range, filter)? {
+            fill_activity(ctx.store, range, &mut groups, false)?;
+            groups
+        } else {
+            overview_days(ctx.store, &calendar, range, filter, false, false)?
         }
     } else {
         overview_days(ctx.store, &calendar, range, filter, false, false)?
@@ -2064,14 +2113,14 @@ pub(crate) mod heavy_read_tests {
     }
 
     #[test]
-    fn recap_reuses_only_complete_session_groups_without_changing_activity() {
+    fn recap_matches_detail_for_full_and_partial_days() {
         let (mut store, start) = fixture();
         let calendar = Calendar::current();
         let range = TimeRange {
             from_ms: start + 1,
             to_ms: start + 3 * DAY - 1,
         };
-        let compare = |store: &Store| {
+        let compare = |store: &Store, range| {
             let RecapBuckets { groups, longest } = complete_recap_buckets(store, &calendar, range)
                 .unwrap()
                 .unwrap();
@@ -2087,17 +2136,20 @@ pub(crate) mod heavy_read_tests {
             }
             assert_eq!(longest, store.longest_session(range).unwrap());
         };
-        compare(&store);
+        compare(&store, range);
         let hidden = store.project_records().unwrap().remove(0);
         store.set_project_hidden(&hidden.id, true).unwrap();
-        compare(&store);
+        compare(&store, range);
         let partial = TimeRange {
             from_ms: start + HOUR,
             ..range
         };
-        assert!(complete_recap_buckets(&store, &calendar, partial)
-            .unwrap()
-            .is_none());
+        assert!(
+            complete_groups(&store, &calendar, partial, UsageFilter::default())
+                .unwrap()
+                .is_none()
+        );
+        compare(&store, partial);
         store.prune_events_before(start + DAY).unwrap();
         assert!(complete_recap_buckets(&store, &calendar, range)
             .unwrap()

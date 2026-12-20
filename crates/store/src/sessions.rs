@@ -436,6 +436,9 @@ impl Store {
         {
             return Ok(Vec::new());
         }
+        if let Some(page) = self.try_ranked_page(query, min_last_active_ms)? {
+            return Ok(page);
+        }
         if query.group_by_task == Some(true) {
             return self.sessions_grouped(query, min_last_active_ms);
         }
@@ -790,6 +793,51 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    // For broad reads a single primary-key walk beats per-session probes.
+    // Keep indexed lookups for windows touching under 1/8 of retained dates.
+    pub(crate) fn broad_session_range(&self, range: TimeRange) -> StoreResult<bool> {
+        Ok(self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) <= 8 * COUNT(*) FILTER (WHERE first_ms < ?2 AND last_ms >= ?1)
+             FROM retained_day_bounds",
+            )?
+            .query_row(params![range.from_ms, range.to_ms], |r| r.get(0))?)
+    }
+
+    fn merge_session_metadata(
+        &self,
+        range: TimeRange,
+        spans: &mut HashMap<Harness, HashMap<String, (i64, i64)>>,
+    ) -> StoreResult<()> {
+        // Sessions with in-range usage may have metadata outside the range.
+        // A hidden cwd disqualifies a span even when its events were visible.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT harness, session_id, started_ms, last_active_ms,
+                    cwd IS NOT NULL AND project_id IS NOT NULL AND project_id IN
+                        (SELECT id FROM projects WHERE hidden)
+             FROM sessions",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let group = spans.entry(read_harness(row, 0)?).or_default();
+            let id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            if row.get::<_, bool>(4)? {
+                group.remove(id);
+                continue;
+            }
+            let first: i64 = row.get(2)?;
+            let last: i64 = row.get(3)?;
+            if let Some(span) = group.get_mut(id) {
+                span.0 = span.0.min(first);
+                span.1 = span.1.max(last);
+            } else if (range.from_ms..range.to_ms).contains(&last) {
+                group.insert(id.to_owned(), (first, last));
+            }
+        }
+        Ok(())
+    }
+
     /// Visit visible session groups, optionally ranking the longest
     /// session in the same pass. Like longest_session, metadata can extend an
     /// event span across the date boundary. A hidden cwd hides the candidate
@@ -809,6 +857,9 @@ impl Store {
             let all_hours: bool = self.conn.prepare_cached(
                 "SELECT NOT EXISTS(SELECT 1 FROM retained_day_bounds WHERE first_ms < ? OR last_ms >= ?)"
             )?.query_row(params![range.from_ms, range.to_ms], |row| row.get(0))?;
+            // A partial report benefits from indexed metadata probes. Only a
+            // complete report should visit the entire sessions table.
+            let batch_meta = rank_longest && all_hours;
             let mut spans = HashMap::<Harness, HashMap<String, (i64, i64)>>::new();
             let mut scan = |source: &str, part: TimeRange, full: bool| -> rusqlite::Result<()> {
                 let (start, end, project, bounds) = if full {
@@ -821,7 +872,7 @@ impl Store {
                 } else {
                     ("s.ts_ms", "s.ts_ms", "COALESCE(s.project_id, '')", "s.ts_ms >= ? AND s.ts_ms < ?")
                 };
-                let (metadata, join) = if rank_longest {
+                let (metadata, join) = if rank_longest && !batch_meta {
                     (", m.started_ms, m.last_active_ms,
                         m.cwd IS NULL OR m.project_id IS NULL OR m.project_id NOT IN
                             (SELECT id FROM projects WHERE hidden)",
@@ -845,10 +896,12 @@ impl Store {
                         row.get_ref(0)?.as_str()?, harness, row.get_ref(2)?.as_str()?,
                         row.get_ref(3)?.as_str()?, id, last,
                     );
-                    if rank_longest && row.get::<_, bool>(9)? {
+                    if rank_longest && (batch_meta || row.get::<_, bool>(9)?) {
                         let first = row.get::<_, i64>(5)?;
-                        let first = first.min(row.get::<_, Option<i64>>(7)?.unwrap_or(first));
-                        let last = last.max(row.get::<_, Option<i64>>(8)?.unwrap_or(last));
+                        let (first, last) = if batch_meta { (first, last) } else {
+                            (first.min(row.get::<_, Option<i64>>(7)?.unwrap_or(first)),
+                             last.max(row.get::<_, Option<i64>>(8)?.unwrap_or(last)))
+                        };
                         let group = spans.entry(harness).or_default();
                         if let Some(span) = group.get_mut(id) {
                             span.0 = span.0.min(first);
@@ -877,20 +930,25 @@ impl Store {
             if !rank_longest {
                 return Ok(None);
             }
-            // Include metadata-only sessions. A duplicate cannot outrank its
-            // combined span because it starts no earlier and ends no later.
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT harness, session_id, started_ms, last_active_ms FROM sessions
-                 WHERE last_active_ms >= ? AND last_active_ms < ?
-                   AND (cwd IS NULL OR project_id IS NULL OR project_id NOT IN
-                         (SELECT id FROM projects WHERE hidden))
-                 ORDER BY tokencup_session_duration(last_active_ms, started_ms) DESC,
-                          last_active_ms DESC, tokencup_harness_rank(harness), session_id
-                 LIMIT 1"
-            )?;
-            let meta = stmt.query_row(params![range.from_ms, range.to_ms], |row| {
-                Ok((read_harness(row, 0)?, row.get::<_, String>(1)?, (row.get(2)?, row.get(3)?)))
-            }).optional()?;
+            let meta = if batch_meta {
+                self.merge_session_metadata(range, &mut spans)?;
+                None
+            } else {
+                // Include metadata-only sessions. A duplicate cannot outrank its
+                // combined span because it starts no earlier and ends no later.
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT harness, session_id, started_ms, last_active_ms FROM sessions
+                     WHERE last_active_ms >= ? AND last_active_ms < ?
+                       AND (cwd IS NULL OR project_id IS NULL OR project_id NOT IN
+                             (SELECT id FROM projects WHERE hidden))
+                     ORDER BY tokencup_session_duration(last_active_ms, started_ms) DESC,
+                              last_active_ms DESC, tokencup_harness_rank(harness), session_id
+                     LIMIT 1"
+                )?;
+                stmt.query_row(params![range.from_ms, range.to_ms], |row| {
+                    Ok((read_harness(row, 0)?, row.get::<_, String>(1)?, (row.get(2)?, row.get(3)?)))
+                }).optional()?
+            };
             let best = spans.into_iter().flat_map(|(h, group)| {
                 group.into_iter().map(move |(id, span)| (h, id, span))
             }).chain(meta).max_by(|(ha, ia, (sa, ea)), (hb, ib, (sb, eb))| {

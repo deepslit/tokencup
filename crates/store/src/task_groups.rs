@@ -22,6 +22,8 @@ use crate::{
     Store, StoreResult, SyncStorage, UsageFilter, UsagePeriod, UNKNOWN_PROJECT,
 };
 
+mod ranking;
+
 pub const CODEX_LINEAGE_BACKFILL_KEY: &str = "upgrade.codex_lineage_v27";
 const DEFAULT_BACKFILL_BATCH_SIZE: usize = 16;
 const STATE_DB_WRITE_BATCH_SIZE: usize = 64;
@@ -6428,59 +6430,47 @@ struct SubtreeRollup {
     descendant_count: u32,
 }
 
-/// Pure, deterministic O(N) forest builder:
-/// 1. Merges only on explicit `parent_session_id` within the exact same `(harness, project_id)`.
-/// 2. Rejects any child link whose `parent_call_id` conflicts with a recorded parent `SpawnClaim`
-///    pointing to a different `child_session_id`.
-/// 3. Breaks any parent-chain cycles deterministically at the earliest `(started_ms, session_id)` node.
-/// 4. Preserves each child node's own usage while rolling up task totals to the root task.
-pub(crate) fn build_task_forest(
-    mut nodes: Vec<CandidateNode>,
-    spawn_claims: &SpawnClaimMap,
-) -> Vec<SessionRow> {
-    if nodes.is_empty() {
-        return Vec::new();
-    }
-    nodes.sort_unstable_by(|a, b| {
-        a.row
-            .meta
-            .started_ms
-            .cmp(&b.row.meta.started_ms)
-            .then_with(|| a.row.meta.harness.as_str().cmp(b.row.meta.harness.as_str()))
-            .then_with(|| a.row.meta.session_id.cmp(&b.row.meta.session_id))
-    });
+struct TaskLink<'a> {
+    harness: Harness,
+    session_id: &'a str,
+    project_id: Option<&'a str>,
+    started_ms: i64,
+    parent_session_id: Option<&'a str>,
+    parent_call_id: Option<&'a str>,
+}
 
+// Ranking and display must use identical project, spawn, cycle and child ordering rules.
+fn task_edges(
+    nodes: &[TaskLink<'_>],
+    spawn_claims: &SpawnClaimMap,
+) -> (Vec<usize>, Vec<Vec<usize>>) {
     let n = nodes.len();
+
     let mut index_by_key: HashMap<(Harness, &str), usize> = HashMap::with_capacity(n);
     for (idx, node) in nodes.iter().enumerate() {
-        index_by_key.insert(
-            (node.row.meta.harness, node.row.meta.session_id.as_str()),
-            idx,
-        );
+        index_by_key.insert((node.harness, node.session_id), idx);
     }
 
     let mut parent_idx: Vec<Option<usize>> = vec![None; n];
     for i in 0..n {
-        let Some(parent_id) = nodes[i].row.parent_session_id.as_deref() else {
+        let Some(parent_id) = nodes[i].parent_session_id else {
             continue;
         };
-        if parent_id == nodes[i].row.meta.session_id {
+        if parent_id == nodes[i].session_id {
             continue;
         }
-        let Some(&p_idx) = index_by_key.get(&(nodes[i].row.meta.harness, parent_id)) else {
+        let Some(&p_idx) = index_by_key.get(&(nodes[i].harness, parent_id)) else {
             continue;
         };
-        if nodes[p_idx].row.meta.project_id != nodes[i].row.meta.project_id {
+        if nodes[p_idx].project_id != nodes[i].project_id {
             continue;
         }
         if !spawn_claims.is_empty() {
-            if let Some(call_id) = nodes[i].row.parent_call_id.as_deref() {
-                if let Some(claimed_child) = spawn_claims.get(&(
-                    nodes[i].row.meta.harness,
-                    parent_id.to_owned(),
-                    call_id.to_owned(),
-                )) {
-                    if claimed_child != &nodes[i].row.meta.session_id {
+            if let Some(call_id) = nodes[i].parent_call_id {
+                if let Some(claimed_child) =
+                    spawn_claims.get(&(nodes[i].harness, parent_id.to_owned(), call_id.to_owned()))
+                {
+                    if claimed_child != nodes[i].session_id {
                         continue;
                     }
                 }
@@ -6510,17 +6500,9 @@ pub(crate) fn build_task_forest(
                         let cycle = &chain[pos..];
                         if let Some(&root_in_cycle) = cycle.iter().min_by(|&&a, &&b| {
                             nodes[a]
-                                .row
-                                .meta
                                 .started_ms
-                                .cmp(&nodes[b].row.meta.started_ms)
-                                .then_with(|| {
-                                    nodes[a]
-                                        .row
-                                        .meta
-                                        .session_id
-                                        .cmp(&nodes[b].row.meta.session_id)
-                                })
+                                .cmp(&nodes[b].started_ms)
+                                .then_with(|| nodes[a].session_id.cmp(nodes[b].session_id))
                         }) {
                             parent_idx[root_in_cycle] = None;
                         }
@@ -6547,21 +6529,51 @@ pub(crate) fn build_task_forest(
         if kids.len() > 1 {
             kids.sort_unstable_by(|&a, &b| {
                 nodes[a]
-                    .row
-                    .meta
                     .started_ms
-                    .cmp(&nodes[b].row.meta.started_ms)
-                    .then_with(|| {
-                        nodes[a]
-                            .row
-                            .meta
-                            .session_id
-                            .cmp(&nodes[b].row.meta.session_id)
-                    })
+                    .cmp(&nodes[b].started_ms)
+                    .then_with(|| nodes[a].session_id.cmp(nodes[b].session_id))
             });
         }
     }
 
+    (roots, children_of)
+}
+
+/// Pure, deterministic O(N) forest builder:
+/// 1. Merges only on explicit `parent_session_id` within the exact same `(harness, project_id)`.
+/// 2. Rejects any child link whose `parent_call_id` conflicts with a recorded parent `SpawnClaim`
+///    pointing to a different `child_session_id`.
+/// 3. Breaks any parent-chain cycles deterministically at the earliest `(started_ms, session_id)` node.
+/// 4. Preserves each child node's own usage while rolling up task totals to the root task.
+pub(crate) fn build_task_forest(
+    mut nodes: Vec<CandidateNode>,
+    spawn_claims: &SpawnClaimMap,
+) -> Vec<SessionRow> {
+    if nodes.is_empty() {
+        return Vec::new();
+    }
+    nodes.sort_unstable_by(|a, b| {
+        a.row
+            .meta
+            .started_ms
+            .cmp(&b.row.meta.started_ms)
+            .then_with(|| a.row.meta.harness.as_str().cmp(b.row.meta.harness.as_str()))
+            .then_with(|| a.row.meta.session_id.cmp(&b.row.meta.session_id))
+    });
+
+    let links = nodes
+        .iter()
+        .map(|n| TaskLink {
+            harness: n.row.meta.harness,
+            session_id: &n.row.meta.session_id,
+            project_id: n.row.meta.project_id.as_deref(),
+            started_ms: n.row.meta.started_ms,
+            parent_session_id: n.row.parent_session_id.as_deref(),
+            parent_call_id: n.row.parent_call_id.as_deref(),
+        })
+        .collect::<Vec<_>>();
+    let (roots, children_of) = task_edges(&links, spawn_claims);
+    drop(links);
     let mut slots: Vec<Option<CandidateNode>> = nodes.into_iter().map(Some).collect();
 
     fn assemble(

@@ -453,26 +453,11 @@ impl Store {
         range: TimeRange,
         unrouted_only: bool,
     ) -> StoreResult<Vec<(Harness, String, SubscriptionUsage)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT harness, model, COUNT(*),
-                    SUM(input + output + cache_read + cache_write + cache_write_1h),
-                    COALESCE(SUM(cost_usd), 0), MAX(ts_ms)
-             FROM routed_events WHERE ts_ms >= ?1 AND ts_ms < ?2
-               AND (NOT ?3 OR route = 'unknown') GROUP BY harness, model",
-        )?;
-        let rows = stmt.query_map(params![range.from_ms, range.to_ms, unrouted_only], |row| {
-            Ok((
-                read_harness(row, 0)?,
-                row.get(1)?,
-                SubscriptionUsage {
-                    requests_7d: row.get(2)?,
-                    tokens_7d: row.get(3)?,
-                    cost_usd_7d: row.get(4)?,
-                    last_used_ms: row.get(5)?,
-                },
-            ))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(self
+            .subscription_totals(range, unrouted_only, false, None, None)?
+            .into_iter()
+            .map(|r| (r.harness, r.model, r.totals))
+            .collect())
     }
 
     /// Split totals at login boundaries. Rows with no account precede the first
@@ -492,39 +477,112 @@ impl Store {
         after: Option<i64>,
         through: Option<i64>,
     ) -> StoreResult<Vec<SubscriptionUsageRow>> {
-        let mut sql = String::from(
-            "SELECT e.harness, e.model, l.account_key, COUNT(*),
-                    SUM(e.input + e.output + e.cache_read + e.cache_write + e.cache_write_1h),
-                    COALESCE(SUM(e.cost_usd), 0), MAX(e.ts_ms)
-             FROM routed_events e LEFT JOIN account_logins l ON l.id = (
-                 SELECT id FROM account_logins WHERE harness = e.harness AND from_ms <= e.ts_ms
-                 ORDER BY from_ms DESC, id DESC LIMIT 1
-             )
-             WHERE e.ts_ms >= ?1 AND e.ts_ms < ?2 AND (l.to_ms IS NULL OR e.ts_ms < l.to_ms)
-               AND (NOT ?3 OR e.route = 'unknown')",
-        );
-        let mut args = vec![
-            range.from_ms.into(),
-            range.to_ms.into(),
-            unrouted_only.into(),
-        ];
-        append_subscription_cursor(&mut sql, &mut args, "e.rowid", after, through);
-        sql.push_str(" GROUP BY e.harness, e.model, l.account_key");
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args), |row| {
-            Ok(SubscriptionUsageRow {
-                harness: read_harness(row, 0)?,
-                model: row.get(1)?,
-                account_key: row.get(2)?,
-                totals: SubscriptionUsage {
-                    requests_7d: row.get(3)?,
-                    tokens_7d: row.get(4)?,
-                    cost_usd_7d: row.get(5)?,
-                    last_used_ms: row.get(6)?,
-                },
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.subscription_totals(range, unrouted_only, true, after, through)
+    }
+
+    fn subscription_totals(
+        &self,
+        range: TimeRange,
+        unrouted_only: bool,
+        by_login: bool,
+        after: Option<i64>,
+        through: Option<i64>,
+    ) -> StoreResult<Vec<SubscriptionUsageRow>> {
+        self.read_snapshot(|| {
+            let (mut sql, args) = self.subscription_samples(range, by_login, after, through)?;
+            sql.push_str(" SELECT e.harness, e.model, ");
+            sql.push_str(if by_login { "l.account_key" } else { "NULL" });
+            sql.push_str(
+                ", SUM(e.requests), SUM(e.tokens), COALESCE(SUM(e.cost_usd), 0),
+                         MAX(e.ts_ms) FROM samples e",
+            );
+            if by_login {
+                sql.push_str(
+                    " LEFT JOIN account_logins l ON l.id = (
+                SELECT id FROM account_logins WHERE harness = e.harness AND from_ms <= e.ts_ms
+                ORDER BY from_ms DESC, id DESC LIMIT 1
+            ) WHERE (l.to_ms IS NULL OR e.ts_ms < l.to_ms)",
+                );
+            }
+            if unrouted_only {
+                sql.push_str(if by_login {
+                    " AND e.route = 'unknown'"
+                } else {
+                    " WHERE e.route = 'unknown'"
+                });
+            }
+            sql.push_str(" GROUP BY 1, 2, 3");
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params_from_iter(args), |row| {
+                Ok(SubscriptionUsageRow {
+                    harness: read_harness(row, 0)?,
+                    model: row.get(1)?,
+                    account_key: row.get(2)?,
+                    totals: SubscriptionUsage {
+                        requests_7d: row.get(3)?,
+                        tokens_7d: row.get(4)?,
+                        cost_usd_7d: row.get(5)?,
+                        last_used_ms: row.get(6)?,
+                    },
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Subscription totals cover retained usage including hidden projects.
+    /// Keep the source identical for model, login and routed-plan queries.
+    fn subscription_samples(
+        &self,
+        range: TimeRange,
+        by_login: bool,
+        after: Option<i64>,
+        through: Option<i64>,
+    ) -> StoreResult<(String, Vec<Value>)> {
+        use crate::heavy_reads::{hour_ceiling, hour_floor, hours_current};
+        let start = hour_ceiling(range.from_ms);
+        let end = hour_floor(range.to_ms);
+        let mut args = vec![range.from_ms.into(), range.to_ms.into()];
+        // A rowid cursor can bisect any hour. Preserve exact detail for incremental
+        // updates, unrefreshed rollups and queries shorter than a complete hour.
+        let sql = if after.is_none()
+            && through.is_none()
+            && start < end
+            && hours_current(&self.conn)?
+        {
+            args.extend([Value::Integer(start), Value::Integer(end)]);
+            let cuts = if by_login {
+                "SELECT from_ms FROM account_logins WHERE from_ms > ?3 AND from_ms < ?4
+                 UNION ALL SELECT to_ms FROM account_logins WHERE to_ms > ?3 AND to_ms < ?4"
+            } else {
+                "SELECT NULL WHERE 0"
+            };
+            // A login or logout within an hour requires individual event timestamps.
+            // Deduplicate cut hours across harnesses so each event contributes once.
+            format!("WITH boundaries(ms) AS ({cuts}), cuts(h) AS MATERIALIZED (
+                SELECT DISTINCT ms - ((ms % 3600000 + 3600000) % 3600000)
+                FROM boundaries WHERE ms % 3600000 <> 0
+            ), edges(lo, hi) AS (
+                VALUES (?1, ?3), (?4, ?2) UNION ALL SELECT h, h + 3600000 FROM cuts
+            ), samples AS (
+                SELECT harness, model, last_ms AS ts_ms, requests,
+                       input + output + cache_read + cache_write + cache_write_1h AS tokens, cost_usd, route, project_id
+                FROM read_hours WHERE hour_ms >= ?3 AND hour_ms < ?4
+                    AND hour_ms NOT IN (SELECT h FROM cuts)
+                UNION ALL
+                SELECT harness, model, ts_ms, 1,
+                       input + output + cache_read + cache_write + cache_write_1h, cost_usd, route, project_id
+                FROM edges CROSS JOIN routed_events
+                WHERE ts_ms >= lo AND ts_ms < hi")
+        } else {
+            let mut raw = String::from("WITH samples AS (
+                SELECT harness, model, ts_ms, 1 AS requests,
+                       input + output + cache_read + cache_write + cache_write_1h AS tokens, cost_usd, route, project_id
+                FROM routed_events e WHERE ts_ms >= ?1 AND ts_ms < ?2");
+            append_subscription_cursor(&mut raw, &mut args, "e.rowid", after, through);
+            raw
+        };
+        Ok((sql + ")", args))
     }
 
     pub fn subscription_routed_totals(
@@ -534,25 +592,25 @@ impl Store {
         after: Option<i64>,
         through: Option<i64>,
     ) -> StoreResult<SubscriptionUsage> {
-        let mut sql = String::from(
-            "SELECT COUNT(*), COALESCE(SUM(input + output + cache_read + cache_write + cache_write_1h), 0),
-                    COALESCE(SUM(cost_usd), 0.0), MAX(ts_ms)
-             FROM routed_events WHERE ts_ms >= ? AND ts_ms < ?",
-        );
-        let mut values = vec![range.from_ms.into(), range.to_ms.into()];
-        append_subscription_cursor(&mut sql, &mut values, "rowid", after, through);
-        filter.append(&mut sql, &mut values, &self.conn)?;
-        Ok(self
-            .conn
-            .prepare_cached(&sql)?
-            .query_row(params_from_iter(values), |row| {
-                Ok(SubscriptionUsage {
-                    requests_7d: row.get(0)?,
-                    tokens_7d: row.get(1)?,
-                    cost_usd_7d: row.get(2)?,
-                    last_used_ms: row.get(3)?,
-                })
-            })?)
+        self.read_snapshot(|| {
+            let (mut sql, mut values) = self.subscription_samples(range, false, after, through)?;
+            sql.push_str(
+                " SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(tokens), 0),
+                      COALESCE(SUM(cost_usd), 0.0), MAX(ts_ms) FROM samples WHERE 1",
+            );
+            filter.append(&mut sql, &mut values, &self.conn)?;
+            Ok(self
+                .conn
+                .prepare_cached(&sql)?
+                .query_row(params_from_iter(values), |row| {
+                    Ok(SubscriptionUsage {
+                        requests_7d: row.get(0)?,
+                        tokens_7d: row.get(1)?,
+                        cost_usd_7d: row.get(2)?,
+                        last_used_ms: row.get(3)?,
+                    })
+                })?)
+        })
     }
 
     /// Read within the same snapshot as the usage queries that consume this cursor.
