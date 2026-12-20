@@ -109,9 +109,16 @@
         var more = a.getAttribute("data-more");
         var file = more ? (entry.more || []).filter(function (m) { return m.id === more; })[0] : entry;
         if (!file || !file.file) return; // keeps the link to the releases page
-        // A file Gitee couldn't take ("gitee": false) is offered from GitHub on both links.
+        // Keep a working fallback URL, but show only the real download source.
         var host = file.gitee === false ? "github" : a.getAttribute("data-dl");
         a.href = fileUrl(host, host === "gitee" ? ge : gh, tag, file.file);
+        if (file.gitee === false) {
+          if (a.getAttribute("data-dl") === "gitee") {
+            (a.closest("[data-mirror]") || a).style.display = "none";
+          } else if (!more) {
+            a.classList.replace("btn-glass", "btn-dark");
+          }
+        }
       });
       $$("[data-size]", card).forEach(function (el) {
         if (entry.size) el.textContent = mb(entry.size); else el.remove();

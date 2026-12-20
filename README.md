@@ -9,7 +9,7 @@
 See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself.<br>
 A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.
 
-**8.7 MB installer · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
+**Windows installer (v0.1.9) · 12.7 MB · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS preview](https://img.shields.io/badge/macOS-preview-e8a33d?logo=apple) ![Linux preview](https://img.shields.io/badge/Linux-preview-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -48,16 +48,18 @@ On a subscription, the number that matters is the limit. Your tools tell you tha
 
 A usage tracker runs all day next to your agents, so it should take almost nothing from them. The engine is written in Rust and reads only what your tools just added to their logs. The interface uses the web view built into Windows, so the installer doesn't bring its own browser.
 
-![Tokencup next to four other trackers. Installer: Tokencup 8.7 MB, cc-switch 21.9, TokenTracker 84.0, Token Monitor 122.0, CodeBurn 129.8. Memory when idle: Tokencup 51 MB, cc-switch 60, Token Monitor 85, CodeBurn 150, TokenTracker 234. CPU when idle, share of one core: Tokencup 0.1%, Token Monitor 0.4%, cc-switch 1.3%, CodeBurn 1.6%, TokenTracker 11.5%. CPU while 12 sessions write: cc-switch 1.3%, reading every 10 minutes; CodeBurn 3.0%, every minute; Tokencup 3.1%, within 5 seconds; Token Monitor 9.1%, within seconds; TokenTracker 11.0%, every 5 minutes. Tokencup queries a 30-day overview in 8 ms and prints the status line in 29 ms.](docs/images/performance-en.webp)
+The comparison below used Tokencup v0.1.0 on Windows. For current downloads, see [Releases](https://github.com/deepslit/tokencup/releases/latest).
 
-We ran all five apps on the same machine with the same logs. Tokencup has the smallest installer and uses the least CPU and memory when idle. While 12 sessions write at once, cc-switch uses less CPU and memory, but it reads new usage every 10 minutes; Tokencup shows it within 5 seconds. CodeBurn uses about the same CPU as Tokencup and reads every minute.
+![Tokencup next to four other trackers. Installer: Tokencup v0.1.0 8.7 MB, cc-switch 21.9, TokenTracker 84.0, Token Monitor 122.0, CodeBurn 129.8. Memory when idle: Tokencup 51 MB, cc-switch 60, Token Monitor 85, CodeBurn 150, TokenTracker 234. CPU when idle, share of one core: Tokencup 0.1%, Token Monitor 0.4%, cc-switch 1.3%, CodeBurn 1.6%, TokenTracker 11.5%. CPU while 12 sessions write: cc-switch 1.3%, reading every 10 minutes; CodeBurn 3.0%, every minute; Tokencup 3.1%, within 5 seconds; Token Monitor 9.1%, within seconds; TokenTracker 11.0%, every 5 minutes. Tokencup queries a 30-day overview in 8 ms and prints the status line in 29 ms.](docs/images/performance-en.webp)
+
+We ran all five apps on the same machine with the same logs. Tokencup had the smallest installer and used the least CPU and memory when idle. While 12 sessions write at once, cc-switch uses less CPU and memory, but it reads new usage every 10 minutes; Tokencup shows it within 5 seconds. CodeBurn uses about the same CPU as Tokencup and reads every minute.
 
 When you close both windows, the web view exits and Tokencup carries on from the tray.
 
 <details>
 <summary><b>All results and how we measured</b></summary>
 
-| | Tokencup | cc-switch | CodeBurn | Token Monitor | TokenTracker |
+| | Tokencup v0.1.0 | cc-switch | CodeBurn | Token Monitor | TokenTracker |
 |---|--:|--:|--:|--:|--:|
 | Installer, MB | **8.7** | 21.9 | 129.8 | 122.0 | 84.0 |
 | Installed, MB | **26** | 57 | 427 | 365 | 313 |
@@ -125,11 +127,13 @@ Make a shareable card for any week, month or custom range. From December 1 to Ja
 
 ## Install
 
-**Windows 10 / 11 (x64):** get the installer from [Releases](https://github.com/deepslit/tokencup/releases). It isn't code-signed yet, so Windows SmartScreen will warn you. If no release is listed yet, build from source.
+Download v0.1.9 below or visit the [download page](https://tokencup.seekseed.site/#download) for available mirrors.
 
-**macOS (Apple silicon and Intel), preview:** get the `.dmg` from [Releases](https://github.com/deepslit/tokencup/releases). It isn't signed by Apple, so the first open needs **Open Anyway** in System Settings → Privacy & Security. See [Installing on macOS](docs/INSTALL-macOS.md).
+**Windows 10 / 11 (x64)** · [Download the installer](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) (12.7 MB). Windows SmartScreen may warn you because the installer is not code-signed.
 
-**Linux (x86_64), preview:** get the AppImage, or the `.deb` for Debian and Ubuntu. The AppImage needs `libfuse2` and updates itself; the deb doesn't. See [Installing on Linux](docs/INSTALL-linux.md).
+**macOS (Apple silicon and Intel, preview)** · [Download the universal .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg) (31.8 MB). The app is not notarized by Apple. See [Installing on macOS](docs/INSTALL-macOS.md) for first-launch instructions.
+
+**Linux (x86_64, preview)** · [Download the AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage) (92.4 MB) or [get the .deb for Debian and Ubuntu](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb) (19.0 MB). The AppImage needs `libfuse2` and supports in-app updates. Update the .deb manually. See [Installing on Linux](docs/INSTALL-linux.md).
 
 Preview means that the automated tests pass on these systems, but nobody has used Tokencup there day to day yet. [Reporting what breaks](https://github.com/deepslit/tokencup/issues) is a real help. [What is tested and what is known not to work](docs/PLATFORMS.md).
 
