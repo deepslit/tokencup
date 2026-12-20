@@ -16,8 +16,7 @@
       "pattern": "Tokencup_{version}_universal.dmg",
       "preview": true,
       "file": "Tokencup_0.1.9_universal.dmg",
-      "size": 33357497,
-      "gitee": false
+      "size": 33357497
     },
     "linux": {
       "pattern": "Tokencup_{version}_amd64.AppImage",
@@ -27,13 +26,11 @@
           "pattern": "Tokencup_{version}_amd64.deb",
           "id": "deb",
           "file": "Tokencup_0.1.9_amd64.deb",
-          "size": 19901838,
-          "gitee": false
+          "size": 19901838
         }
       ],
       "file": "Tokencup_0.1.9_amd64.AppImage",
-      "size": 96909816,
-      "gitee": false
+      "size": 96909816
     }
   }
 }

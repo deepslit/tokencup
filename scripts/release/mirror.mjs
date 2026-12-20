@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -15,13 +16,17 @@ async function bytes(response) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-// Only files GitHub shows to everybody are mirrored. Drafts are invisible here.
-async function published(tag, host, githubToken) {
-  const url = host.githubApi + "/repos/" + repo + "/releases/" + (tag ? "tags/" + tag : "latest");
+async function githubReleases(host, githubToken, suffix) {
+  const url = host.githubApi + "/repos/" + repo + "/releases" + suffix;
   const response = await fetch(url, { signal: AbortSignal.timeout(60_000), redirect: "error",
     headers: githubToken ? { Authorization: "Bearer " + githubToken } : {} });
   requireValid(response.ok, "No published GitHub release found (HTTP " + response.status + ")");
-  const release = await response.json();
+  return response.json();
+}
+
+// Only files GitHub shows to everybody are mirrored. Drafts are invisible here.
+async function published(tag, host, githubToken) {
+  const release = await githubReleases(host, githubToken, tag ? "/tags/" + tag : "/latest");
   requireValid(!release.draft && !release.prerelease && (!tag || release.tag_name === tag),
     "Only a published stable release can be mirrored");
   return async name => {
@@ -168,11 +173,77 @@ export const readme = version => `# Tokencup
 这里是 Tokencup 的下载镜像，给访问 GitHub 不方便的用户使用。安装包与 GitHub 上的完全相同。
 
 - [下载最新版本 ${version}](https://gitee.com/${repo}/releases/tag/v${version})：Windows 10 / 11（x64）；macOS 和 Linux 是预览版
+- Gitee 保留最近三个正式版本的安装包和更新包。[全部历史版本](https://github.com/${repo}/releases)可在 GitHub 下载。
 - [源码、说明和问题反馈](https://github.com/${repo})
 
 Download mirror for users who can't reach GitHub. The files are the same as on
 [GitHub](https://github.com/${repo}), where the source code and issues are. macOS and Linux are previews.
+Gitee keeps packages for the three latest stable versions. [All releases](https://github.com/${repo}/releases) remain on GitHub.
 `;
+
+const keepStable = 3;
+const stableTag = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+
+// Only the published GitHub history decides which versions may expire.
+// A missing mirror, a draft or an out-of-order retry must not advance the cutoff.
+async function pruneAttachments({ api, host, githubToken, inventory, feed, log }) {
+  const current = "v" + feed.version;
+  const stable = new Map();
+  for (let page = 1; ; page++) {
+    const list = await githubReleases(host, githubToken, "?per_page=100&page=" + page);
+    requireValid(Array.isArray(list), "Unexpected GitHub release list");
+    for (const item of list) {
+      if (item.draft || item.prerelease || !stableTag.test(item.tag_name)) continue;
+      requireValid(!stable.has(item.tag_name), "Duplicate GitHub release, refusing cleanup");
+      stable.set(item.tag_name, item);
+    }
+    if (list.length < 100) break;
+  }
+  const tags = [...stable.keys()].sort((a, b) => compareVersions(b.slice(1), a.slice(1)));
+  if (tags[0] !== current || tags.length <= keepStable) return 0;
+  const expired = new Set(tags.slice(keepStable));
+  const removals = [];
+  for (const { release, attachments } of inventory) {
+    const tag = release.tag_name;
+    if (!expired.has(tag) || release.draft || release.prerelease || !attachments.length) continue;
+    const names = new Set(Object.values(layout(tag.slice(1))).flatMap(item => [item.updater, ...item.extra]));
+    const assets = stable.get(tag).assets;
+    for (const file of attachments) {
+      if (!names.has(file.name)) continue; // Never delete a user-supplied extra file.
+      const asset = assets?.find(item => item.name === file.name);
+      requireValid(Number.isSafeInteger(release.id) && release.id > 0 && Number.isSafeInteger(file.id) && file.id > 0
+        && asset?.state === "uploaded" && asset.size > 0 && asset.size === Number(file.size)
+        && /^sha256:[0-9a-f]{64}$/.test(asset.digest), "No verified GitHub copy of " + file.name);
+      const url = host.gitee + "/" + repo + "/releases/download/" + tag + "/" + encodeURIComponent(file.name);
+      const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
+      requireValid(response.ok && "sha256:" + sha256(await bytes(response)) === asset.digest,
+        "Keeping unverified Gitee attachment " + file.name);
+      removals.push({ release, file });
+    }
+  }
+  if (!removals.length) return 0;
+
+  // Finish all network checks before the first DELETE. Both the public feed
+  // and the branch must still point to the exact update we just verified.
+  // This unauthenticated URL can redirect to Gitee's raw file host.
+  const response = await fetch(host.gitee + "/" + repo + "/raw/master/latest.json",
+    { signal: AbortSignal.timeout(60_000) });
+  const saved = await contents(api, "latest.json");
+  requireValid(response.ok && isDeepStrictEqual(await response.json(), feed)
+    && saved && isDeepStrictEqual(JSON.parse(saved.text), feed), "Gitee feed changed or not yet public, refusing cleanup");
+  let freed = 0;
+  for (const { release, file } of removals) {
+    await api("DELETE", "/releases/" + release.id + "/attach_files/" + file.id);
+    freed += Number(file.size);
+    log("Removed old Gitee attachment " + release.tag_name + "/" + file.name);
+  }
+  for (const id of new Set(removals.map(({ release }) => release.id))) {
+    const remaining = await pages(api, "/releases/" + id + "/attach_files");
+    requireValid(!remaining.some(item => removals.some(({ release, file }) =>
+      release.id === id && item.id === file.id)), "Gitee still lists expired attachments, retry cleanup");
+  }
+  return freed;
+}
 
 /**
  * Copies one verified release to Gitee. Each step first looks at what is there, so an interrupted
@@ -207,8 +278,10 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
   let target = releases.find(r => r.tag_name === release);
   let attached = [];
   let used = 0;
+  const inventory = [];
   for (const item of releases) {
     const list = await pages(api, "/releases/" + item.id + "/attach_files");
+    inventory.push({ release: item, attachments: list });
     if (item === target) attached = list;
     used += list.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
   }
@@ -241,7 +314,7 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
     const freed = existing.reduce((sum, file) => sum + (Number(file.size) || 0), 0);
     if (data.length > limit.file || used - freed + data.length > limit.total) {
       log("Warning: " + name + " (" + Math.round(data.length / MB) + " MB) " + (data.length > limit.file
-        ? "is larger than Gitee's 100 MB limit" : "does not fit into Gitee's 1 GB, delete old installers there and run this again")
+        ? "is larger than Gitee's 100 MB limit" : "does not fit into Gitee's 1 GB, retry after verified cleanup")
         + ". Gitee names its GitHub address.");
       continue;
     }
@@ -256,8 +329,6 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
     mirrored.add(name);
   }
   log("Checked the public Gitee downloads");
-  if (used >= limit.warn) log("Warning: Gitee releases use " + Math.round(used / MB) + " MB of 1024 MB. Delete old installers there.");
-
   // Another run may have finished during the upload.
   await offered();
   const platforms = {};
@@ -265,8 +336,15 @@ export async function mirror({ root, tag, local = false, pubkey, token, githubTo
     const url = mirrored.has(entry.updater) ? giteeUrl(entry.updater) : githubDownload(version, entry.updater);
     for (const key of entry.keys) platforms[key] = { url, signature: entry.signature };
   }
-  await write(api, "latest.json", JSON.stringify({ ...manifest, platforms }, null, 2) + "\n", "Release " + release);
+  const feed = { ...manifest, platforms };
+  await write(api, "latest.json", JSON.stringify(feed, null, 2) + "\n", "Release " + release);
   await write(api, "README.md", readme(version), "Release " + release);
   log("Gitee offers " + release);
+  if (!local && inventory.some(({ release: item, attachments }) =>
+    attachments.length && stableTag.test(item.tag_name) && item.tag_name !== release)) {
+    used -= await pruneAttachments({ api, host, githubToken, inventory, feed, log });
+  }
+  log("Gitee releases use " + Math.round(used / MB) + " MB");
+  if (used >= limit.warn) log("Warning: Gitee releases use " + Math.round(used / MB) + " MB of 1024 MB.");
   return version;
 }

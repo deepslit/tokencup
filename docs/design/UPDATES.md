@@ -121,6 +121,12 @@ a version whose installer is missing. Running it again continues where it stoppe
 never changes an installer that is already offered. The token comes from the secret `GITEE_TOKEN`; without it the
 workflow only leaves a notice.
 
+After publishing and reading back the new feed, the normal mirror run keeps packages for the three highest
+stable GitHub versions, ordered numerically. Only recognized installers and update packages from older stable
+versions are eligible. Each public Gitee download must match the size and SHA-256 of its GitHub asset before
+cleanup. GitHub files, Gitee release records, tags, notes and other attachments remain untouched. Local mode
+and retries of an older version never prune history.
+
 **Keys.** `pnpm release:key` is run once by the maintainer. It asks for a password, writes the private key to a folder
 outside the repository, and puts the public key into `tauri.conf.json`. The private key and its password go into the
 repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep a second copy offline:
