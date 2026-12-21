@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.10 - 2026-12-21
+
+- Codex quota estimates now account for new input, cache reads and output by plan, model and mode. Tokencup uses the new calculation only when it performs better on historical data held out for validation. With limited data, it keeps the cost-based estimate.
+- Fixed incorrect weights for the default mode and newly seen models. Tokencup recalculates quota shares from saved history in the background after you update. Recorded token counts and costs stay unchanged.
+
 ## 0.1.9 - 2026-12-20
 
 - In Sessions and project details, switch between tasks and individual sessions. Expand a task to see the models, reasoning effort, request counts and estimated costs for the main session and each subagent.

@@ -455,7 +455,7 @@ fn fit_ranges<'a>(
         })
 }
 
-fn split_at(range: TimeRange, at: i64) -> impl Iterator<Item = (TimeRange, bool)> {
+pub(super) fn split_at(range: TimeRange, at: i64) -> impl Iterator<Item = (TimeRange, bool)> {
     [
         (
             TimeRange {
@@ -597,8 +597,12 @@ impl Calculation<'_> {
                 ) {
                     continue;
                 }
-                self.store
-                    .quota_rate_costs(part, group, filter, |key, model, cost| {
+                self.store.quota_rate_costs(
+                    part,
+                    group,
+                    filter,
+                    fit.weights.uses_tokens(),
+                    |key, model, cost, tokens| {
                         if self.pool.accepts(model) {
                             let identity = super::ServiceTier::identity(model);
                             let key = if group == QuotaShareGroup::Model {
@@ -606,10 +610,12 @@ impl Calculation<'_> {
                             } else {
                                 key
                             };
-                            let (weighted, unknown) = fit.weigh(model, cost, fast_at_standard);
+                            let (weighted, unknown) =
+                                fit.weigh(model, cost, tokens, fast_at_standard);
                             visit(key, weighted * rate, cost, unknown);
                         }
-                    })?;
+                    },
+                )?;
             }
         }
         for (device, peer) in self.peers.iter() {
@@ -622,7 +628,12 @@ impl Calculation<'_> {
                 {
                     return;
                 }
-                let (weighted, unknown) = fit.weigh(slice.model, slice.pace, fast_at_standard);
+                let (weighted, unknown) = fit.weigh(
+                    slice.model,
+                    slice.pace,
+                    slice.tokens_per_ms,
+                    fast_at_standard,
+                );
                 let mut add = |key: &str, duration: i64| {
                     let duration = duration as f64;
                     visit(

@@ -2015,6 +2015,16 @@ fn incremental_evidence_rebuilds_edited_hours_and_matches_a_fresh_fit() {
 #[test]
 #[ignore = "release-mode latency check with 120,000 synthetic requests"]
 fn thirty_day_sessions_stay_within_the_read_budget() {
+    time_session_read(false);
+}
+
+#[test]
+#[ignore = "release-mode latency check with per-token calibration"]
+fn thirty_day_sessions_with_token_rates_stay_within_the_read_budget() {
+    time_session_read(true);
+}
+
+fn time_session_read(calibrated: bool) {
     let mut fixture = Fixture::new();
     subscription(&mut fixture, Harness::Codex, ACCOUNT);
     let mut batch = Vec::with_capacity(4_000);
@@ -2027,8 +2037,25 @@ fn thirty_day_sessions_stay_within_the_read_budget() {
             None,
             0.01,
         );
-        // Both weights in every session.
-        row.model = [MAIN, FAST][request as usize % 2].into();
+        if calibrated {
+            // Alternate context premiums while keeping the quota rise flat.
+            let long = (request * 21_000 / (6 * HOUR)) % 2 == 1;
+            row.model = MAIN.into();
+            row.cost_usd = Some(if long { 0.008 } else { 0.004 });
+            row.tokens = if long {
+                tokencup_model::TokenCounts {
+                    cache_read: 10_000,
+                    ..Default::default()
+                }
+            } else {
+                tokencup_model::TokenCounts {
+                    output: 100,
+                    ..Default::default()
+                }
+            };
+        } else {
+            row.model = [MAIN, FAST][request as usize % 2].into();
+        }
         row.session_id = format!("fixture-session-{}", request / 40);
         batch.push(row);
         if batch.len() == 4_000 {
@@ -2052,7 +2079,20 @@ fn thirty_day_sessions_stay_within_the_read_budget() {
             START + (slot / 28 + 1) * WEEK,
         );
     }
+    if calibrated {
+        fixture
+            .store
+            .set_price_table(tokencup_pricing::PriceTable::bundled());
+    }
     drain(&fixture, date, 96);
+    if calibrated {
+        let fits: serde_json::Value = fixture
+            .store
+            .kv_get("quota_rate:plan_fits")
+            .unwrap()
+            .unwrap();
+        assert!(fits[0][1]["weights"]["per_token"][MAIN].is_array());
+    }
     let ctx = fixture.ctx(date);
     let cache = Cache::default();
     let time = range(START, date);
@@ -2221,6 +2261,153 @@ fn standard_and_fast_are_two_rows_with_their_own_quota() {
         let filtered = read(&fixture, time, QuotaShareGroup::Model, Some(&scope));
         assert_eq!(filtered.rows, models.rows[index..=index]);
     }
+}
+
+fn flat_context_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    weekly(&mut fixture, START, 0., START + WEEK);
+    for i in 1..=20 {
+        let at = START + i * 6 * HOUR;
+        let long = i % 2 == 0;
+        let mut row = event(
+            &format!("context-{i}"),
+            at - MINUTE,
+            Harness::Codex,
+            None,
+            if long { 8. } else { 4. },
+        );
+        row.model = MAIN.into();
+        row.tokens = if long {
+            tokencup_model::TokenCounts {
+                cache_read: 10_000_000,
+                ..Default::default()
+            }
+        } else {
+            tokencup_model::TokenCounts {
+                output: 100_000,
+                reasoning: 60_000,
+                ..Default::default()
+            }
+        };
+        fixture.store.insert_events(vec![row]).unwrap();
+        weekly(&mut fixture, at, i as f64 * 4., START + WEEK);
+    }
+    fixture
+        .store
+        .set_price_table(tokencup_pricing::PriceTable::bundled());
+    fixture
+}
+
+#[test]
+fn default_fast_uses_the_same_token_basis_as_standard() {
+    let mut fixture = flat_context_fixture();
+    let now = START + 5 * DAY + HOUR;
+    drain(&fixture, now, 64);
+    for (model, cost) in [(MAIN, 8.), (FAST, 8.), (FAST_ROW, 16.)] {
+        let mut row = event(model, now - MINUTE, Harness::Codex, None, cost);
+        row.model = model.into();
+        row.tokens = tokencup_model::TokenCounts {
+            cache_read: 10_000_000,
+            ..Default::default()
+        };
+        fixture.store.insert_events(vec![row]).unwrap();
+    }
+    let result = read(
+        &fixture,
+        range(now - 2 * MINUTE, now),
+        QuotaShareGroup::Model,
+        None,
+    );
+    assert_eq!(result.rows.len(), 2);
+    for row in result.rows {
+        let expected = if row.key == MAIN { 4. } else { 16. };
+        assert!((row.shares[0].percent - expected).abs() < 1e-6, "{row:?}");
+    }
+}
+
+#[test]
+fn new_model_residual_subtracts_the_calibrated_context_cost() {
+    let mut fixture = flat_context_fixture();
+    for i in 21..=23 {
+        let at = START + i * 6 * HOUR;
+        let mut old = event(&format!("old-{i}"), at - MINUTE, Harness::Codex, None, 8.);
+        old.model = MAIN.into();
+        old.tokens = tokencup_model::TokenCounts {
+            cache_read: 10_000_000,
+            ..Default::default()
+        };
+        let mut new = event(&format!("new-{i}"), at - MINUTE, Harness::Codex, None, 4.);
+        new.model = "gpt-new".into();
+        fixture.store.insert_events(vec![old, new]).unwrap();
+        weekly(&mut fixture, at, 80. + (i - 20) as f64 * 6., START + WEEK);
+    }
+    let now = START + 23 * 6 * HOUR + 1;
+    drain(&fixture, now, 64);
+    let result = read(
+        &fixture,
+        range(now - 2 * MINUTE, now),
+        QuotaShareGroup::Model,
+        None,
+    );
+    assert_eq!(result.rows.len(), 2);
+    for row in result.rows {
+        let expected = if row.key == MAIN { 4. } else { 2. };
+        assert!((row.shares[0].percent - expected).abs() < 1e-6, "{row:?}");
+    }
+}
+
+#[test]
+fn flat_quota_across_context_tiers_uses_tokens_in_rollups_and_partial_hours() {
+    let fixture = flat_context_fixture();
+    let now = START + 5 * DAY + 1;
+    drain(&fixture, now, 64);
+    for group in [
+        QuotaShareGroup::Session,
+        QuotaShareGroup::Model,
+        QuotaShareGroup::Total,
+    ] {
+        let result = read(&fixture, range(START, now), group, None);
+        assert!((sum(&result) - 80.).abs() < 1e-6);
+        assert!((result.pools[0].estimate_percent_now.unwrap() - 80.).abs() < 1e-6);
+        let tail = read(&fixture, range(now - 2 * MINUTE, now), group, None);
+        assert!((sum(&tail) - 4.).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn recalibration_keeps_existing_fast_weights_and_needs_no_new_reading() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train_tiers(&mut fixture, START, 24, "pro", 2.0, FAST);
+    let now = START + 6 * DAY + 1;
+    drain(&fixture, now, 64);
+    let mut cursor: serde_json::Value = fixture.store.kv_get("quota_rate:cursor").unwrap().unwrap();
+    cursor["fit_version"] = 2.into();
+    fixture.store.kv_set("quota_rate:cursor", &cursor).unwrap();
+    let mut fits: serde_json::Value = fixture
+        .store
+        .kv_get("quota_rate:plan_fits")
+        .unwrap()
+        .unwrap();
+    fits[0][1]["version"] = 2.into();
+    fits[0][1]["drift_errors"][format!("codex:{ACCOUNT}|weekly|")] = 0.75.into();
+    fixture.store.kv_set("quota_rate:plan_fits", &fits).unwrap();
+
+    let error = || {
+        read(&fixture, range(START, now), QuotaShareGroup::Total, None).pools[0]
+            .rate
+            .uncertainty
+            .unwrap()
+    };
+    assert_eq!(error(), 0.75);
+    assert!((weight(&fixture, FAST).weight - 2.0).abs() < 0.05);
+    let step = advance(&fixture.ctx(now), 64).unwrap();
+    assert!(step.fitted);
+    assert_eq!(step.snapshots, 0);
+    assert!(error() < 0.01);
+    assert!((weight(&fixture, FAST).weight - 2.0).abs() < 0.05);
+    assert!(!advance(&fixture.ctx(now), 64).unwrap().fitted);
 }
 
 #[test]

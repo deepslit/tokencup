@@ -384,7 +384,8 @@ impl Store {
         range: TimeRange,
         group: QuotaShareGroup,
         filter: UsageFilter<'_>,
-        mut visit: impl FnMut(&str, &str, f64),
+        with_tokens: bool,
+        mut visit: impl FnMut(&str, &str, f64, [f64; 3]),
     ) -> StoreResult<()> {
         let mut indexed = None;
         for (part, full) in crate::heavy_reads::hour_ranges(range) {
@@ -396,7 +397,8 @@ impl Store {
                 };
                 (source, "hour_ms")
             } else {
-                let ready = group != QuotaShareGroup::Day
+                let ready = !with_tokens
+                    && group != QuotaShareGroup::Day
                     && match indexed {
                         Some(ready) => ready,
                         None => {
@@ -426,8 +428,13 @@ impl Store {
                     "CAST(ts_ms - ((ts_ms % 3600000 + 3600000) % 3600000) AS TEXT)"
                 }
             };
+            let tokens = if with_tokens {
+                ", TOTAL(input), TOTAL(cache_read), TOTAL(output)"
+            } else {
+                ""
+            };
             let mut sql = format!(
-                "SELECT {key}, model, TOTAL(cost_usd) FROM {source}
+                "SELECT {key}, model, TOTAL(cost_usd){tokens} FROM {source}
                  WHERE {timestamp} >= ? AND {timestamp} < ? AND cost_usd > 0
                  AND route IN ('unknown', 'official')"
             );
@@ -447,10 +454,44 @@ impl Store {
                     row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?,
                     row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?,
                     row.get(2)?,
+                    if with_tokens {
+                        [row.get(3)?, row.get(4)?, row.get(5)?]
+                    } else {
+                        [0.; 3]
+                    },
                 );
             }
         }
         Ok(())
+    }
+
+    /// Stop at the first attributed request. Codex sums costs and counts
+    /// from hourly rollups, but still needs to exclude unmatched rises.
+    pub fn quota_rate_has_usage(
+        &self,
+        range: TimeRange,
+        filter: UsageFilter<'_>,
+        accepts: impl Fn(&str) -> bool,
+    ) -> StoreResult<bool> {
+        let source = if self.request_index_ready()? {
+            "read_request_index"
+        } else {
+            "routed_events"
+        };
+        let mut sql = format!(
+            "SELECT model FROM {source}
+            WHERE ts_ms >= ? AND ts_ms < ? AND cost_usd > 0 AND route IN ('unknown','official')"
+        );
+        let mut values = vec![range.from_ms.into(), range.to_ms.into()];
+        filter.append(&mut sql, &mut values, &self.conn)?;
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut rows = stmt.query(params_from_iter(values))?;
+        while let Some(row) = rows.next()? {
+            if accepts(row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Load only timestamp, model and cost for learning. Each row is consumed in

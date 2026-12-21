@@ -1,3 +1,4 @@
+mod components;
 mod official;
 mod peer_costs;
 mod plan_fits;
@@ -38,9 +39,11 @@ const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
 // Replay old snapshots once to remove rises from temporary undated zeroes.
 const CURSOR_VERSION: u32 = 6;
-/// 2 gives accelerated Codex requests their own weight.
-const FIT_VERSION: u32 = 2;
-const EVIDENCE_VERSION: u32 = 1;
+/// Older Codex fits folded accelerated requests into the base model.
+const SEPARATE_TIERS_VERSION: u32 = 2;
+/// 4 refits new models against token-calibrated residuals using saved buckets.
+const FIT_VERSION: u32 = 4;
+const EVIDENCE_VERSION: u32 = 2;
 /// Requests recorded before the tier markers get theirs from a paced replay.
 /// Codex fits keep their combined weight until it ends, so estimates move once.
 /// A replay that cannot finish must not hold them longer than this.
@@ -337,9 +340,15 @@ struct PlanFit {
 
 impl PlanFit {
     /// Reference dollars of a cost, and the part with an unknown weight.
-    fn weigh(&self, model: &str, cost: f64, fast_at_standard: bool) -> (f64, f64) {
+    fn weigh(
+        &self,
+        model: &str,
+        cost: f64,
+        tokens: [f64; 3],
+        fast_at_standard: bool,
+    ) -> (f64, f64) {
         self.weights
-            .estimate(&official::quota_key(model, fast_at_standard), cost)
+            .estimate_usage(&official::quota_key(model, fast_at_standard), cost, tokens)
     }
 
     fn uncertainty(&self, pool: &Pool) -> Option<f64> {
@@ -819,8 +828,8 @@ pub fn snapshot_progress(store: &Store) -> StoreResult<(i64, bool)> {
     Ok(cursor.map_or((0, false), |cursor| (cursor.position.1, cursor.live)))
 }
 
-/// Codex fits are due for their separate Fast weights. That work is paced like
-/// a replay, because it reads the retained evidence of each plan once.
+/// Fit upgrades are paced like a replay because they read the retained
+/// evidence of each plan once.
 pub fn upgrade_due(ctx: &Ctx<'_>) -> StoreResult<bool> {
     Ok(ctx
         .store
@@ -920,18 +929,15 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
             cursor_changed = true;
         }
         if cursor.fit_version != FIT_VERSION {
-            // Version 2 changes nothing for tools without accelerated quota.
-            let codex_only = cursor.fit_version == 1;
-            for pool in pools
-                .values_mut()
-                .filter(|pool| !codex_only || pool.harness == Harness::Codex)
-            {
+            for pool in pools.values_mut() {
                 pool.pending
                     .extend(pool.plans.iter().map(|span| span.plan.clone()));
                 changes.pools.insert(pool.id.clone());
             }
+            if cursor.fit_version < SEPARATE_TIERS_VERSION {
+                cursor.tiers_wait_until = Some(ctx.now_ms.saturating_add(TIER_REPLAY_WAIT));
+            }
             cursor.fit_version = FIT_VERSION;
-            cursor.tiers_wait_until = Some(ctx.now_ms.saturating_add(TIER_REPLAY_WAIT));
             cursor_changed = true;
         }
 
@@ -1047,6 +1053,9 @@ struct Bucket {
     matched: f64,
     #[serde(deserialize_with = "read_costs")]
     costs: BTreeMap<String, f64>,
+    /// Fresh input, cache reads, output (already includes reasoning).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tokens: BTreeMap<String, [f64; 3]>,
     days: BTreeSet<i64>,
 }
 
@@ -1066,7 +1075,7 @@ fn read_costs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String,
 
 #[derive(Default, Deserialize, Serialize)]
 struct BucketHistory {
-    /// Codex buckets from before version 1 have Fast folded into the model.
+    /// Version 1 split Fast, version 2 retains Codex token components.
     #[serde(default)]
     version: u32,
     width: i64,
@@ -1226,6 +1235,71 @@ fn update_evidence(
     Ok(Some(history))
 }
 
+#[derive(Default)]
+struct Interval {
+    costs: BTreeMap<String, f64>,
+    tokens: BTreeMap<String, [f64; 3]>,
+    matched: bool,
+}
+
+/// Sum contiguous Codex rises in the same bucket with one rollup read.
+/// Keep a separate match bit per rise so web-only increases stay residuals.
+fn codex_intervals(
+    store: &Store,
+    pool: &Pool,
+    attribution: &Attribution,
+    rises: &[Rise],
+    mut intervals: &mut [Interval],
+    fast_until: Option<i64>,
+) -> StoreResult<()> {
+    let width = evidence_width(pool);
+    for batch in rises.chunk_by(|a, b| {
+        a.through_ms.saturating_add(1) == b.from_ms
+            && a.through_ms.div_euclid(width) == b.through_ms.div_euclid(width)
+            && a.window_ms == b.window_ms
+    }) {
+        let (group, rest) = intervals.split_at_mut(batch.len());
+        intervals = rest;
+        for (rise, interval) in batch.iter().zip(group.iter_mut()) {
+            let range = TimeRange {
+                from_ms: rise.from_ms,
+                to_ms: rise.through_ms.saturating_add(1),
+            };
+            for (part, filter) in attribution.local_ranges(range, Default::default()) {
+                if store.quota_rate_has_usage(part, filter, |model| pool.accepts(model))? {
+                    interval.matched = true;
+                    break;
+                }
+            }
+        }
+        let Some(total) = group.iter_mut().find(|interval| interval.matched) else {
+            continue;
+        };
+        let range = TimeRange {
+            from_ms: batch[0].from_ms,
+            to_ms: batch[batch.len() - 1].through_ms.saturating_add(1),
+        };
+        for (part, filter) in attribution.local_ranges(range, Default::default()) {
+            for (part, standard) in read::split_at(part, fast_until.unwrap_or(i64::MIN)) {
+                store.quota_rate_costs(
+                    part,
+                    tokencup_model::QuotaShareGroup::Total,
+                    filter,
+                    true,
+                    |_, model, cost, counts| {
+                        if pool.accepts(model) {
+                            let name = official::quota_key(model, standard);
+                            components::add(&mut total.tokens, &name, counts);
+                            *total.costs.entry(name.into_owned()).or_default() += cost;
+                        }
+                    },
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn evidence(
     ctx: &Ctx<'_>,
     pool: &Pool,
@@ -1238,28 +1312,40 @@ fn evidence(
     let Some((first, last)) = rises.first().zip(rises.last()) else {
         return Ok(Vec::new());
     };
-    let mut costs = vec![BTreeMap::<String, f64>::new(); rises.len()];
+    let mut intervals: Vec<_> = rises.iter().map(|_| Interval::default()).collect();
     let fast_at_standard = official::fast_at_standard_until(&pool.vendor, plan);
     let key = |model: &str, at: i64| {
         official::quota_key(model, fast_at_standard.is_some_and(|until| at < until)).into_owned()
     };
-    let mut index = 0;
-    ctx.store.quota_rate_evidence_costs(
-        TimeRange {
-            from_ms: first.from_ms,
-            to_ms: last.through_ms.saturating_add(1),
-        },
-        attribution.periods(),
-        attribution.prefixes(),
-        |at, model, cost| {
-            index += rises[index..].partition_point(|rise| rise.through_ms < at);
-            if let Some(rise) = rises.get(index).filter(|rise| at >= rise.from_ms) {
-                if at <= rise.through_ms && pool.accepts(model) {
-                    *costs[index].entry(key(model, at)).or_default() += cost;
+    let width = evidence_width(pool);
+    if pool.harness == Harness::Codex {
+        codex_intervals(
+            ctx.store,
+            pool,
+            attribution,
+            &rises,
+            &mut intervals,
+            fast_at_standard,
+        )?;
+    } else {
+        let mut index = 0;
+        ctx.store.quota_rate_evidence_costs(
+            TimeRange {
+                from_ms: first.from_ms,
+                to_ms: last.through_ms.saturating_add(1),
+            },
+            attribution.periods(),
+            attribution.prefixes(),
+            |at, model, cost| {
+                index += rises[index..].partition_point(|rise| rise.through_ms < at);
+                if let Some(rise) = rises.get(index).filter(|rise| at >= rise.from_ms) {
+                    if at <= rise.through_ms && pool.accepts(model) {
+                        *intervals[index].costs.entry(key(model, at)).or_default() += cost;
+                    }
                 }
-            }
-        },
-    )?;
+            },
+        )?;
+    }
     let range = TimeRange {
         from_ms: first.from_ms,
         to_ms: last.through_ms.saturating_add(1),
@@ -1282,26 +1368,34 @@ fn evidence(
                     .min(rise.through_ms.saturating_add(1))
                     .saturating_sub(slice.range.from_ms.max(rise.from_ms));
                 if overlap > 0 {
-                    *costs[index]
-                        .entry(key(slice.model, rise.through_ms))
-                        .or_default() += slice.pace * overlap as f64;
+                    let name = key(slice.model, rise.through_ms);
+                    if pool.harness == Harness::Codex {
+                        components::add(
+                            &mut intervals[index].tokens,
+                            &name,
+                            slice.tokens_per_ms.map(|n| n * overlap as f64),
+                        );
+                    }
+                    *intervals[index].costs.entry(name).or_default() += slice.pace * overlap as f64;
                 }
             }
         });
     }
 
-    let width = evidence_width(pool);
     let mut buckets = BTreeMap::<(i64, i64), Bucket>::new();
-    for (rise, costs) in rises.into_iter().zip(costs) {
+    for (rise, interval) in rises.into_iter().zip(intervals) {
         let at = rise.through_ms.div_euclid(width);
         let bucket = buckets.entry((at, rise.window_ms)).or_default();
         bucket.at = rise.through_ms;
         bucket.window = rise.window_ms;
         bucket.observed += rise.percent;
         bucket.days.insert(rise.through_ms.div_euclid(DAY));
-        if !costs.is_empty() {
+        if interval.matched || !interval.costs.is_empty() {
             bucket.matched += rise.percent;
-            for (model, cost) in costs {
+            for (model, counts) in interval.tokens {
+                components::add(&mut bucket.tokens, &model, counts);
+            }
+            for (model, cost) in interval.costs {
                 *bucket.costs.entry(model).or_default() += cost;
             }
         }

@@ -9,7 +9,8 @@ use super::*;
 #[ignore = "requires a disposable SQLite backup in TOKENCUP_B90_COPY"]
 fn rate_backtest() {
     let path = std::env::var_os("TOKENCUP_B90_COPY").expect("disposable quota-rate copy");
-    let store = Store::open(path).expect("open disposable copy");
+    let mut store = Store::open(path).expect("open disposable copy");
+    store.set_price_table(tokencup_pricing::PriceTable::bundled());
     if std::env::var_os("TOKENCUP_QUOTA_REPLAY").is_some() {
         store.clear_quota_rate_evidence().unwrap();
         store
@@ -162,8 +163,22 @@ fn rate_backtest() {
             }
         }
         pooled.sort_by_key(|bucket| bucket.at);
-        let candidate = weights::fit(&pooled, &Weights::default());
-        let (error, _) = plan_fits::backtest(&pooled, pools.len(), &Units::new());
+        let units = plan_fits::confirmed_units(&store, &pooled);
+        let mut initial = Weights::default();
+        initial.units.clone_from(&units);
+        let candidate = weights::fit(&pooled, &initial);
+        let (error, _) = plan_fits::backtest(&pooled, pools.len(), &units);
+        if !units.prices.is_empty() {
+            let mut scalar = units.clone();
+            scalar.prices.clear();
+            let (dollars, _) = plan_fits::backtest(&pooled, pools.len(), &scalar);
+            println!(
+                "rolling_error {:02} dollars={} adaptive={}",
+                index + 1,
+                label(dollars),
+                label(error)
+            );
+        }
         let weights: Vec<_> = fits
             .get(pool, pool.plan())
             .into_iter()
@@ -283,14 +298,14 @@ fn rate_backtest() {
             let end = start + buckets[start..].partition_point(|b| b.at.div_euclid(DAY) == day);
             let prior = &buckets[..start];
             let fit = if prior.iter().filter(|b| !b.costs.is_empty()).count() >= 3 {
-                weights::fit(prior, &Weights::default())
+                weights::fit(prior, &initial)
             } else {
                 None
             };
             let predicted = fit.map(|fit| {
                 buckets[start..end]
                     .iter()
-                    .map(|bucket| fit.predict(&bucket.costs))
+                    .map(|bucket| fit.weights.predict_bucket(fit.rate, bucket))
                     .sum()
             });
             by_day.insert(
@@ -446,6 +461,82 @@ fn emerging_models_need_independent_evidence() {
 }
 
 #[test]
+fn independent_token_rates_need_repeatable_improvement_on_later_buckets() {
+    let mut samples = Vec::new();
+    for i in 0..36 {
+        let mut counts = [1.; 3];
+        counts[i % 3] = 10.;
+        let used = counts[0] * 0.5 + counts[1] * 0.25 + counts[2];
+        samples.push(Bucket {
+            at: i as i64 * HOUR,
+            matched: used,
+            observed: used,
+            costs: BTreeMap::from([(MAIN.into(), 12.)]),
+            tokens: BTreeMap::from([(MAIN.into(), counts)]),
+            ..Default::default()
+        });
+    }
+    let learn = |b: &[Bucket]| components::learn(b, MAIN, [1.; 3]);
+    assert!(learn(&samples[..8]).is_none());
+    let rates = learn(&samples).unwrap();
+    for (estimated, actual) in rates.into_iter().zip([0.5, 0.25, 1.]) {
+        assert!((estimated - actual).abs() < 0.05);
+    }
+    let mut simultaneous = samples.clone();
+    for b in &mut simultaneous[6..] {
+        b.at = 6 * HOUR;
+    }
+    assert!(learn(&simultaneous).is_none());
+    for b in &mut samples {
+        b.costs.insert("other".into(), 5.);
+    }
+    assert!(learn(&samples).is_none());
+}
+
+#[test]
+fn keep_dollars_when_the_plan_charges_the_full_context_premium() {
+    let mut samples = tier_buckets(&[(4., 0.), (8., 0.)].repeat(12), 2.);
+    for b in &mut samples {
+        b.tokens.insert(MAIN.into(), [2., 1., 1.]);
+    }
+    assert!(components::learn(&samples, MAIN, [1.; 3]).is_none());
+}
+
+#[test]
+fn a_large_launch_bucket_does_not_outweigh_repeated_new_model_usage() {
+    let mut buckets = tier_buckets(&[(5., 0.); 8], 2.0);
+    for i in 8..21 {
+        let (cost, used) = if i == 8 { (40., 60.) } else { (4., 4.) };
+        buckets.push(Bucket {
+            at: i * 6 * HOUR,
+            costs: BTreeMap::from([("new".into(), cost)]),
+            observed: used,
+            matched: used,
+            ..Bucket::default()
+        });
+    }
+    let fit = weights::fit(&buckets, &Weights::default()).unwrap();
+    assert!((fit.rate - 1.0).abs() < 1e-6);
+    let next = fit.predict(&buckets[20].costs);
+    assert!(next > 4.0 && next < 4.6, "{next}");
+}
+
+#[test]
+fn drift_uses_the_combined_error_not_the_smallest_buckets_rounding() {
+    let mut buckets = tier_buckets(&[(10., 0.), (10., 0.), (2., 0.)], 2.0);
+    for (bucket, used) in buckets.iter_mut().zip([8., 8., 1.]) {
+        bucket.observed = used;
+        bucket.matched = used;
+    }
+    let fit = weights::fit(&tier_buckets(&[(5., 0.); 8], 2.0), &Weights::default()).unwrap();
+    let drift =
+        |buckets: &[Bucket]| plan_fits::drift(buckets, &fit, &["account".into()], None, 0.1);
+    assert!((drift(&buckets)["account"] - 5.0 / 22.0).abs() < 1e-9);
+    buckets[2].observed = 3.0;
+    assert!(drift(&buckets).is_empty());
+}
+
+#[test]
 fn drift_widens_the_band_until_predictions_recover() {
     let members = vec!["sample".to_owned()];
     let mut buckets: Vec<_> = (0..14)
@@ -462,14 +553,21 @@ fn drift_widens_the_band_until_predictions_recover() {
         bucket.observed = 17.0;
         bucket.matched = 17.0;
     }
-    let fit = learn(0, &buckets, None, Some(0.12), &members, &Units::new());
+    let fit = learn(0, &buckets, None, Some(0.12), &members, &Units::default());
     assert_eq!(fit.rate.status, QuotaRateStatus::Ready);
     assert!(fit.drift_errors[&members[0]] > 0.4);
     for bucket in buckets.iter_mut().rev().take(3) {
         bucket.observed = 10.0;
         bucket.matched = 10.0;
     }
-    let fit = learn(0, &buckets, Some(&fit), Some(0.12), &members, &Units::new());
+    let fit = learn(
+        0,
+        &buckets,
+        Some(&fit),
+        Some(0.12),
+        &members,
+        &Units::default(),
+    );
     assert!(fit.drift_errors.is_empty());
 }
 
@@ -743,7 +841,7 @@ fn tier_fit_time() {
     let fit = weights::fit(&buckets, &Weights::default()).unwrap();
     let first = began.elapsed();
     let began = std::time::Instant::now();
-    plan_fits::backtest(&buckets, 1, &Units::new());
+    plan_fits::backtest(&buckets, 1, &Units::default());
     println!("fit {first:?}, backtest {:?}", began.elapsed());
     assert_ne!(row(&fit, FAST).confidence, "default");
     assert!(first.as_millis() < 50);
@@ -766,7 +864,7 @@ fn confirmed_fast_dollars_do_not_count_the_multiple_twice() {
     let confirmed = "gpt-6.3-astra [Fast]";
     let mut weights = Weights::default();
     // Priced at twice the standard rate and charged twice the quota.
-    weights.units.insert(confirmed.into(), 1.0);
+    weights.units.multiples.insert(confirmed.into(), 1.0);
     let mut buckets = tier_buckets(&[(5., 0.), (4., 0.)].repeat(4), 2.0);
     buckets[7].costs.insert(confirmed.into(), 1.0);
     buckets[7].matched += 1.0;

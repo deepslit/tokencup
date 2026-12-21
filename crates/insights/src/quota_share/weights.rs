@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use tokencup_model::QuotaModelWeight;
 
-use super::{official, Bucket, ServiceTier, DAY};
+use super::{components, official, Bucket, ServiceTier, DAY};
 
 const DOMINANCE: f64 = 0.7;
 const AGREEMENT: f64 = 1.25;
@@ -11,13 +11,21 @@ const MAX_MODELS: usize = 12;
 const PRIOR_SHARE: f64 = 0.02;
 const NEW_SHARE: f64 = 0.25;
 const SIGNIFICANT_SHARE: f64 = 0.10;
+const RELATIVE_NOISE: f64 = 0.15;
 /// Window percent an accelerated mode needs on its own before learning
 /// replaces its published multiple (the Medium confidence threshold).
 const ACCELERATED_EVIDENCE: f64 = 12.0;
 
 /// Quota one dollar of an accelerated key uses, relative to a Standard dollar
 /// of the same model. Only for confirmed keys, whose dollars use another price.
-pub(super) type Units = BTreeMap<String, f64>;
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+pub(super) struct Units {
+    pub multiples: BTreeMap<String, f64>,
+    // Training only. Saved rules already include the price conversion.
+    #[serde(skip)]
+    pub prices: BTreeMap<String, [f64; 3]>,
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub(super) struct Weights {
@@ -25,6 +33,8 @@ pub(super) struct Weights {
     reference: Option<String>,
     #[serde(default)]
     pub(super) units: Units,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    per_token: BTreeMap<String, [f64; 3]>,
     /// Saved before accelerated requests had their own weight: both kinds are
     /// in the model's one value. Read it that way until the next fit.
     #[serde(skip)]
@@ -76,6 +86,7 @@ pub(super) struct Fit {
     pub weights: Weights,
 }
 
+#[cfg(test)]
 impl Fit {
     pub fn predict(&self, costs: &BTreeMap<String, f64>) -> f64 {
         self.weights.predict(self.rate, costs)
@@ -95,6 +106,57 @@ fn folded_key(key: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl Weights {
+    pub(super) fn uses_tokens(&self) -> bool {
+        !self.per_token.is_empty()
+    }
+
+    pub(super) fn estimate_usage(&self, name: &str, cost: f64, counts: [f64; 3]) -> (f64, f64) {
+        if self.per_token.is_empty() {
+            return self.estimate(name, cost);
+        }
+        // Before an accelerated mode has an independent fit, the published
+        // multiple compares identical tokens. Its dollar unit may already
+        // include a price premium, so never apply that unit to token rates.
+        let calibrated = self
+            .per_token
+            .get(name)
+            .map(|rates| dot(rates, &counts))
+            .or_else(|| {
+                if self
+                    .models
+                    .get(name)
+                    .is_some_and(|m| m.confidence != Confidence::Default)
+                {
+                    return None;
+                }
+                let multiple = official::multiple(name)?;
+                let base = ServiceTier::base_key(name);
+                self.per_token
+                    .get(&base)
+                    .map(|rates| dot(rates, &counts) * multiple)
+            });
+        if let Some(weighted) = calibrated {
+            if weighted.is_finite() && weighted > 0.0 {
+                return (weighted, 0.);
+            }
+        }
+        self.estimate(name, cost)
+    }
+
+    pub(super) fn predict_bucket(&self, rate: f64, bucket: &Bucket) -> f64 {
+        if !self.uses_tokens() {
+            return self.predict(rate, &bucket.costs);
+        }
+        rate * bucket
+            .costs
+            .iter()
+            .map(|(name, cost)| {
+                let counts = bucket.tokens.get(name).copied().unwrap_or_default();
+                self.estimate_usage(name, *cost, counts).0
+            })
+            .sum::<f64>()
+    }
+
     pub(super) fn read_folded(&mut self) {
         self.merge_aliases();
         self.folded = true;
@@ -166,7 +228,7 @@ impl Weights {
     }
 
     fn unit(&self, name: &str) -> Option<f64> {
-        self.units.get(name).copied().or_else(|| {
+        self.units.multiples.get(name).copied().or_else(|| {
             // A requested mode is priced at the standard rate.
             ServiceTier::split(name).1.filter(|t| t.is_requested())?;
             official::multiple(name)
@@ -217,6 +279,41 @@ struct Sample {
 /// multiple. A mode is fitted on its own only when both it and its model have
 /// enough evidence, so a little Fast usage cannot move the Standard weight.
 pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
+    let mut fit = fit_dollars(buckets, previous)?;
+    fit.weights.units.clone_from(&previous.units);
+    Some(fit)
+}
+
+fn calibrate(
+    fit: &mut Fit,
+    buckets: &[Bucket],
+    previous: &Weights,
+    include: impl Fn(&str) -> bool,
+) {
+    for (name, prices) in &previous.units.prices {
+        if !include(name) {
+            continue;
+        }
+        let Some(model) = fit.weights.models.get(name) else {
+            continue;
+        };
+        // Keep unknown rates, unconfirmed jumps and tied accelerated
+        // modes on the same fallback as the dollar model.
+        if model.value.is_none()
+            || model.pending.is_some()
+            || (model.confidence == Confidence::Default && previous.unit(name).is_some())
+        {
+            continue;
+        }
+        if let Some(rates) = components::learn(buckets, name, *prices) {
+            fit.weights
+                .per_token
+                .insert(name.clone(), rates.map(|x| x / fit.rate));
+        }
+    }
+}
+
+fn fit_dollars(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
     let mut tied = BTreeMap::<&str, (String, f64)>::new();
     for name in buckets.iter().flat_map(|bucket| bucket.costs.keys()) {
         if !tied.contains_key(name.as_str()) {
@@ -226,7 +323,7 @@ pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
         }
     }
     if tied.is_empty() {
-        return fit_models(buckets, previous);
+        return fit_models(buckets, previous, buckets);
     }
     let mut evidence = BTreeMap::<&str, f64>::new();
     for bucket in buckets {
@@ -251,22 +348,28 @@ pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
             .iter()
             .map(|bucket| {
                 let mut costs = BTreeMap::new();
+                let mut tokens = BTreeMap::new();
                 for (name, cost) in &bucket.costs {
-                    match tied.get(name.as_str()) {
+                    let (key, unit, multiple) = match tied.get(name.as_str()) {
                         Some((base, unit)) if !split.contains(name.as_str()) => {
-                            *costs.entry(base.clone()).or_default() += cost * unit;
+                            (base, *unit, official::multiple(name).unwrap_or(1.))
                         }
-                        _ => *costs.entry(name.clone()).or_default() += cost,
+                        _ => (name, 1., 1.),
+                    };
+                    *costs.entry(key.clone()).or_default() += cost * unit;
+                    if let Some(parts) = bucket.tokens.get(name) {
+                        components::add(&mut tokens, key, parts.map(|v| v * multiple));
                     }
                 }
                 Bucket {
                     costs,
+                    tokens,
                     days: BTreeSet::new(),
                     ..*bucket
                 }
             })
             .collect();
-        let mut fit = fit_models(&columns, previous)?;
+        let mut fit = fit_models(&columns, previous, buckets)?;
         let scale = previous.scale(fit.weights.reference.as_deref());
         let count = split.len();
         split.retain(|name| {
@@ -312,12 +415,11 @@ pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
                 fit.weights.models.insert((*name).into(), model);
             }
         }
-        fit.weights.units.clone_from(&previous.units);
         return Some(fit);
     }
 }
 
-fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
+fn fit_models(buckets: &[Bucket], previous: &Weights, original: &[Bucket]) -> Option<Fit> {
     let latest = buckets.last()?.at;
     let emerging = emerging_models(buckets);
     let established: Vec<_> = buckets
@@ -331,19 +433,25 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
         })
         .collect();
     let mut fit = fit_established(&established, previous, latest)?;
+    // Select the established rules on the original, unpooled evidence.
+    // Reuse those exact coefficients when publishing the completed fit.
+    calibrate(&mut fit, original, previous, |name| {
+        !emerging.contains_key(name)
+    });
     if emerging.is_empty() {
         return Some(fit);
     }
 
     // Subtract the estimate for established models before fitting new columns.
-    // New-model observations get their full recency weight.
+    // Fit their scale before judging the size of a new-model observation.
     let names: Vec<_> = emerging.keys().copied().take(MAX_MODELS).collect();
     let mut columns = vec![Vec::new(); names.len()];
     let mut significant = vec![(0, None, 0.0); names.len()];
     let mut targets = Vec::new();
+    let mut offsets = Vec::new();
     for bucket in buckets {
         let total: f64 = bucket.costs.values().sum();
-        let mut known = fit.predict(&bucket.costs);
+        let mut known = fit.weights.predict_bucket(fit.rate, bucket);
         let recency = recency(latest, bucket.at).sqrt();
         let mut has_emerging = false;
         for (index, name) in names.iter().enumerate() {
@@ -365,11 +473,35 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
                 *volume += bucket.matched * cost / total;
             }
         }
+        offsets.push((known, recency));
         targets.push(if has_emerging {
             (bucket.matched - known) * recency
         } else {
             0.0
         });
+    }
+    // Least squares gives a bucket twice as large four times the influence
+    // on the rate. Once the new columns are identifiable, allow for both
+    // integer rounding and proportional noise, using the predicted usage
+    // (weighting by the observed rise would favour low readings).
+    let initial: Option<Vec<_>> = (0..names.len())
+        .map(|i| identifiable_coefficient(&columns, &targets, i))
+        .collect();
+    if let Some(initial) = initial {
+        for (row, (known, recency)) in offsets.into_iter().enumerate() {
+            let predicted = known
+                + columns
+                    .iter()
+                    .zip(&initial)
+                    .map(|(column, rate)| column[row] * rate)
+                    .sum::<f64>()
+                    / recency;
+            let scale = 1.0_f64.hypot(RELATIVE_NOISE * predicted);
+            targets[row] /= scale;
+            for column in &mut columns {
+                column[row] /= scale;
+            }
+        }
     }
     for name in emerging.keys() {
         fit.weights.models.insert(
@@ -400,6 +532,9 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
             ),
         );
     }
+    calibrate(&mut fit, original, previous, |name| {
+        emerging.contains_key(name)
+    });
     Some(fit)
 }
 
@@ -671,7 +806,7 @@ fn robust_nnls(samples: &[Sample], weights: &[f64], fixed: &[bool]) -> Vec<f64> 
             let mut importance = sample.recency;
             if pass != 0 {
                 let residual = (dot(costs, &coefficients) - sample.observed).abs();
-                importance *= ((1.0 + 0.15 * sample.observed) / residual).min(1.0);
+                importance *= ((1.0 + RELATIVE_NOISE * sample.observed) / residual).min(1.0);
             }
             for (i, a) in costs.iter().enumerate().filter(|(_, a)| **a > 0.0) {
                 rhs[i] += importance * a * sample.observed;

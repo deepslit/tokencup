@@ -53,7 +53,7 @@ impl PlanFits {
     pub(super) fn from_rows(rows: Vec<(PlanKey, PlanFit)>) -> Self {
         let mut fits = Self(rows.into_iter().collect(), None);
         for (key, fit) in &mut fits.0 {
-            if fit.version < FIT_VERSION {
+            if fit.version < super::SEPARATE_TIERS_VERSION {
                 fit.weights.read_folded();
             }
             if let PlanKey::Shared { vendor, plan, .. } = key {
@@ -153,8 +153,7 @@ impl PlanFits {
         };
         match fit.version {
             FIT_VERSION => fit.at.saturating_add(HOUR),
-            1 if pool.harness != Harness::Codex => fit.at.saturating_add(HOUR),
-            1 => self.1.unwrap_or(i64::MIN),
+            1 if pool.harness == Harness::Codex => self.1.unwrap_or(i64::MIN),
             _ => i64::MIN,
         }
     }
@@ -230,7 +229,7 @@ impl PlanFits {
             );
             let baseline = fit.account_errors.get(id).copied().unwrap_or(baseline);
             let Some(error) = recent_drift(recent, baseline, |bucket| {
-                fit.weights.predict(rate, &bucket.costs)
+                fit.weights.predict_bucket(rate, bucket)
             }) else {
                 continue;
             };
@@ -367,7 +366,7 @@ impl PlanFits {
 
 /// A confirmed mode's dollars already include its price multiple. Divide it out
 /// of the published quota multiple, which compares the same tokens.
-fn confirmed_units(store: &Store, buckets: &[Bucket]) -> Units {
+pub(super) fn confirmed_units(store: &Store, buckets: &[Bucket]) -> Units {
     let sample = TokenCounts {
         output: 1_000_000,
         ..TokenCounts::default()
@@ -381,14 +380,19 @@ fn confirmed_units(store: &Store, buckets: &[Bucket]) -> Units {
                 .is_some_and(|tier| !tier.is_requested())
         })
         .collect();
-    keys.into_iter()
+    let multiples = keys
+        .into_iter()
         .filter_map(|key| {
             let multiple = official::multiple(key)?;
             let price = |model: &str| store.price_tokens(Harness::Codex, model, &sample);
             let ratio = price(key)? / price(&ServiceTier::base_key(key))?;
             (ratio.is_finite() && ratio > 0.0).then(|| (key.clone(), multiple / ratio))
         })
-        .collect()
+        .collect();
+    Units {
+        multiples,
+        prices: super::components::prices(store, buckets),
+    }
 }
 
 fn recent(buckets: &[Bucket]) -> &[Bucket] {
@@ -447,7 +451,9 @@ pub(super) fn drift(
             .iter()
             .rev()
             .filter(|bucket| bucket.account == account);
-        if let Some(needed) = recent_drift(recent, baseline, |bucket| fit.predict(&bucket.costs)) {
+        if let Some(needed) = recent_drift(recent, baseline, |bucket| {
+            fit.weights.predict_bucket(fit.rate, bucket)
+        }) {
             errors.insert(id.clone(), needed);
         }
     }
@@ -460,7 +466,8 @@ fn recent_drift<'a>(
     predict: impl Fn(&Bucket) -> f64,
 ) -> Option<f64> {
     let mut direction = None;
-    let mut needed = 0.0_f64;
+    let mut total_predicted = 0.0;
+    let mut total_observed = 0.0;
     for _ in 0..3 {
         let bucket = recent.next()?;
         let predicted = predict(bucket);
@@ -475,9 +482,12 @@ fn recent_drift<'a>(
             return None;
         }
         direction = Some(relative.signum());
-        needed = needed.max(relative.abs());
+        total_predicted += predicted;
+        total_observed += bucket.observed;
     }
-    Some(needed)
+    // All three errors have the same sign. Size the band by the error
+    // across that usage, so a one-point tail cannot set it on its own.
+    Some((total_observed - total_predicted).abs() / total_predicted)
 }
 
 #[derive(Default)]
@@ -526,7 +536,7 @@ pub(super) fn backtest(
             }
             if let Some(fit) = fit.get_or_insert_with(|| weights::fit(&buckets[..start], &weights))
             {
-                let predicted = fit.predict(&bucket.costs);
+                let predicted = fit.weights.predict_bucket(fit.rate, bucket);
                 if index >= plan_start {
                     plan.add(bucket.observed, predicted);
                 }
