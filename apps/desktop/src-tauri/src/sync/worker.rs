@@ -208,12 +208,6 @@ impl Finished {
             if let Source::Remote(remote) = input {
                 return sync_source(remote, &mut writer);
             }
-            let remote = RemoteSource::new(&state.db, harness);
-            let extra = if remote.present() {
-                Some(tokencup_store::sync_live_source(&mut writer, &remote)?)
-            } else {
-                None
-            };
             let mut stats = match (input, paths.as_ref()) {
                 (_, Some(paths)) if harness == Harness::Claude => {
                     if let Some(root) = source.watch_roots().pop() {
@@ -247,7 +241,9 @@ impl Finished {
                 }
                 _ => tokencup_store::sync_live_source(&mut writer, source)?,
             };
-            if let Some(extra) = extra {
+            let remote = RemoteSource::new(&state.db, harness);
+            if remote.present() {
+                let extra = tokencup_store::sync_live_source(&mut writer, &remote)?;
                 stats.files_scanned += extra.files_scanned;
                 stats.files_changed += extra.files_changed;
                 stats.events_inserted += extra.events_inserted;

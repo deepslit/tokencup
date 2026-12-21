@@ -468,8 +468,8 @@ impl<'conn> RollupWriter<'conn> {
                  ON CONFLICT DO UPDATE SET requests = requests + excluded.requests RETURNING requests",
             )?,
             remove_request: conn.prepare_cached(
-                "UPDATE rollup_sessions SET requests = requests - 1
-                 WHERE (local_date, harness, cwd, model, session_id) = (?, ?, ?, ?, ?)
+                "UPDATE rollup_sessions SET requests = requests - ?6
+                 WHERE (local_date, harness, cwd, model, session_id) = (?1, ?2, ?3, ?4, ?5)
                  RETURNING requests",
             )?,
             drop_session: conn.prepare_cached(
@@ -493,7 +493,7 @@ impl<'conn> RollupWriter<'conn> {
                    estimated_requests = estimated_requests + excluded.estimated_requests",
             )?,
             debit: conn.prepare_cached(
-                "UPDATE daily_rollups SET requests = requests - 1, errors = errors - ?5,
+                "UPDATE daily_rollups SET requests = requests - ?18, errors = errors - ?5,
                    input = input - ?6, output = output - ?7, cache_read = cache_read - ?8,
                    cache_write = cache_write - ?9, cache_write_1h = cache_write_1h - ?10,
                    reasoning = reasoning - ?11, cost_usd = cost_usd - ?12,
@@ -558,14 +558,28 @@ impl<'conn> RollupWriter<'conn> {
     }
 
     pub fn remove(&mut self, c: &Contribution) -> rusqlite::Result<()> {
-        let b = &c.bucket;
+        let mut total = RollupAddition::default();
+        total.add(c);
+        self.remove_group(&c.bucket, &c.session_id, &total)
+    }
+
+    pub fn remove_group(
+        &mut self,
+        b: &Bucket,
+        session: &str,
+        total: &RollupAddition,
+    ) -> rusqlite::Result<()> {
+        if total.requests == 0 {
+            return Ok(());
+        }
         let count: u64 = self.remove_request.query_row(
             params![
                 b.local_date,
                 b.harness.as_str(),
                 b.cwd,
                 b.model,
-                c.session_id
+                session,
+                total.requests,
             ],
             |row| row.get(0),
         )?;
@@ -575,32 +589,30 @@ impl<'conn> RollupWriter<'conn> {
                 b.harness.as_str(),
                 b.cwd,
                 b.model,
-                c.session_id,
+                session,
             ])?;
         }
+        let t = &total.tokens;
         let requests: u64 = self.debit.query_row(
             params![
                 b.local_date,
                 b.harness.as_str(),
                 b.cwd,
                 b.model,
-                c.is_error,
-                c.tokens.input,
-                c.tokens.output,
-                c.tokens.cache_read,
-                c.tokens.cache_write,
-                c.tokens.cache_write_1h,
-                c.tokens.reasoning,
-                c.cost,
-                c.savings,
+                total.errors,
+                t.input,
+                t.output,
+                t.cache_read,
+                t.cache_write,
+                t.cache_write_1h,
+                t.reasoning,
+                total.cost,
+                total.savings,
                 count == 0,
-                if c.price_source == Some(PriceSource::Estimated) {
-                    c.cost
-                } else {
-                    0.0
-                },
-                c.price_source == Some(PriceSource::None),
-                c.price_source == Some(PriceSource::Estimated),
+                total.estimated_cost,
+                total.unpriced,
+                total.estimated_requests,
+                total.requests,
             ],
             |row| row.get(0),
         )?;
