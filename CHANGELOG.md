@@ -1,5 +1,10 @@
 # Release notes
 
+## 0.1.11 - 2026-12-21
+
+- Tokencup now checks official Claude quotas exclusively through Claude Code's /usage command. It still detects accounts, plans and billing dates locally and no longer calls Anthropic's usage or profile API directly.
+- Quota checks require Claude Code 2.1.178 or later. If a check fails, Tokencup shows the error alongside the last successful reading when available. Automatic checks pause while windows are hidden and run at most once every five minutes per account.
+
 ## 0.1.10 - 2026-12-21
 
 - Codex quota estimates now account for new input, cache reads and output by plan, model and mode. Tokencup uses the new calculation only when it performs better on historical data held out for validation. With limited data, it keeps the cost-based estimate.
