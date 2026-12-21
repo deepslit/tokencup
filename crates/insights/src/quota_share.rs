@@ -41,8 +41,8 @@ const CURSOR: &str = "quota_rate:cursor";
 const CURSOR_VERSION: u32 = 6;
 /// Older Codex fits folded accelerated requests into the base model.
 const SEPARATE_TIERS_VERSION: u32 = 2;
-/// 3 recalibrates new model weights and drift from the saved buckets.
-const FIT_VERSION: u32 = 3;
+/// 4 refits new models against token-calibrated residuals using saved buckets.
+const FIT_VERSION: u32 = 4;
 const EVIDENCE_VERSION: u32 = 2;
 /// Requests recorded before the tier markers get theirs from a paced replay.
 /// Codex fits keep their combined weight until it ends, so estimates move once.

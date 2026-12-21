@@ -86,6 +86,7 @@ pub(super) struct Fit {
     pub weights: Weights,
 }
 
+#[cfg(test)]
 impl Fit {
     pub fn predict(&self, costs: &BTreeMap<String, f64>) -> f64 {
         self.weights.predict(self.rate, costs)
@@ -110,8 +111,31 @@ impl Weights {
     }
 
     pub(super) fn estimate_usage(&self, name: &str, cost: f64, counts: [f64; 3]) -> (f64, f64) {
-        if let Some(rates) = self.per_token.get(name) {
-            let weighted = dot(rates, &counts);
+        if self.per_token.is_empty() {
+            return self.estimate(name, cost);
+        }
+        // Before an accelerated mode has an independent fit, the published
+        // multiple compares identical tokens. Its dollar unit may already
+        // include a price premium, so never apply that unit to token rates.
+        let calibrated = self
+            .per_token
+            .get(name)
+            .map(|rates| dot(rates, &counts))
+            .or_else(|| {
+                if self
+                    .models
+                    .get(name)
+                    .is_some_and(|m| m.confidence != Confidence::Default)
+                {
+                    return None;
+                }
+                let multiple = official::multiple(name)?;
+                let base = ServiceTier::base_key(name);
+                self.per_token
+                    .get(&base)
+                    .map(|rates| dot(rates, &counts) * multiple)
+            });
+        if let Some(weighted) = calibrated {
             if weighted.is_finite() && weighted > 0.0 {
                 return (weighted, 0.);
             }
@@ -257,7 +281,19 @@ struct Sample {
 pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
     let mut fit = fit_dollars(buckets, previous)?;
     fit.weights.units.clone_from(&previous.units);
+    Some(fit)
+}
+
+fn calibrate(
+    fit: &mut Fit,
+    buckets: &[Bucket],
+    previous: &Weights,
+    include: impl Fn(&str) -> bool,
+) {
     for (name, prices) in &previous.units.prices {
+        if !include(name) {
+            continue;
+        }
         let Some(model) = fit.weights.models.get(name) else {
             continue;
         };
@@ -275,7 +311,6 @@ pub(super) fn fit(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
                 .insert(name.clone(), rates.map(|x| x / fit.rate));
         }
     }
-    Some(fit)
 }
 
 fn fit_dollars(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
@@ -288,7 +323,7 @@ fn fit_dollars(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
         }
     }
     if tied.is_empty() {
-        return fit_models(buckets, previous);
+        return fit_models(buckets, previous, buckets);
     }
     let mut evidence = BTreeMap::<&str, f64>::new();
     for bucket in buckets {
@@ -313,23 +348,28 @@ fn fit_dollars(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
             .iter()
             .map(|bucket| {
                 let mut costs = BTreeMap::new();
+                let mut tokens = BTreeMap::new();
                 for (name, cost) in &bucket.costs {
-                    match tied.get(name.as_str()) {
+                    let (key, unit, multiple) = match tied.get(name.as_str()) {
                         Some((base, unit)) if !split.contains(name.as_str()) => {
-                            *costs.entry(base.clone()).or_default() += cost * unit;
+                            (base, *unit, official::multiple(name).unwrap_or(1.))
                         }
-                        _ => *costs.entry(name.clone()).or_default() += cost,
+                        _ => (name, 1., 1.),
+                    };
+                    *costs.entry(key.clone()).or_default() += cost * unit;
+                    if let Some(parts) = bucket.tokens.get(name) {
+                        components::add(&mut tokens, key, parts.map(|v| v * multiple));
                     }
                 }
                 Bucket {
                     costs,
-                    tokens: BTreeMap::new(),
+                    tokens,
                     days: BTreeSet::new(),
                     ..*bucket
                 }
             })
             .collect();
-        let mut fit = fit_models(&columns, previous)?;
+        let mut fit = fit_models(&columns, previous, buckets)?;
         let scale = previous.scale(fit.weights.reference.as_deref());
         let count = split.len();
         split.retain(|name| {
@@ -379,7 +419,7 @@ fn fit_dollars(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
     }
 }
 
-fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
+fn fit_models(buckets: &[Bucket], previous: &Weights, original: &[Bucket]) -> Option<Fit> {
     let latest = buckets.last()?.at;
     let emerging = emerging_models(buckets);
     let established: Vec<_> = buckets
@@ -393,6 +433,11 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
         })
         .collect();
     let mut fit = fit_established(&established, previous, latest)?;
+    // Select the established rules on the original, unpooled evidence.
+    // Reuse those exact coefficients when publishing the completed fit.
+    calibrate(&mut fit, original, previous, |name| {
+        !emerging.contains_key(name)
+    });
     if emerging.is_empty() {
         return Some(fit);
     }
@@ -406,7 +451,7 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
     let mut offsets = Vec::new();
     for bucket in buckets {
         let total: f64 = bucket.costs.values().sum();
-        let mut known = fit.predict(&bucket.costs);
+        let mut known = fit.weights.predict_bucket(fit.rate, bucket);
         let recency = recency(latest, bucket.at).sqrt();
         let mut has_emerging = false;
         for (index, name) in names.iter().enumerate() {
@@ -487,6 +532,9 @@ fn fit_models(buckets: &[Bucket], previous: &Weights) -> Option<Fit> {
             ),
         );
     }
+    calibrate(&mut fit, original, previous, |name| {
+        emerging.contains_key(name)
+    });
     Some(fit)
 }
 
