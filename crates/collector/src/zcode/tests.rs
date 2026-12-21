@@ -144,22 +144,23 @@ fn nested_subagents_roll_into_the_top_session_and_loops_stay_put() {
     assert_eq!(session("step"), "w1");
     assert_eq!(session("forked"), "s3");
     assert_eq!(session("loop"), "l1");
-    assert_eq!(session("dangling"), "gone");
+    // Missing parent keeps d1 independent until verified.
+    assert_eq!(session("dangling"), "d1");
     for id in ["nested", "step", "forked", "loop", "dangling"] {
         assert!(sink.events[&format!("zcode:{id}")].is_subagent, "{id}");
     }
     assert_eq!(sink.events["zcode:step"].cwd.as_deref(), Some("/work/flow"));
     let mut ids: Vec<_> = sink.sessions.keys().map(|(_, id)| id.as_str()).collect();
     ids.sort_unstable();
-    assert_eq!(ids, ["gone", "l1", "request:nil", "s1", "s3", "w1"]);
+    assert_eq!(ids, ["d1", "l1", "request:nil", "s1", "s3", "w1"]);
     let parent = &sink.sessions[&(Harness::Zcode, "s1".into())];
     assert_eq!(parent.title.as_deref(), Some("Repair the build"));
     assert_eq!(parent.last_active_ms, 1_700_000_009_000);
     let workflow = &sink.sessions[&(Harness::Zcode, "w1".into())];
     assert_eq!(workflow.started_ms, 1_690_000_000_000);
     assert_eq!(workflow.title.as_deref(), Some("Workflow"));
-    let dangling = &sink.sessions[&(Harness::Zcode, "gone".into())];
-    assert_eq!(dangling.title, None);
+    let dangling = &sink.sessions[&(Harness::Zcode, "d1".into())];
+    assert_eq!(dangling.title.as_deref(), Some("Dangling"));
 }
 
 #[test]
@@ -417,4 +418,116 @@ fn zcode_noop_sync_cost() {
         times[times.len() - 1],
         rewritten / times.len()
     );
+}
+
+#[test]
+fn guards_missing_cross_project_cycles_self_forks_and_supports_lazy_arrival() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, conn) = open_fixture(
+        root.path(),
+        "UPDATE session SET directory = '/work/demo' WHERE id = 's1';
+         UPDATE model_usage SET status = 'completed' WHERE status = 'running';
+         INSERT INTO session VALUES
+           ('s4', 'Nested', '/work/demo', 1700000000000, 1700000009000, 'subagent', 's2'),
+           ('d1', 'Deferred', '/work/demo', 1700000000000, 1700000001000, 'subagent', 'missing_root'),
+           ('d_bad', 'DeferredCross', '/work/demo', 1700000000000, 1700000001000, 'subagent', 'missing_other'),
+           ('x1', 'CrossProject', '/work/other_repo', 1700000000000, 1700000001000, 'subagent', 's1'),
+           ('self1', 'SelfLink', '/work/demo', 1700000000000, 1700000001000, 'subagent', 'self1'),
+           ('c1', 'CycleA', '/work/demo', 1700000000000, 1700000001000, 'subagent', 'c2'),
+           ('c2', 'CycleB', '/work/demo', 1700000000000, 1700000001000, 'subagent', 'c1');
+         INSERT INTO model_usage VALUES
+           ('u_nested', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 's4'),
+           ('u_d1', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 'd1'),
+           ('u_dbad', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 'd_bad'),
+           ('u_x1', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 'x1'),
+           ('u_self', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 'self1'),
+           ('u_cycle', 'p', 'GLM-5.3', 10, 2, 0, 0, 0, NULL, NULL, 'completed', 1700000002000, 'c1');",
+    );
+
+    let mut sink = MemorySink::default();
+    sync(&source, &mut sink);
+    assert_eq!(sink.events["zcode:u_nested"].session_id, "s1");
+    assert_eq!(sink.events["zcode:cancel"].session_id, "s3");
+    assert!(!sink.events["zcode:cancel"].is_subagent);
+    assert_eq!(sink.events["zcode:u_d1"].session_id, "d1");
+    assert_eq!(sink.events["zcode:u_dbad"].session_id, "d_bad");
+    assert_eq!(sink.events["zcode:u_x1"].session_id, "x1");
+    assert_eq!(sink.events["zcode:u_self"].session_id, "self1");
+    assert_eq!(sink.events["zcode:u_cycle"].session_id, "c1");
+    assert!(!sink
+        .sessions
+        .contains_key(&(Harness::Zcode, "missing_root".into())));
+
+    // Native subagent_roots must agree identically with batch attribution.
+    let roots = source.subagent_roots();
+    assert_eq!(roots.get("s2").map(String::as_str), Some("s1"));
+    assert_eq!(roots.get("s4").map(String::as_str), Some("s1"));
+    for rejected in ["s3", "d1", "d_bad", "x1", "self1", "c1", "c2"] {
+        assert!(
+            !roots.contains_key(rejected),
+            "unexpected root for {rejected}"
+        );
+    }
+
+    // Lazy arrival: missing_root arrives in same project -> d1 re-attributes cleanly without rescanning everything.
+    conn.execute(
+        "INSERT INTO session VALUES ('missing_root', 'Late Root', '/work/demo', 1699999999000, 1700000005000, 'interactive', NULL)",
+        [],
+    )
+    .unwrap();
+    let lazy = sync(&source, &mut sink);
+    assert_eq!(lazy.events_inserted, 0);
+    assert_eq!(sink.events["zcode:u_d1"].session_id, "missing_root");
+    assert_eq!(
+        sink.sessions[&(Harness::Zcode, "missing_root".into())]
+            .title
+            .as_deref(),
+        Some("Late Root")
+    );
+    assert_eq!(
+        source.subagent_roots().get("d1").map(String::as_str),
+        Some("missing_root")
+    );
+
+    // Lazy arrival with conflicting project -> stays independent and is rejected.
+    conn.execute(
+        "INSERT INTO session VALUES ('missing_other', 'Other Repo Root', '/work/other_repo', 1699999999000, 1700000005000, 'interactive', NULL)",
+        [],
+    )
+    .unwrap();
+    sync(&source, &mut sink);
+    assert_eq!(sink.events["zcode:u_dbad"].session_id, "d_bad");
+    assert!(!source.subagent_roots().contains_key("d_bad"));
+    // No further unresolved parents remain -> unrelated session update is a zero-event no-op.
+    conn.execute(
+        "UPDATE session SET title = 'Still Quiet' WHERE id = 's1'",
+        [],
+    )
+    .unwrap();
+    let quiet = sync(&source, &mut sink);
+    assert_eq!((quiet.files_changed, quiet.events_inserted), (0, 0));
+}
+
+#[test]
+fn detect_respects_non_default_zcode_home_without_touching_external_store() {
+    let custom = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let (expected_source, conn) = open_fixture(custom.path(), "");
+    drop(conn);
+    let before = fs::read(&expected_source.database).unwrap();
+
+    assert!(ZCodeSource::detect_with(|key| {
+        (key == "ZCODE_HOME").then(|| empty.path().as_os_str().to_os_string())
+    })
+    .is_none());
+
+    let detected = ZCodeSource::detect_with(|key| {
+        (key == "ZCODE_HOME").then(|| custom.path().as_os_str().to_os_string())
+    });
+
+    let source = detected.expect("detect() must honor non-default ZCODE_HOME");
+    assert_eq!(source.database, expected_source.database);
+    let mut sink = MemorySink::default();
+    assert_eq!(sync(&source, &mut sink).events_inserted, 4);
+    assert_eq!(fs::read(&expected_source.database).unwrap(), before);
 }

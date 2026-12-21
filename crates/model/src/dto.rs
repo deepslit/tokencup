@@ -148,6 +148,64 @@ pub struct ProjectSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub unpriced_requests: Option<u64>,
+    /// Full-range grouped-task and raw-session statistics for `/projects/:id/sessions` (`get_project` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_stats: Option<ProjectTaskStats>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectLongestItem {
+    pub harness: Harness,
+    pub session_id: String,
+    pub title: Option<String>,
+    #[ts(type = "number")]
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectActivityBucket {
+    #[ts(type = "number")]
+    pub ts_ms: i64,
+    pub tasks: u32,
+    pub sessions: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectHarnessCount {
+    pub harness: Harness,
+    pub tasks: u32,
+    pub sessions: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ProjectTaskStats {
+    pub root_tasks: u32,
+    pub raw_sessions: u32,
+    pub avg_task_duration_ms: f64,
+    pub avg_session_duration_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub longest_task: Option<ProjectLongestItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub longest_session: Option<ProjectLongestItem>,
+    #[ts(type = "number | null")]
+    pub busy_ms: Option<u64>,
+    #[ts(type = "number | null")]
+    pub awaiting_user_ms: Option<u64>,
+    #[ts(type = "number")]
+    pub bucket_ms: i64,
+    pub buckets: Vec<ProjectActivityBucket>,
+    pub by_harness_counts: Vec<ProjectHarnessCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -196,6 +254,86 @@ pub struct SessionSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub unpriced_requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_kind: Option<crate::SessionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub efforts: Option<Vec<String>>,
+    /// Total merged descendant sub-session count when `group_by_task` is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub child_count: Option<u32>,
+    /// Root session's own unmerged usage when descendants are merged into this task row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "SessionSummary")]
+    pub own: Option<Box<SessionSummary>>,
+    /// Direct child sessions in grouped task mode (recursive; each child carries its own usage).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Array<SessionSummary>")]
+    pub children: Option<Vec<SessionSummary>>,
+    /// Descendant session IDs that matched `query.search` under this root task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub matched_child_ids: Option<Vec<String>>,
+    /// Same-session agent breakdown (main vs sub-agents sharing this `session_id`,
+    /// e.g. Claude `subagents/`, Kimi `agents/<id>/wire.jsonl`, ZCode rolled-in subagents).
+    /// Distinct from `children` (which represents independent subagent sessions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_breakdown: Option<Vec<SessionAgentBreakdown>>,
+    /// Same-session sub-agent IDs that matched `query.search`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub matched_agent_ids: Option<Vec<String>>,
+}
+
+/// Per-agent usage slice within a single session whose main and sub-agent events
+/// share one `session_id`. Sums over the session's filtered unique events without
+/// duplicating charges.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SessionAgentBreakdown {
+    pub agent_id: String,
+    pub is_main: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_path: Option<String>,
+    #[ts(type = "number")]
+    pub started_ms: i64,
+    #[ts(type = "number")]
+    pub last_active_ms: i64,
+    pub cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub estimated_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub unpriced_requests: Option<u64>,
+    pub tokens: TokenCounts,
+    #[ts(type = "number")]
+    pub requests: u64,
+    pub tool_calls: u32,
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub efforts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -205,14 +343,32 @@ pub struct SessionQuery {
     pub range: Option<TimeRange>,
     pub harness: Option<Harness>,
     pub project_id: Option<String>,
-    /// Case-insensitive match on title / project / model.
+    /// Case-insensitive match on title / project / model / role / id.
     pub search: Option<String>,
     // Exact identity for a linked session, intersected with the other filters before pagination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_id: Option<String>,
+    /// Group spawned subagent sessions under their verified same-project root task before search and pagination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group_by_task: Option<bool>,
+    /// Sort order applied after grouping and search matching, before pagination (`time` default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sort: Option<SessionSort>,
     pub limit: u32,
     pub offset: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SessionSort {
+    #[default]
+    Time,
+    Cost,
+    Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -18,7 +18,7 @@ mod usage;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tokencup_model::{
     AppSettings, DeviceScope, Harness, LiveOutput, LiveStats, ProjectSuggestion, RhythmCell,
-    SessionQuery, SessionSummary, SourceStatus, SyncStatus, TimeRange,
+    SessionQuery, SessionSort, SessionSummary, SourceStatus, SyncStatus, TimeRange,
 };
 use tokencup_store::{Store, UsageFilter};
 
@@ -75,13 +75,19 @@ fn sessions_snapshot(
     if peers.iter().next().is_none() && peers.local {
         return local_sessions(ctx, query, i64::MIN, &peers);
     }
+    let sort = query.sort.unwrap_or_default();
     let wanted = limit.saturating_add(query.offset);
-    let mut rows = peer_sessions(ctx, query, &peers, wanted)?;
+    let peer_cap = if sort == SessionSort::Time {
+        wanted
+    } else {
+        u32::MAX
+    };
+    let mut rows = peer_sessions(ctx, query, &peers, peer_cap)?;
     if peers.local {
         // Local rows older than the last peer row that could make the page
-        // cannot contribute. Retain timestamp ties for the final ordering.
-        let floor = if rows.len() >= wanted as usize {
-            rows.select_nth_unstable_by(wanted as usize - 1, compare_sessions)
+        // cannot contribute when sorted by descending activity time.
+        let floor = if sort == SessionSort::Time && rows.len() >= wanted as usize {
+            rows.select_nth_unstable_by(wanted as usize - 1, |a, b| compare_sessions(a, b, sort))
                 .1
                 .last_active_ms
         } else {
@@ -98,7 +104,7 @@ fn sessions_snapshot(
             &peers,
         )?);
     }
-    rows.sort_unstable_by(compare_sessions);
+    rows.sort_unstable_by(|a, b| compare_sessions(a, b, sort));
     Ok(rows
         .into_iter()
         .skip(query.offset as usize)
@@ -106,7 +112,7 @@ fn sessions_snapshot(
         .collect())
 }
 
-fn peer_sessions(
+pub(crate) fn peer_sessions(
     ctx: &Ctx<'_>,
     query: &SessionQuery,
     peers: &peers::Peers,
@@ -194,6 +200,17 @@ fn peer_sessions(
                 awaiting_user_ms: None,
                 device_id: Some(id.to_owned()),
                 imported_from: None,
+                parent_session_id: None,
+                agent_role: None,
+                agent_path: None,
+                session_kind: None,
+                efforts: None,
+                child_count: None,
+                own: None,
+                children: None,
+                matched_child_ids: None,
+                agent_breakdown: None,
+                matched_agent_ids: None,
             });
             matched += 1;
             if matched == wanted {
@@ -204,11 +221,30 @@ fn peer_sessions(
     Ok(rows)
 }
 
-fn compare_sessions(a: &SessionSummary, b: &SessionSummary) -> std::cmp::Ordering {
-    b.last_active_ms
-        .cmp(&a.last_active_ms)
-        .then_with(|| a.harness.as_str().cmp(b.harness.as_str()))
-        .then_with(|| a.session_id.cmp(&b.session_id))
+fn compare_sessions(
+    a: &SessionSummary,
+    b: &SessionSummary,
+    sort: SessionSort,
+) -> std::cmp::Ordering {
+    let span = |s: &SessionSummary| s.last_active_ms.saturating_sub(s.started_ms).max(0);
+    match sort {
+        SessionSort::Time => b
+            .last_active_ms
+            .cmp(&a.last_active_ms)
+            .then_with(|| a.harness.as_str().cmp(b.harness.as_str()))
+            .then_with(|| a.session_id.cmp(&b.session_id)),
+        SessionSort::Cost => b
+            .cost_usd
+            .total_cmp(&a.cost_usd)
+            .then_with(|| b.last_active_ms.cmp(&a.last_active_ms))
+            .then_with(|| a.harness.as_str().cmp(b.harness.as_str()))
+            .then_with(|| a.session_id.cmp(&b.session_id)),
+        SessionSort::Duration => span(b)
+            .cmp(&span(a))
+            .then_with(|| b.last_active_ms.cmp(&a.last_active_ms))
+            .then_with(|| a.harness.as_str().cmp(b.harness.as_str()))
+            .then_with(|| a.session_id.cmp(&b.session_id)),
+    }
 }
 
 fn local_sessions(
@@ -257,6 +293,19 @@ fn session_summary(row: tokencup_store::SessionRow) -> SessionSummary {
         awaiting_user_ms: row.awaiting_user_ms,
         device_id: None,
         imported_from: row.imported_from,
+        parent_session_id: row.parent_session_id,
+        agent_role: row.agent_role,
+        agent_path: row.agent_path,
+        session_kind: row.session_kind,
+        efforts: (!row.efforts.is_empty()).then_some(row.efforts),
+        child_count: row.child_count,
+        own: row.own.map(|o| Box::new(session_summary(*o))),
+        children: row
+            .children
+            .map(|kids| kids.into_iter().map(session_summary).collect()),
+        matched_child_ids: row.matched_child_ids,
+        agent_breakdown: row.agent_breakdown,
+        matched_agent_ids: row.matched_agent_ids,
     }
 }
 
@@ -366,6 +415,17 @@ fn attributed_peer_sessions(
                 awaiting_user_ms: None,
                 device_id: Some(id.into()),
                 imported_from: None,
+                parent_session_id: None,
+                agent_role: None,
+                agent_path: None,
+                session_kind: None,
+                efforts: None,
+                child_count: None,
+                own: None,
+                children: None,
+                matched_child_ids: None,
+                agent_breakdown: None,
+                matched_agent_ids: None,
             })
         })
         .collect())

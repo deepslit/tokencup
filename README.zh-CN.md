@@ -9,7 +9,7 @@
 AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼看清。<br>
 支持 Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。
 
-**安装包 8.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
+**Windows 安装包（v0.1.9）12.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS 预览版](https://img.shields.io/badge/macOS-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=apple) ![Linux 预览版](https://img.shields.io/badge/Linux-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -48,16 +48,18 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 用量工具要整天陪着 AI 一起运行，就不该抢它们的资源。Tokencup 的后台用 Rust 编写，只读取日志里新增的部分。界面使用 Windows 自带的网页组件，安装包里不用再塞一个浏览器。
 
-![Tokencup 与另外四个用量工具的对比。安装包：Tokencup 8.7 MB，cc-switch 21.9，TokenTracker 84.0，Token Monitor 122.0，CodeBurn 129.8。空闲时的内存：Tokencup 51 MB，cc-switch 60，Token Monitor 85，CodeBurn 150，TokenTracker 234。空闲时占单个核心：Tokencup 0.1%，Token Monitor 0.4%，cc-switch 1.3%，CodeBurn 1.6%，TokenTracker 11.5%。12 个会话同时写入时：cc-switch 1.3%，每 10 分钟读一次；CodeBurn 3.0%，每分钟读一次；Tokencup 3.1%，5 秒内读到；Token Monitor 9.1%，几秒内读到；TokenTracker 11.0%，每 5 分钟读一次。Tokencup 查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。](docs/images/performance-zh.webp)
+下图和表格使用的是 Windows 版 Tokencup v0.1.0。各平台当前安装包大小见[最新发布页](https://github.com/deepslit/tokencup/releases/latest)。
 
-五个软件在同样的机器上读同一份日志。Tokencup 的安装包最小，空闲时占用的 CPU 和内存也最少。12 个会话同时写入时，cc-switch 的 CPU 和内存更低，不过它每 10 分钟才读一次新用量，Tokencup 5 秒内就能显示。CodeBurn 的 CPU 和 Tokencup 差不多，每分钟读一次。
+![Tokencup 与另外四个用量工具的对比。安装包：Tokencup v0.1.0 8.7 MB，cc-switch 21.9，TokenTracker 84.0，Token Monitor 122.0，CodeBurn 129.8。空闲时的内存：Tokencup 51 MB，cc-switch 60，Token Monitor 85，CodeBurn 150，TokenTracker 234。空闲时占单个核心：Tokencup 0.1%，Token Monitor 0.4%，cc-switch 1.3%，CodeBurn 1.6%，TokenTracker 11.5%。12 个会话同时写入时：cc-switch 1.3%，每 10 分钟读一次；CodeBurn 3.0%，每分钟读一次；Tokencup 3.1%，5 秒内读到；Token Monitor 9.1%，几秒内读到；TokenTracker 11.0%，每 5 分钟读一次。Tokencup 查询 30 天总览用 8 毫秒，终端状态栏用 29 毫秒。](docs/images/performance-zh.webp)
+
+五个软件在同样的机器上读同一份日志。这次测试中，Tokencup 的安装包最小，空闲时占用的 CPU 和内存也最少。12 个会话同时写入时，cc-switch 的 CPU 和内存更低，不过它每 10 分钟才读一次新用量，Tokencup 5 秒内就能显示。CodeBurn 的 CPU 和 Tokencup 差不多，每分钟读一次。
 
 看板和浮窗都关掉后，网页组件会退出，Tokencup 继续在托盘里运行。
 
 <details>
 <summary><b>完整结果和测法</b></summary>
 
-| | Tokencup | cc-switch | CodeBurn | Token Monitor | TokenTracker |
+| | Tokencup v0.1.0 | cc-switch | CodeBurn | Token Monitor | TokenTracker |
 |---|--:|--:|--:|--:|--:|
 | 安装包，MB | **8.7** | 21.9 | 129.8 | 122.0 | 84.0 |
 | 安装后，MB | **26** | 57 | 427 | 365 | 313 |
@@ -125,11 +127,13 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 ## 安装
 
-**Windows 10 / 11（x64）：** 从 [Releases](https://github.com/deepslit/tokencup/releases) 下载安装包，国内用户也可以从 [Gitee](https://gitee.com/deepslit/tokencup/releases) 下载。安装包还没有代码签名，Windows SmartScreen 会弹出提醒。如果页面上还没有版本，请先从源码构建。
+以下为 v0.1.9 的安装包。也可以在[官网](https://tokencup.seekseed.site/#download)选择可用的国内镜像。
 
-**macOS（Apple 芯片和 Intel），预览版：** 从 [Releases](https://github.com/deepslit/tokencup/releases) 或 [Gitee](https://gitee.com/deepslit/tokencup/releases) 下载 `.dmg`。它没有 Apple 的签名，第一次打开要在“系统设置 → 隐私与安全性”里点“仍要打开”。见[在 macOS 上安装](docs/INSTALL-macOS.md)（英文）。
+**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe)（12.7 MB），也可从 [Gitee 国内镜像](https://gitee.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) 下载。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
 
-**Linux（x86_64），预览版：** 下载 AppImage，Debian 和 Ubuntu 也可以用 `.deb`。AppImage 需要 `libfuse2`，能自动更新；deb 不能。见[在 Linux 上安装](docs/INSTALL-linux.md)（英文）。
+**macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg)（31.8 MB）。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
+
+**Linux（x86_64，预览版）**　[下载 AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage)（92.4 MB） 或 [下载 Debian / Ubuntu 的 .deb](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb)（19.0 MB）。AppImage 需要 `libfuse2`，支持应用内更新，`.deb` 需手动更新。详见 [Linux 安装说明](docs/INSTALL-linux.md)（英文）。
 
 预览版的意思是：自动测试在这两个系统上都通过了，但还没有人在上面日常使用过。欢迎[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
 

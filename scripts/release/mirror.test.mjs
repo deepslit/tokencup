@@ -57,6 +57,24 @@ async function fake(t) {
     if (!api) {
       // Everything outside the Gitee API is public, so it must not see the token.
       assert.ok(!request.headers.authorization && !body.includes(token));
+      if (path === "/repos/deepslit/tokencup/releases") {
+        const page = Number(url.searchParams.get("page"));
+        return send(200, [...state.github].slice((page - 1) * 100, page * 100).map(([tag, files]) => ({
+          tag_name: tag, draft: false, prerelease: false, ...state.historyFlags?.[tag],
+          assets: [...files].map(([name, data]) => ({
+            name, state: "uploaded", size: data.length,
+            digest: "sha256:" + createHash("sha256").update(data).digest("hex"),
+          })),
+        })));
+      }
+      if (path === "/gitee/deepslit/tokencup/raw/master/latest.json") {
+        response.writeHead(302, { Location: "/public/latest.json" });
+        response.end();
+        return;
+      }
+      if (path === "/public/latest.json") {
+        return send(200, Buffer.from(state.publicFeed ?? state.files.get("latest.json") ?? "{}"));
+      }
       const info = path.match(/^\/repos\/deepslit\/tokencup\/releases\/(?:latest|tags\/(.+))$/);
       if (info) {
         const tag = info[1] ?? [...state.github.keys()].at(-1);
@@ -87,7 +105,7 @@ async function fake(t) {
       return send(201, {});
     }
     if (api === "/releases") {
-      if (!form) return send(200, state.releases.map(({ id, tag_name }) => ({ id, tag_name })));
+      if (!form) return send(200, state.releases.map(({ id, tag_name, prerelease, draft }) => ({ id, tag_name, prerelease, draft })));
       assert.equal(form.get("target_commitish"), "master");
       state.releases.push({ id: ++id, tag_name: form.get("tag_name"), attached: [] });
       return send(201, state.releases.at(-1));
@@ -109,6 +127,103 @@ async function fake(t) {
     host: { github: base, githubApi: base, gitee: base + "/gitee" }, ...options });
   return { state, run, lines, writes: () => state.log.filter(call => /^(POST|PUT|DELETE)/.test(call)) };
 }
+
+function prior(state, version, id) {
+  const files = release(version);
+  const tag = "v" + version;
+  state.github.set(tag, files);
+  const item = { id, tag_name: tag, attached: mirroredNames(version).map((name, i) => ({
+    id: id * 10 + i, name, data: files.get(name), size: files.get(name).length,
+  })) };
+  state.releases.push(item);
+  return item;
+}
+
+test("retention keeps three stable versions, tags, notes and unrelated attachments", async t => {
+  const { state, run, writes } = await fake(t);
+  const old = prior(state, "0.1.7", 21);
+  const extra = { id: 218, name: "notes.txt", size: 2, data: "OK" };
+  old.attached.push(extra);
+  const kept = [prior(state, "0.1.9", 23), prior(state, "0.1.8", 22)];
+  const preview = prior(state, "0.1.11", 24);
+  const draft = prior(state, "0.1.12", 25);
+  state.historyFlags = { "v0.1.11": { prerelease: true }, "v0.1.12": { draft: true } };
+  state.github.set("v0.1.10", release("0.1.10"));
+  await run({ tag: "v0.1.10" });
+  assert.deepEqual(old.attached, [extra]);
+  for (const item of [...kept, preview, draft]) assert.equal(item.attached.length, 5);
+  assert.equal(state.releases.length, 6);
+  const deletes = writes().filter(call => call.startsWith("DELETE"));
+  assert.equal(deletes.length, 5);
+  assert.ok(deletes.every(call => call.includes("/releases/21/attach_files/")));
+  const readback = state.log.indexOf("GET /public/latest.json");
+  assert.ok(readback >= 0 && state.log.indexOf(deletes[0]) > readback);
+  const before = writes().length;
+  await run({ tag: "v0.1.10" });
+  assert.equal(writes().length, before);
+});
+
+test("cleanup refuses a stale public feed or mismatched archive before the first delete", async t => {
+  const { state, run, writes } = await fake(t);
+  const old = prior(state, "1.0.0", 31);
+  prior(state, "1.0.1", 32);
+  prior(state, "1.0.2", 33);
+  state.github.set("v1.0.3", release("1.0.3"));
+  state.publicFeed = "{}";
+  await assert.rejects(run({}), /not yet public/);
+  state.publicFeed = null;
+  const last = old.attached.at(-1);
+  last.data = Buffer.alloc(last.size);
+  await assert.rejects(run({}), /unverified Gitee attachment/);
+  state.github.get("v1.0.0").delete(last.name);
+  await assert.rejects(run({}), /No verified GitHub copy/);
+  assert.equal(old.attached.length, 5);
+  assert.ok(!writes().some(call => call.startsWith("DELETE")));
+});
+
+test("a failed mirror or an older dispatch never expires historical files", async t => {
+  const { state, run, writes } = await fake(t);
+  const old = prior(state, "2.0.0", 41);
+  prior(state, "2.0.1", 42);
+  prior(state, "2.0.2", 43);
+  state.github.set("v2.0.3", release("2.0.3"));
+  state.breakOn = "POST /gitee/api/v5/repos/deepslit/tokencup/contents/latest.json";
+  await assert.rejects(run({}), /broken/);
+  state.breakOn = null;
+  state.github.set("v2.0.4", release("2.0.4"));
+  await run({ tag: "v2.0.3" });
+  assert.equal(old.attached.length, 5);
+  assert.ok(!writes().some(call => call.startsWith("DELETE")));
+});
+
+test("a cleanup retry only removes remaining expired attachments", async t => {
+  const { state, run } = await fake(t);
+  const old = prior(state, "3.0.0", 51);
+  prior(state, "3.0.1", 52);
+  prior(state, "3.0.2", 53);
+  state.github.set("v3.0.3", release("3.0.3"));
+  state.breakOn = "DELETE /gitee/api/v5/repos/deepslit/tokencup/releases/51/attach_files/512";
+  await assert.rejects(run({}), /broken/);
+  assert.equal(old.attached.length, 3);
+  assert.equal(JSON.parse(state.files.get("latest.json")).version, "3.0.3");
+  state.breakOn = null;
+  await run({});
+  assert.equal(old.attached.length, 0);
+});
+
+test("cleanup paginates GitHub history and keeps all packages outside stable release names", async t => {
+  const { state, run } = await fake(t);
+  const old = prior(state, "0.2.0", 61);
+  for (let i = 0; i < 100; i++) state.github.set("snapshot-" + i, new Map());
+  prior(state, "0.2.1", 62);
+  prior(state, "0.2.2", 63);
+  state.github.set("v0.2.3", release("0.2.3"));
+  const unrelated = { id: 64, tag_name: "nightly", attached: old.attached.map(file => ({ ...file, id: file.id + 30 })) };
+  state.releases.push(unrelated);
+  await run({});
+  assert.equal(old.attached.length, 0);
+  assert.equal(unrelated.attached.length, 5);
+});
 
 test("mirror a published release, then do nothing when it runs again", async t => {
   const { state, run, lines, writes } = await fake(t);

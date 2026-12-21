@@ -115,160 +115,170 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if batch.reset
-            || !batch.turns.is_empty()
-            || !batch.tools.is_empty()
-            || !batch.facts.is_empty()
-        {
-            crate::wrapped::advance_capture_revision(&tx)?;
-        }
-        let harness = harness.as_str();
-        if batch.reset {
-            for sql in [
-                "DELETE FROM captured_turns WHERE harness = ? AND session_id = ? AND source_id = ?",
-                "DELETE FROM captured_tools WHERE harness = ? AND session_id = ? AND source_id = ?",
-                "DELETE FROM captured_session_facts WHERE harness = ? AND session_id = ? AND source_id = ?",
-            ] {
-                tx.prepare_cached(sql)?.execute(params![harness, session, source])?;
-            }
-        }
-        // An upgrade replay must not resurrect turn/tool detail from pruned sessions.
-        let first: Option<i64> = if retained && (!batch.turns.is_empty() || !batch.tools.is_empty())
-        {
-            tx.prepare_cached(
-                "SELECT MIN(first_ms) FROM read_sessions_hours WHERE harness = ? AND session_id = ?",
-            )?.query_row(params![harness, session], |row| row.get(0))?
-        } else {
-            Some(i64::MIN)
-        };
-        if let Some(first) = first {
-            let mut turns = tx.prepare_cached(
-                "INSERT INTO captured_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT DO UPDATE SET started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
-                 prompts = excluded.prompts, prompt_chars = excluded.prompt_chars,
-                 generation_ms = excluded.generation_ms, tool_ms = excluded.tool_ms, other_ms = excluded.other_ms,
-                 model_calls = excluded.model_calls, tool_calls = excluded.tool_calls, outcome = excluded.outcome\n                 WHERE excluded.ended_ms >= captured_turns.ended_ms"
-            )?;
-            let mut seen_turns = HashSet::new();
-            for turn in batch
-                .turns
-                .into_iter()
-                .rev()
-                .filter(|turn| turn.ended_ms >= first)
-            {
-                if !seen_turns.insert(turn.id.clone()) {
-                    continue;
-                }
-                let outcome = match turn.outcome {
-                    TurnOutcome::Completed => "completed",
-                    TurnOutcome::Interrupted => "interrupted",
-                    TurnOutcome::Error => "error",
-                };
-                turns.execute(params![
-                    harness,
-                    session,
-                    source,
-                    turn.id,
-                    turn.started_ms,
-                    turn.ended_ms,
-                    turn.prompts,
-                    turn.prompt_chars,
-                    turn.generation_ms,
-                    turn.tool_ms,
-                    turn.other_ms,
-                    turn.model_calls,
-                    turn.tool_calls,
-                    outcome
-                ])?;
-            }
-            if !batch.tools.is_empty() {
-                let mut tools = tx.prepare_cached(
-                    "INSERT INTO captured_tools VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT DO UPDATE SET turn_id = excluded.turn_id, name = excluded.name,
-                     started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
-                     success = excluded.success, command = excluded.command
-                     WHERE captured_tools.ended_ms IS NULL OR excluded.ended_ms >= captured_tools.ended_ms",
-                )?;
-                let mut clear = tx.prepare_cached(
-                    "DELETE FROM captured_edits WHERE harness = ? AND session_id = ? AND source_id = ? AND tool_id = ?",
-                )?;
-                let mut edits = tx.prepare_cached(
-                    "INSERT INTO captured_edits VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT DO UPDATE SET extension = excluded.extension,
-                       lines_added = lines_added + excluded.lines_added,
-                       lines_removed = lines_removed + excluded.lines_removed",
-                )?;
-                let mut seen_tools = HashSet::new();
-                for tool in batch
-                    .tools
-                    .into_iter()
-                    .rev()
-                    .filter(|tool| tool.ended_ms.unwrap_or(tool.started_ms) >= first)
-                {
-                    if !seen_tools.insert(tool.id.clone()) {
-                        continue;
-                    }
-                    tools.execute(params![
-                        harness,
-                        session,
-                        source,
-                        tool.id,
-                        tool.turn_id,
-                        tool.name,
-                        tool.started_ms,
-                        tool.ended_ms,
-                        tool.success,
-                        tool.command
-                    ])?;
-                    if !tool.edits.is_empty()
-                        || matches!(tool.name.as_str(), "Edit" | "Write" | "apply_patch")
-                    {
-                        clear.execute(params![harness, session, source, tool.id])?;
-                    }
-                    for edit in tool.edits {
-                        edits.execute(params![
-                            harness,
-                            session,
-                            source,
-                            tool.id,
-                            edit.path,
-                            edit.extension,
-                            edit.added,
-                            edit.removed
-                        ])?;
-                    }
-                }
-            }
-        }
-        if !batch.facts.is_empty() {
-            let mut facts = tx.prepare_cached(
-                "INSERT INTO captured_session_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT DO UPDATE SET ts_ms = excluded.ts_ms, kind = excluded.kind, trigger = excluded.trigger,
-                     duration_ms = excluded.duration_ms",
-            )?;
-            for fact in batch.facts {
-                let kind = match fact.kind {
-                    SessionFactKind::Compaction => "compaction",
-                    SessionFactKind::SubagentSpawn => "subagent_spawn",
-                    SessionFactKind::Resume => "resume",
-                    SessionFactKind::Fork => "fork",
-                };
-                facts.execute(params![
-                    harness,
-                    session,
-                    source,
-                    fact.id,
-                    fact.ts_ms,
-                    kind,
-                    fact.trigger,
-                    fact.duration_ms
-                ])?;
-            }
-        }
+        write_capture_conn(&tx, harness, session, source, batch, retained)?;
         checkpoint(&tx)?;
         tx.commit()?;
         Ok(())
     }
+}
+
+pub(crate) fn write_capture_conn(
+    tx: &rusqlite::Connection,
+    harness: Harness,
+    session: &str,
+    source: &str,
+    batch: CaptureBatch,
+    retained: bool,
+) -> StoreResult<()> {
+    if batch.reset || !batch.turns.is_empty() || !batch.tools.is_empty() || !batch.facts.is_empty()
+    {
+        crate::wrapped::advance_capture_revision(tx)?;
+    }
+    let harness = harness.as_str();
+    if batch.reset {
+        for sql in [
+            "DELETE FROM captured_turns WHERE harness = ? AND session_id = ? AND source_id = ?",
+            "DELETE FROM captured_tools WHERE harness = ? AND session_id = ? AND source_id = ?",
+            "DELETE FROM captured_session_facts WHERE harness = ? AND session_id = ? AND source_id = ?",
+        ] {
+            tx.prepare_cached(sql)?
+                .execute(params![harness, session, source])?;
+        }
+    }
+    // An upgrade replay must not resurrect turn/tool detail from pruned sessions.
+    let first: Option<i64> = if retained && (!batch.turns.is_empty() || !batch.tools.is_empty()) {
+        tx.prepare_cached(
+            "SELECT MIN(first_ms) FROM read_sessions_hours WHERE harness = ? AND session_id = ?",
+        )?
+        .query_row(params![harness, session], |row| row.get(0))?
+    } else {
+        Some(i64::MIN)
+    };
+    if let Some(first) = first {
+        let mut turns = tx.prepare_cached(
+            "INSERT INTO captured_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO UPDATE SET started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
+             prompts = excluded.prompts, prompt_chars = excluded.prompt_chars,
+             generation_ms = excluded.generation_ms, tool_ms = excluded.tool_ms, other_ms = excluded.other_ms,
+             model_calls = excluded.model_calls, tool_calls = excluded.tool_calls, outcome = excluded.outcome\n             WHERE excluded.ended_ms >= captured_turns.ended_ms",
+        )?;
+        let mut seen_turns = HashSet::new();
+        for turn in batch
+            .turns
+            .into_iter()
+            .rev()
+            .filter(|turn| turn.ended_ms >= first)
+        {
+            if !seen_turns.insert(turn.id.clone()) {
+                continue;
+            }
+            let outcome = match turn.outcome {
+                TurnOutcome::Completed => "completed",
+                TurnOutcome::Interrupted => "interrupted",
+                TurnOutcome::Error => "error",
+            };
+            turns.execute(params![
+                harness,
+                session,
+                source,
+                turn.id,
+                turn.started_ms,
+                turn.ended_ms,
+                turn.prompts,
+                turn.prompt_chars,
+                turn.generation_ms,
+                turn.tool_ms,
+                turn.other_ms,
+                turn.model_calls,
+                turn.tool_calls,
+                outcome
+            ])?;
+        }
+        if !batch.tools.is_empty() {
+            let mut tools = tx.prepare_cached(
+                "INSERT INTO captured_tools VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT DO UPDATE SET turn_id = excluded.turn_id, name = excluded.name,
+                 started_ms = excluded.started_ms, ended_ms = excluded.ended_ms,
+                 success = excluded.success, command = excluded.command
+                 WHERE captured_tools.ended_ms IS NULL OR excluded.ended_ms >= captured_tools.ended_ms",
+            )?;
+            let mut clear = tx.prepare_cached(
+                "DELETE FROM captured_edits WHERE harness = ? AND session_id = ? AND source_id = ? AND tool_id = ?",
+            )?;
+            let mut edits = tx.prepare_cached(
+                "INSERT INTO captured_edits VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT DO UPDATE SET extension = excluded.extension,
+                   lines_added = lines_added + excluded.lines_added,
+                   lines_removed = lines_removed + excluded.lines_removed",
+            )?;
+            let mut seen_tools = HashSet::new();
+            for tool in batch
+                .tools
+                .into_iter()
+                .rev()
+                .filter(|tool| tool.ended_ms.unwrap_or(tool.started_ms) >= first)
+            {
+                if !seen_tools.insert(tool.id.clone()) {
+                    continue;
+                }
+                tools.execute(params![
+                    harness,
+                    session,
+                    source,
+                    tool.id,
+                    tool.turn_id,
+                    tool.name,
+                    tool.started_ms,
+                    tool.ended_ms,
+                    tool.success,
+                    tool.command
+                ])?;
+                if !tool.edits.is_empty()
+                    || matches!(tool.name.as_str(), "Edit" | "Write" | "apply_patch")
+                {
+                    clear.execute(params![harness, session, source, tool.id])?;
+                }
+                for edit in tool.edits {
+                    edits.execute(params![
+                        harness,
+                        session,
+                        source,
+                        tool.id,
+                        edit.path,
+                        edit.extension,
+                        edit.added,
+                        edit.removed
+                    ])?;
+                }
+            }
+        }
+    }
+    if !batch.facts.is_empty() {
+        let mut facts = tx.prepare_cached(
+            "INSERT INTO captured_session_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT DO UPDATE SET ts_ms = excluded.ts_ms, kind = excluded.kind, trigger = excluded.trigger,
+                 duration_ms = excluded.duration_ms",
+        )?;
+        for fact in batch.facts {
+            let kind = match fact.kind {
+                SessionFactKind::Compaction => "compaction",
+                SessionFactKind::SubagentSpawn => "subagent_spawn",
+                SessionFactKind::Resume => "resume",
+                SessionFactKind::Fork => "fork",
+            };
+            facts.execute(params![
+                harness,
+                session,
+                source,
+                fact.id,
+                fact.ts_ms,
+                kind,
+                fact.trigger,
+                fact.duration_ms
+            ])?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

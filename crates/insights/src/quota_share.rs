@@ -36,7 +36,8 @@ const RESET_TOLERANCE_MS: i64 = 2 * 60_000;
 /// a vendor's rounding of the same one.
 const WINDOW_SHIFT_MS: i64 = 30 * 60_000;
 const CURSOR: &str = "quota_rate:cursor";
-const CURSOR_VERSION: u32 = 3;
+// Replay old snapshots once to remove rises from temporary undated zeroes.
+const CURSOR_VERSION: u32 = 6;
 /// 2 gives accelerated Codex requests their own weight.
 const FIT_VERSION: u32 = 2;
 const EVIDENCE_VERSION: u32 = 1;
@@ -109,21 +110,29 @@ impl Reading {
         let known_reset = self
             .reset_ms
             .filter(|reset| *reset > self.last_ms && *reset <= at && !same_reset && !unstarted);
-        // The vendor can also start a new window before the old deadline: the
-        // deadline jumps later and the new window began after the last reading.
-        // Usage then counts from zero at that start, even when it went up, or
-        // the gap's spending in the old window lands on the new window's rise.
-        let restarted = !same_reset
-            && !unstarted
-            && self
-                .reset_ms
-                .zip(point.resets_at_ms)
-                .is_some_and(|(current, incoming)| {
-                    incoming.saturating_sub(current) > WINDOW_SHIFT_MS
-                })
-            && self.reset_boundary(at, point, None).is_some();
-        // The vendor can revise consumption downward inside the same window.
-        let reset = (used < self.used && !same_reset) || known_reset.is_some() || restarted;
+        // Two resets can be minutes apart. A new start strictly between
+        // samples of an active window is stronger evidence than a deadline
+        // shift alone. Allow for clock rounding at the previous observation.
+        let shifted = self
+            .reset_ms
+            .zip(point.resets_at_ms)
+            .is_some_and(|(old, new)| new.saturating_sub(old) > WINDOW_SHIFT_MS);
+        let new_start = self.reported_start(at, point);
+        let restarted = !unstarted
+            && !same_reset
+            && new_start.is_some_and(|start| {
+                shifted
+                    || (self.used == 0.0 && self.reset_ms.is_none())
+                    || (self.used > 0.0
+                        && self.reset_ms.is_some()
+                        && start.saturating_sub(self.last_ms) > RESET_TOLERANCE_MS)
+            });
+        // Keep the high-water mark through partial refunds, even when a
+        // deadline is missing or rounded differently by a second source.
+        // A dated new start still wins, including short, early restarts.
+        let drop_reset =
+            used < self.used && !same_reset && (used == 0.0 || new_start.is_some() || shifted);
+        let reset = drop_reset || known_reset.is_some() || restarted;
         Observation::Accepted { reset, known_reset }
     }
 
@@ -138,17 +147,10 @@ impl Reading {
         self.reset_ms = point.resets_at_ms.or(self.reset_ms.filter(|_| !reset));
     }
 
-    fn reset_boundary(
-        &self,
-        at: i64,
-        point: &QuotaWindow,
-        known_reset: Option<i64>,
-    ) -> Option<i64> {
-        known_reset.or_else(|| {
-            let length = i64::from(point.window_minutes?) * 60_000;
-            let start = point.resets_at_ms?.saturating_sub(length);
-            (start > self.last_ms && start <= at).then_some(start)
-        })
+    fn reported_start(&self, at: i64, point: &QuotaWindow) -> Option<i64> {
+        let length = i64::from(point.window_minutes.filter(|m| *m > 0)?) * 60_000;
+        let start = point.resets_at_ms?.saturating_sub(length);
+        (start > self.last_ms && start <= at).then_some(start)
     }
 }
 
@@ -299,6 +301,15 @@ struct Pool {
     pending: BTreeSet<String>,
     #[serde(default)]
     separate_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_zero: Option<WindowBaseline>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct WindowBaseline {
+    reading: Reading,
+    window_start: i64,
+    increase_ms: i64,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -417,6 +428,54 @@ impl Pool {
         departed_unknown: &mut BTreeSet<PlanKey>,
     ) -> StoreResult<bool> {
         let different_plan = plan.is_some_and(|plan| plan != self.plan());
+        let previous_used = self.reading.last_used;
+        let previous_reset = self.reading.reset_ms;
+        if at < self.reading.last_ms {
+            return Ok(false);
+        }
+        if different_plan {
+            self.before_zero = None;
+        } else if let Some(old) = &self.before_zero {
+            let restore = match (old.reading.reset_ms, point.resets_at_ms) {
+                // A percentage without a deadline can belong to either
+                // window. Show it, but wait for a dated sample to train.
+                (Some(end), None) if at < end => {
+                    self.reading.last_ms = at;
+                    self.reading.last_used = Some(point.used_percent);
+                    return Ok(previous_used != self.reading.last_used);
+                }
+                (None, None) if point.used_percent == 0.0 => {
+                    self.reading.last_ms = at;
+                    return Ok(false);
+                }
+                // When the original deadline is unknown, a rebound alone
+                // cannot establish a second window of consumption.
+                (None, _) => {
+                    point.used_percent >= old.reading.used
+                        && old.reading.reported_start(at, point).is_none()
+                }
+                // A lagging source can still report an even older week
+                // while the current window is unresolved.
+                (Some(end), Some(incoming))
+                    if end.saturating_sub(incoming) > RESET_TOLERANCE_MS =>
+                {
+                    return Ok(false);
+                }
+                (Some(end), Some(incoming)) => {
+                    end.abs_diff(incoming) <= RESET_TOLERANCE_MS as u64
+                        || (end > at
+                            && incoming.saturating_sub(end) <= WINDOW_SHIFT_MS
+                            && old.reading.reported_start(at, point).is_none())
+                }
+                (Some(_), None) => false,
+            };
+            if restore {
+                self.reading = old.reading.clone();
+                self.window_start = old.window_start;
+                self.increase_ms = old.increase_ms;
+            }
+            self.before_zero = None;
+        }
         // An identical percent/reset can still announce a different plan.
         let (reset, known_reset) = match self.reading.classify(at, point) {
             Observation::Duplicate if different_plan && at >= self.reading.last_ms => (false, None),
@@ -448,15 +507,36 @@ impl Pool {
         }
 
         if reset {
-            if let Some(window) = known_reset.and_then(|_| self.expired_window(at)) {
+            // Any vendor can temporarily return zero without a deadline.
+            // Keep the high-water mark across batches in case it rebounds.
+            if !different_plan
+                && point.used_percent == 0.0
+                && point.resets_at_ms.is_none()
+                && self.reading.reset_ms.is_none_or(|end| end > at)
+            {
+                self.before_zero = Some(WindowBaseline {
+                    reading: self.reading.clone(),
+                    window_start: self.window_start,
+                    increase_ms: self.increase_ms,
+                });
+            }
+            // While offline we may have passed a deadline that a reset
+            // already replaced. Do not close the old window over new usage.
+            let boundary = match (known_reset, self.reading.reported_start(at, point)) {
+                (Some(end), Some(start)) if end.abs_diff(start) <= RESET_TOLERANCE_MS as u64 => {
+                    Some(end)
+                }
+                (old, start) => start.or(old),
+            };
+            if let Some(window) = known_reset
+                .filter(|end| boundary.is_some_and(|start| start >= *end))
+                .and_then(|_| self.expired_window(at))
+            {
                 store.record_quota_rate_closed_window(&self.id, window)?;
             }
-            let boundary = self.reading.reset_boundary(at, point, known_reset);
             self.window_start = boundary.unwrap_or(at);
             self.increase_ms = boundary.map_or(at, |start| start.saturating_sub(1));
         }
-        let previous_used = self.reading.last_used;
-        let previous_reset = self.reading.reset_ms;
         let baseline = if reset { 0.0 } else { self.reading.used };
         let from = self.increase_ms.saturating_add(1);
         if point.used_percent > baseline {
@@ -644,7 +724,10 @@ fn observe_snapshot(
     let mut changed = false;
     for point in &snapshot.windows {
         let scope = point.scope.as_deref().filter(|scope| !scope.is_empty());
+        // A delayed response may describe a window that already expired
+        // at collection time. Never apply it to a more recent window.
         if !(0.0..=100.0).contains(&point.used_percent)
+            || point.resets_at_ms.is_some_and(|end| end <= at)
             || (snapshot.harness == Harness::Antigravity
                 && !matches!(scope, Some("Gemini" | "Claude and GPT")))
         {
@@ -699,6 +782,7 @@ fn observe_snapshot(
                     }],
                     pending: BTreeSet::new(),
                     separate_unknown: false,
+                    before_zero: None,
                 },
             );
             changed = true;

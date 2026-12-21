@@ -1,9 +1,9 @@
 // Portions derived from cc-switch (https://github.com/farion1231/cc-switch),
 // Copyright (c) 2025 Jason Young, MIT License. See THIRD_PARTY_NOTICES.md.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokencup_model::{
@@ -22,6 +22,7 @@ pub(super) struct Layout {
     session: &'static str,
     message: &'static str,
     message_kind: &'static str,
+    message_seq: &'static str,
     part: Option<&'static str>,
     part_kind: &'static str,
     part_updated: &'static str,
@@ -29,6 +30,12 @@ pub(super) struct Layout {
     part_created: &'static str,
     parent: &'static str,
     branch: &'static str,
+    project_id: &'static str,
+    agent: &'static str,
+    fork_session: &'static str,
+    fork_boundary: &'static str,
+    fork_message: &'static str,
+    fork_seq: &'static str,
 }
 
 impl Layout {
@@ -42,7 +49,8 @@ impl Layout {
         .enumerate()
         {
             let session_columns = columns(conn, session)?;
-            if session_columns.is_empty() || columns(conn, message)?.is_empty() {
+            let message_columns = columns(conn, message)?;
+            if session_columns.is_empty() || message_columns.is_empty() {
                 continue;
             }
             let part_columns = columns(conn, part)?;
@@ -51,6 +59,7 @@ impl Layout {
                 session,
                 message,
                 message_kind: kind,
+                message_seq: column_or_null(&message_columns, "seq"),
                 part: (!part_columns.is_empty()).then_some(part),
                 part_kind: column_or_null(&part_columns, "type"),
                 part_updated: column_or_null(&part_columns, "time_updated"),
@@ -68,10 +77,27 @@ impl Layout {
                 },
                 parent: column_or_null(&session_columns, "parent_id"),
                 branch: column_or_null(&session_columns, "git_branch"),
+                project_id: column_or_null(&session_columns, "project_id"),
+                agent: column_or_null(&session_columns, "agent"),
+                fork_session: column_or_null(&session_columns, "fork_session_id"),
+                fork_boundary: column_or_null(&session_columns, "fork_boundary"),
+                fork_message: column_or_null(&session_columns, "fork_message_id"),
+                fork_seq: column_or_null(&session_columns, "fork_seq"),
             });
         }
         Ok(layouts)
     }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ForkInfo {
+    session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boundary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seq: Option<i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -88,6 +114,14 @@ impl Marker {
     fn subagent(&self) -> bool {
         self.layouts.iter().flatten().any(|mark| mark.subagent)
     }
+
+    fn fork(&self) -> Option<(usize, &ForkInfo)> {
+        self.layouts
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, mark)| Some((index, mark.as_ref()?.fork.as_ref()?)))
+    }
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -98,13 +132,24 @@ struct LayoutMark {
     part_count: i64,
     part_updated: Option<i64>,
     subagent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fork: Option<ForkInfo>,
+}
+
+pub(super) struct SessionEntry {
+    pub marker: Marker,
+    pub meta: SessionMeta,
+    pub parent_id: Option<String>,
+    pub project_id: Option<String>,
+    pub agent_role: Option<String>,
+    pub is_fork: bool,
 }
 
 pub(super) fn sessions(
     conn: &Connection,
     layouts: &[Layout],
-) -> rusqlite::Result<BTreeMap<String, (Marker, SessionMeta)>> {
-    let mut sessions = BTreeMap::<String, (Marker, SessionMeta)>::new();
+) -> rusqlite::Result<BTreeMap<String, SessionEntry>> {
+    let mut sessions = BTreeMap::<String, SessionEntry>::new();
     for layout in layouts {
         let (parts_join, part_fields) = match layout.part {
             Some(part) => (
@@ -119,7 +164,8 @@ pub(super) fn sessions(
         };
         let sql = format!(
             "SELECT s.id, s.title, s.directory, s.time_created, s.time_updated, {parent}, {branch},
-                    COALESCE(m.n, 0), m.updated, {part_fields}
+                    COALESCE(m.n, 0), m.updated, {part_fields}, {project_id}, {agent},
+                    {fork_session}, {fork_boundary}, {fork_message}, {fork_seq}
              FROM {session} s
              LEFT JOIN (SELECT session_id, COUNT(*) AS n, MAX(time_updated) AS updated
                         FROM {message} GROUP BY session_id) m ON s.id = m.session_id
@@ -128,6 +174,12 @@ pub(super) fn sessions(
             message = layout.message,
             parent = layout.parent,
             branch = layout.branch,
+            project_id = layout.project_id,
+            agent = layout.agent,
+            fork_session = layout.fork_session,
+            fork_boundary = layout.fork_boundary,
+            fork_message = layout.fork_message,
+            fork_seq = layout.fork_seq,
         );
         let mut query = conn.prepare(&sql)?;
         let mut rows = query.query([])?;
@@ -137,10 +189,35 @@ pub(super) fn sessions(
             let cwd: Option<String> = row.get(2)?;
             let created: i64 = row.get(3)?;
             let updated: i64 = row.get(4)?;
-            let parent: Option<String> = row.get(5)?;
+            let parent: Option<String> = row
+                .get::<_, Option<String>>(5)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty() && s != &id);
             let branch: Option<String> = row.get(6)?;
             let message_updated: Option<i64> = row.get(8)?;
             let part_updated: Option<i64> = row.get(10)?;
+            let oc_project_id: Option<String> = row
+                .get::<_, Option<String>>(11)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let agent_role: Option<String> = row
+                .get::<_, Option<String>>(12)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let fork_session: Option<String> = row
+                .get::<_, Option<String>>(13)?
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty() && s != &id);
+            let fork_boundary: Option<String> = row.get(14)?;
+            let fork_message: Option<String> = row.get(15)?;
+            let fork_seq: Option<i64> = row.get(16)?;
+            let fork = fork_session.map(|session_id| ForkInfo {
+                session_id,
+                boundary: fork_boundary.filter(|value| !value.is_empty()),
+                message_id: fork_message.filter(|value| !value.is_empty()),
+                seq: fork_seq,
+            });
+            let is_fork = parent.is_none() && fork.is_some();
             let project_path = cwd.as_deref().and_then(normalize_project_path);
             let title = title.as_deref().and_then(prompt_title);
             let last_active_ms = message_updated
@@ -160,8 +237,17 @@ pub(super) fn sessions(
             };
             let metadata = fnv1a64(
                 format!(
-                    "{created:?} {updated:?} {:?} {:?} {:?}",
-                    meta.cwd, meta.title, meta.git_branch
+                    "{created:?} {updated:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    meta.cwd,
+                    meta.title,
+                    meta.git_branch,
+                    parent,
+                    oc_project_id,
+                    agent_role,
+                    fork.as_ref().map(|f| &f.session_id),
+                    fork.as_ref().and_then(|f| f.boundary.as_deref()),
+                    fork.as_ref().and_then(|f| f.message_id.as_deref()),
+                    fork.as_ref().and_then(|f| f.seq),
                 )
                 .as_bytes(),
             );
@@ -171,22 +257,84 @@ pub(super) fn sessions(
                 message_updated,
                 part_count: row.get(9)?,
                 part_updated,
-                subagent: parent.is_some_and(|parent| !parent.is_empty()),
+                subagent: parent.is_some(),
+                fork,
             };
-            let (marker, best) = sessions
-                .entry(id)
-                .or_insert_with(|| (Marker::default(), meta.clone()));
-            marker.layouts[layout.index] = Some(mark);
-            if meta.last_active_ms >= best.last_active_ms {
-                merge_meta(best, meta);
+            let entry = sessions.entry(id).or_insert_with(|| SessionEntry {
+                marker: Marker::default(),
+                meta: meta.clone(),
+                parent_id: None,
+                project_id: None,
+                agent_role: None,
+                is_fork: false,
+            });
+            entry.marker.layouts[layout.index] = Some(mark);
+            if meta.last_active_ms >= entry.meta.last_active_ms {
+                merge_meta(&mut entry.meta, meta);
+                if parent.is_some() {
+                    entry.parent_id = parent;
+                }
+                if oc_project_id.is_some() {
+                    entry.project_id = oc_project_id;
+                }
+                if agent_role.is_some() {
+                    entry.agent_role = agent_role;
+                }
+                entry.is_fork = entry.parent_id.is_none() && (is_fork || entry.is_fork);
             } else {
-                best.started_ms = best.started_ms.min(meta.started_ms);
-                best.title = best.title.take().or(meta.title);
-                best.cwd = best.cwd.take().or(meta.cwd);
-                best.git_branch = best.git_branch.take().or(meta.git_branch);
+                entry.meta.started_ms = entry.meta.started_ms.min(meta.started_ms);
+                entry.meta.title = entry.meta.title.take().or(meta.title);
+                entry.meta.cwd = entry.meta.cwd.take().or(meta.cwd);
+                entry.meta.git_branch = entry.meta.git_branch.take().or(meta.git_branch);
+                if entry.parent_id.is_none() {
+                    entry.parent_id = parent;
+                }
+                if entry.project_id.is_none() {
+                    entry.project_id = oc_project_id;
+                }
+                if entry.agent_role.is_none() {
+                    entry.agent_role = agent_role;
+                }
+                entry.is_fork = entry.parent_id.is_none() && (entry.is_fork || is_fork);
             }
         }
     }
+
+    // Inherit ancestor `directory` ONLY when a child subagent has `directory == NULL` AND
+    // shares the exact same OpenCode `project_id` with its ancestor chain. Never overwrite an
+    // explicit cross-project `directory`.
+    let inherited_cwds: Vec<(String, String)> = sessions
+        .iter()
+        .filter_map(|(id, entry)| {
+            if entry.meta.cwd.is_some() {
+                return None;
+            }
+            let expected_project = entry.project_id.as_deref()?;
+            let mut visited = BTreeSet::new();
+            visited.insert(id.as_str());
+            let mut cur = entry.parent_id.as_deref();
+            while let Some(pid) = cur {
+                if !visited.insert(pid) {
+                    break;
+                }
+                let anc = sessions.get(pid)?;
+                if anc.project_id.as_deref() != Some(expected_project) {
+                    break;
+                }
+                if let Some(dir) = anc.meta.cwd.as_ref() {
+                    return Some((id.clone(), dir.clone()));
+                }
+                cur = anc.parent_id.as_deref();
+            }
+            None
+        })
+        .collect();
+    for (id, dir) in inherited_cwds {
+        if let Some(entry) = sessions.get_mut(&id) {
+            entry.meta.cwd = Some(dir);
+        }
+    }
+
     Ok(sessions)
 }
 
@@ -203,31 +351,253 @@ struct Message {
     kind: Option<String>,
     created: i64,
     updated: i64,
+    seq: Option<i64>,
     layout: usize,
 }
 
-pub(super) struct SessionEvents {
-    pub events: Vec<UsageEvent>,
-    pub incomplete: bool,
-    pub turn_totals: Option<(u64, u64)>,
-    pub capture: CaptureBatch,
+#[derive(Hash, PartialEq, Eq)]
+struct ResponseFingerprint {
+    kind: String,
+    created: i64,
+    timestamp: i64,
+    model: String,
+    tokens: (u64, u64, u64, u64, u64, u64),
+    is_error: bool,
 }
 
-pub(super) fn events(
+impl ResponseFingerprint {
+    fn from_ready(kind: &str, data: &Value, row: &Message, fields: &Response) -> Self {
+        let t = fields.tokens;
+        Self {
+            kind: kind.to_owned(),
+            created: data["time"]["created"].as_i64().unwrap_or(row.created),
+            timestamp: fields.timestamp,
+            model: fields.model.clone(),
+            tokens: (
+                t.input,
+                t.output,
+                t.cache_read,
+                t.cache_write,
+                t.cache_write_1h,
+                t.reasoning,
+            ),
+            is_error: fields.is_error,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inherited {
+    fork_layout: Option<usize>,
+    /// Inclusive upper `seq` bound of rows copied from the fork parent, when both
+    /// `seq` and a verified fork boundary (`fork_boundary`, `fork_message_id`, or `fork_seq`) exist.
+    seq_cutoff: Option<i64>,
+    message_ids: HashSet<String>,
+    responses: HashSet<ResponseFingerprint>,
+    users: HashSet<(i64, u64)>,
+}
+
+impl Inherited {
+    fn load(
+        conn: &Connection,
+        layouts: &[Layout],
+        session_id: &str,
+        marker: &Marker,
+    ) -> rusqlite::Result<Self> {
+        let Some((fork_layout, fork)) = marker.fork() else {
+            return Ok(Self::default());
+        };
+        let ancestors = fork_ancestors(conn, layouts, session_id, &fork.session_id)?;
+        if ancestors.is_empty() {
+            return Ok(Self::default());
+        }
+        let seq_cutoff = layouts
+            .iter()
+            .find(|layout| layout.index == fork_layout)
+            .map(|layout| resolve_fork_cutoff(conn, layout, fork))
+            .transpose()?
+            .flatten();
+        let mut inherited = Self {
+            fork_layout: Some(fork_layout),
+            seq_cutoff,
+            ..Self::default()
+        };
+        if seq_cutoff.is_some() {
+            return Ok(inherited);
+        }
+        for ancestor in ancestors {
+            for (id, row) in read_session_messages(conn, layouts, &ancestor)? {
+                inherited.message_ids.insert(id);
+                let Ok(data) = serde_json::from_str::<Value>(&row.data) else {
+                    continue;
+                };
+                let kind = row.kind.as_deref().or(data["role"].as_str());
+                if kind == Some("user") {
+                    inherited
+                        .users
+                        .insert((row.created, fnv1a64(row.data.as_bytes())));
+                } else if let Some(kind) =
+                    kind.filter(|kind| matches!(*kind, "assistant" | "compaction"))
+                {
+                    if let Parsed::Ready(fields) =
+                        Parsed::from_data(&data, kind == "compaction", &row)
+                    {
+                        inherited
+                            .responses
+                            .insert(ResponseFingerprint::from_ready(kind, &data, &row, &fields));
+                    }
+                }
+            }
+        }
+        Ok(inherited)
+    }
+
+    fn is_inherited_user(&self, id: &str, row: &Message) -> bool {
+        if self.fork_layout != Some(row.layout) {
+            return false;
+        }
+        if let (Some(cutoff), Some(seq)) = (self.seq_cutoff, row.seq) {
+            return seq <= cutoff;
+        }
+        self.message_ids.contains(id)
+            || self
+                .users
+                .contains(&(row.created, fnv1a64(row.data.as_bytes())))
+    }
+
+    fn is_inherited_response(
+        &self,
+        id: &str,
+        kind: &str,
+        data: &Value,
+        row: &Message,
+        fields: &Response,
+    ) -> bool {
+        if self.fork_layout != Some(row.layout) {
+            return false;
+        }
+        if let (Some(cutoff), Some(seq)) = (self.seq_cutoff, row.seq) {
+            return seq <= cutoff;
+        }
+        self.message_ids.contains(id)
+            || self
+                .responses
+                .contains(&ResponseFingerprint::from_ready(kind, data, row, fields))
+    }
+}
+
+fn fork_ancestors(
     conn: &Connection,
     layouts: &[Layout],
-    session: &mut SessionMeta,
-    marker: &Marker,
-) -> rusqlite::Result<SessionEvents> {
+    session_id: &str,
+    initial_parent: &str,
+) -> rusqlite::Result<Vec<String>> {
+    let mut ancestors = Vec::new();
+    let mut seen = HashSet::from([session_id.to_owned()]);
+    let mut current = initial_parent.to_owned();
+    for _ in 0..32 {
+        if current.is_empty() || !seen.insert(current.clone()) {
+            break;
+        }
+        let mut exists = false;
+        let mut next_parent: Option<String> = None;
+        for layout in layouts {
+            let sql = format!(
+                "SELECT {} FROM {} WHERE id = ?1",
+                layout.fork_session, layout.session
+            );
+            let found: Option<Option<String>> = conn
+                .query_row(&sql, [&current], |row| row.get(0))
+                .optional()?;
+            if let Some(parent) = found {
+                exists = true;
+                if let Some(parent) = parent.filter(|id| !id.is_empty()) {
+                    next_parent = Some(parent);
+                }
+            }
+        }
+        if !exists {
+            break;
+        }
+        ancestors.push(current);
+        match next_parent {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Ok(ancestors)
+}
+
+fn resolve_fork_cutoff(
+    conn: &Connection,
+    layout: &Layout,
+    fork: &ForkInfo,
+) -> rusqlite::Result<Option<i64>> {
+    if layout.message_seq == "NULL" {
+        return Ok(None);
+    }
+    if let Some(raw) = &fork.boundary {
+        if let Ok(boundary) = serde_json::from_str::<Value>(raw) {
+            let kind = boundary["type"].as_str();
+            let message_id = boundary["messageID"]
+                .as_str()
+                .or(boundary["messageId"].as_str())
+                .filter(|id| !id.is_empty());
+            if let (Some(kind), Some(message_id)) = (kind, message_id) {
+                let seq: Option<i64> = conn
+                    .query_row(
+                        &format!(
+                            "SELECT {} FROM {} WHERE session_id = ?1 AND id = ?2",
+                            layout.message_seq, layout.message
+                        ),
+                        [&fork.session_id, message_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(seq) = seq {
+                    return Ok(match kind {
+                        "before" => Some(seq.saturating_sub(1)),
+                        "through" | "after" | "at" => Some(seq),
+                        _ => None,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(message_id) = &fork.message_id {
+        let seq: Option<i64> = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM {} WHERE session_id = ?1 AND id = ?2",
+                    layout.message_seq, layout.message
+                ),
+                [&fork.session_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if let Some(seq) = seq {
+            return Ok(Some(seq));
+        }
+    }
+    Ok(fork.seq)
+}
+
+fn read_session_messages(
+    conn: &Connection,
+    layouts: &[Layout],
+    session_id: &str,
+) -> rusqlite::Result<BTreeMap<String, Message>> {
     let mut messages = BTreeMap::<String, Message>::new();
     for layout in layouts {
         let sql = format!(
-            "SELECT id, data, {}, time_created, time_updated FROM {}
+            "SELECT id, data, {}, time_created, time_updated, {} FROM {}
              WHERE session_id = ?1",
-            layout.message_kind, layout.message
+            layout.message_kind, layout.message_seq, layout.message
         );
         let mut query = conn.prepare(&sql)?;
-        let mut rows = query.query([&session.session_id])?;
+        let mut rows = query.query([session_id])?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let updated = row.get(4)?;
@@ -244,11 +614,31 @@ pub(super) fn events(
                     kind: row.get(2)?,
                     created: row.get(3)?,
                     updated,
+                    seq: row.get(5)?,
                     layout: layout.index,
                 },
             );
         }
     }
+    Ok(messages)
+}
+
+pub(super) struct SessionEvents {
+    pub events: Vec<UsageEvent>,
+    pub incomplete: bool,
+    pub turn_totals: Option<(u64, u64)>,
+    pub capture: CaptureBatch,
+    pub agent_role: Option<String>,
+}
+
+pub(super) fn events(
+    conn: &Connection,
+    layouts: &[Layout],
+    session: &mut SessionMeta,
+    marker: &Marker,
+) -> rusqlite::Result<SessionEvents> {
+    let messages = read_session_messages(conn, layouts, &session.session_id)?;
+    let inherited = Inherited::load(conn, layouts, &session.session_id, marker)?;
 
     let mut parts = [HashMap::new(), HashMap::new()];
     for layout in layouts {
@@ -264,6 +654,7 @@ pub(super) fn events(
         ..CaptureBatch::default()
     };
     let mut capture_rows = Vec::new();
+    let mut agent_role: Option<String> = None;
     let subagent = marker.subagent();
     for (id, row) in messages {
         let Ok(data) = serde_json::from_str::<Value>(&row.data) else {
@@ -271,6 +662,9 @@ pub(super) fn events(
         };
         let kind = row.kind.as_deref().or(data["role"].as_str());
         if kind == Some("user") {
+            if inherited.is_inherited_user(&id, &row) {
+                continue;
+            }
             if !subagent {
                 boundaries.push((row.created, TurnMarker::Prompt));
             }
@@ -296,26 +690,40 @@ pub(super) fn events(
             }
             continue;
         }
-        if kind == Some("compaction") {
-            capture::fact(
-                &mut capture,
-                id.clone(),
-                row.created,
-                SessionFactKind::Compaction,
-                data["trigger"].as_str(),
-                None,
-            );
-        }
-        if !matches!(kind, Some("assistant" | "compaction")) {
+        let Some(kind_str) = kind.filter(|kind| matches!(*kind, "assistant" | "compaction")) else {
             continue;
-        }
-        let parsed = Parsed::from_data(&data, kind == Some("compaction"), &row);
+        };
+        let parsed = Parsed::from_data(&data, kind_str == "compaction", &row);
         match parsed {
-            Parsed::Pending => incomplete = true,
+            Parsed::Pending => {
+                if !inherited.is_inherited_user(&id, &row) {
+                    incomplete = true;
+                }
+            }
             Parsed::Ready(fields) => {
+                if inherited.is_inherited_response(&id, kind_str, &data, &row, &fields) {
+                    continue;
+                }
+                if agent_role.is_none() && kind_str == "assistant" {
+                    agent_role = data["agent"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+                if kind_str == "compaction" {
+                    capture::fact(
+                        &mut capture,
+                        id.clone(),
+                        row.created,
+                        SessionFactKind::Compaction,
+                        data["trigger"].as_str(),
+                        None,
+                    );
+                }
                 let mut tools = parts[row.layout].remove(&id).unwrap_or_default();
                 session.last_active_ms = session.last_active_ms.max(fields.timestamp);
-                if !subagent && kind == Some("assistant") {
+                if !subagent && kind_str == "assistant" {
                     let finish = data["finish"].as_str();
                     boundaries.push((
                         fields.timestamp,
@@ -333,7 +741,7 @@ pub(super) fn events(
                         tool.started_ms = fields.timestamp;
                     }
                 }
-                if kind == Some("assistant") {
+                if kind_str == "assistant" {
                     capture_rows.push((
                         row.created,
                         CaptureRow::Response {
@@ -357,7 +765,18 @@ pub(super) fn events(
                 }
                 events.push(fields.event(id, session, tools, subagent));
             }
-            Parsed::Ignore => {}
+            Parsed::Ignore => {
+                if kind_str == "compaction" && !inherited.is_inherited_user(&id, &row) {
+                    capture::fact(
+                        &mut capture,
+                        id,
+                        row.created,
+                        SessionFactKind::Compaction,
+                        data["trigger"].as_str(),
+                        None,
+                    );
+                }
+            }
         }
     }
     if session.cwd.is_none() {
@@ -385,6 +804,7 @@ pub(super) fn events(
         incomplete,
         turn_totals: turns.totals(),
         capture: build_capture(capture, capture_rows),
+        agent_role,
     })
 }
 

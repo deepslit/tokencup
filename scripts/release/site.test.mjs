@@ -26,7 +26,12 @@ test("a new version fills every file and size, and the check covers every file o
   names.forEach((name, i) => writeFileSync(join(dir, name), Buffer.alloc(10 + i)));
   const sizes = folderSizes(data, "1.2.3", dir);
   assert.deepEqual(Object.values(sizes), [10, 11, 12, 13]);
-  const next = update(data, "v1.2.3", { date: "2026-12-20", sizes: { ...sizes, macos: 99 } });
+  // This case exercises a full mirror, independent of the live release's capacity.
+  const full = structuredClone(data);
+  for (const entry of Object.values(full.platforms)) {
+    for (const file of [entry, ...(entry.more ?? [])]) delete file.gitee;
+  }
+  const next = update(full, "v1.2.3", { date: "2026-12-20", sizes: { ...sizes, macos: 99 } });
   assert.equal(next.platforms.windows.size, 10);
   assert.equal(next.platforms.macos.size, 99);
   assert.equal(next.platforms.linux.more[0].size, 13);
@@ -44,6 +49,15 @@ test("a new version fills every file and size, and the check covers every file o
   assert.equal(later.platforms.linux.size, undefined);
   assert.equal(urls(later).filter(item => item.name === "linux").length, 1);
   assert.equal(urls(later).length, 7);
+  later.platforms.macos.gitee = false;
+  later.platforms.linux.more[0].gitee = false;
+  const partial = update(later, "v1.2.5");
+  assert.deepEqual(urls(partial).filter(item => item.host === "gitee").map(item => item.name), ["windows"]);
+  assert.deepEqual(urls(partial).filter(item => item.host === "github").map(item => item.name),
+    ["windows", "macos", "linux", "linux deb"]);
+  partial.platforms.windows.gitee = false;
+  assert.equal(urls(partial).length, 4);
+  assert.ok(urls(partial).every(item => item.host === "github"));
   // A platform without a pattern stays hidden.
   assert.equal(urls(update({ ...data, platforms: { macos: null } }, "v1.2.3")).length, 0);
   assert.throws(() => folderSizes(data, "1.2.4", dir), /No Tokencup_1\.2\.4/);

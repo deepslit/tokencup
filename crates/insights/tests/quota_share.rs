@@ -1487,6 +1487,402 @@ fn stale_and_same_window_antigravity_revisions_are_not_rises() {
 }
 
 #[test]
+fn all_quota_pools_distinguish_corrections_rebounds_and_real_resets() {
+    let mut fixture = Fixture::new();
+    let harnesses: Vec<_> = Harness::ALL
+        .into_iter()
+        .filter(|h| *h != Harness::Unknown)
+        .collect();
+    for &h in &harnesses {
+        subscription(&mut fixture, h, ACCOUNT);
+    }
+    let end = START + WEEK;
+    let next = end + DAY;
+    let samples = [
+        (START, 75.0, Some(end)),
+        (START + MINUTE, 74.5, Some(end + 1000)),
+        (START + 2 * MINUTE, 75.0, Some(end)),
+        (START + 3 * MINUTE, 74.0, None),
+        (START + 4 * MINUTE, 76.0, Some(end)),
+        (START + 5 * MINUTE, 0.0, None),
+        (START + 6 * MINUTE, 76.0, Some(end)),
+        (START + 7 * MINUTE, 0.0, None),
+        (START + 8 * MINUTE, 76.0, Some(end + 3 * MINUTE)),
+        (START + DAY, 0.0, Some(next)),
+        (START + DAY + HOUR, 4.0, Some(next)),
+        (next, 0.0, None),
+        (next + MINUTE, 2.0, Some(next + WEEK)),
+        (next + 2 * MINUTE, 90.0, Some(next)),
+        (next + 3 * MINUTE, 3.0, Some(next + WEEK)),
+    ];
+    for (at, used, reset) in samples {
+        for &h in &harnesses {
+            let scope = (h == Harness::Antigravity).then_some("Gemini");
+            let mut w = point(QuotaWindowKind::Weekly, scope, used, 0);
+            w.resets_at_ms = reset;
+            fixture
+                .store
+                .record_quota(snapshot(h, ACCOUNT, at, vec![w]))
+                .unwrap();
+        }
+    }
+    let now = next + HOUR;
+    drain(&fixture, now, 23);
+    let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+    for h in harnesses {
+        let pool = shares
+            .pools
+            .iter()
+            .find(|p| p.harness == h)
+            .unwrap_or_else(|| panic!("missing {h:?}"));
+        let rises = fixture.store.quota_rate_rises(&pool.id, "", START).unwrap();
+        assert_eq!(
+            rises.iter().map(|r| r.percent).collect::<Vec<_>>(),
+            [1.0, 4.0, 2.0, 1.0],
+            "{h:?}"
+        );
+        assert_eq!(pool.used_percent_now, Some(3.0));
+    }
+}
+
+#[test]
+fn undated_five_hour_corrections_do_not_inflate_usage() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Claude, ACCOUNT);
+    for (index, used) in [60.0, 59.5, 60.0, 0.0, 0.0, 60.0, 61.0, 0.0, 2.0]
+        .into_iter()
+        .enumerate()
+    {
+        let mut w = point(QuotaWindowKind::FiveHour, None, used, 0);
+        w.window_minutes = Some(300);
+        w.resets_at_ms = None;
+        fixture
+            .store
+            .record_quota(snapshot(
+                Harness::Claude,
+                ACCOUNT,
+                START + index as i64 * MINUTE,
+                vec![w],
+            ))
+            .unwrap();
+    }
+    let now = START + HOUR;
+    drain(&fixture, now, 1);
+    let shares = Cache::default()
+        .read(
+            &fixture.ctx(now),
+            range(START, now),
+            QuotaShareGroup::Total,
+            Some(QuotaWindowKind::FiveHour),
+            None,
+        )
+        .unwrap();
+    let rises = fixture
+        .store
+        .quota_rate_rises(&shares.pools[0].id, "", START)
+        .unwrap();
+    assert_eq!(
+        rises.iter().map(|r| r.percent).collect::<Vec<_>>(),
+        [1.0, 2.0]
+    );
+}
+
+fn undated_zero(fixture: &mut Fixture, at: i64) {
+    undated_week(fixture, at, 0.0);
+}
+
+fn undated_week(fixture: &mut Fixture, at: i64, used: f64) {
+    let mut window = point(QuotaWindowKind::Weekly, None, used, 0);
+    window.resets_at_ms = None;
+    let mut quota = snapshot(Harness::Codex, ACCOUNT, at, vec![window]);
+    quota.plan = Some("plus".into());
+    fixture.store.record_quota(quota).unwrap();
+}
+
+#[test]
+fn codex_weekly_reset_does_not_charge_a_returning_window_twice() {
+    for early in [true, false] {
+        let mut fixture = Fixture::new();
+        subscription(&mut fixture, Harness::Codex, ACCOUNT);
+        train(&mut fixture, START, 12, false);
+        let deadline = START + WEEK;
+        let at = if early { START + 4 * DAY } else { deadline };
+        drain(&fixture, at - MINUTE, 48);
+        let before = read(&fixture, range(START, at), QuotaShareGroup::Total, None);
+        let pool = &before.pools[0];
+        assert_eq!(pool.rate.status, QuotaRateStatus::Ready);
+        let used = pool.used_percent_now.unwrap();
+        undated_zero(&mut fixture, at);
+        if early {
+            undated_zero(&mut fixture, at + MINUTE);
+            weekly(&mut fixture, at + 5 * MINUTE, used, deadline);
+            undated_zero(&mut fixture, at + 6 * MINUTE);
+        }
+        usage(
+            &mut fixture,
+            "new-week",
+            Harness::Codex,
+            "gpt-main",
+            at + HOUR,
+            5.0,
+        );
+        weekly(&mut fixture, at + 2 * HOUR, 5.0, at + WEEK);
+        let now = at + 10 * HOUR;
+        // Each snapshot crosses a persisted cursor boundary.
+        drain(&fixture, now, 1);
+        let rises = fixture
+            .store
+            .quota_rate_rises(&pool.id, "plus", at)
+            .unwrap();
+        assert_eq!(rises.iter().map(|r| r.percent).collect::<Vec<_>>(), [5.0]);
+        let after = read(&fixture, range(at, now), QuotaShareGroup::Total, None);
+        assert_eq!(after.pools[0].rate.status, QuotaRateStatus::Ready);
+        assert!(sum(&after) > 0.0);
+    }
+}
+
+#[test]
+fn codex_mixed_sources_and_repeated_early_resets_preserve_exact_rises() {
+    for batch in [1, 48] {
+        let mut fixture = Fixture::new();
+        subscription(&mut fixture, Harness::Codex, ACCOUNT);
+        weekly(&mut fixture, START, 72.0, START + WEEK);
+        // A later fetch can still describe the previous week, even after
+        // the old deadline. Neither its percentage nor its zero is current.
+        for day in 1..=3 {
+            let at = START + day * DAY;
+            let end = at + WEEK;
+            weekly(&mut fixture, at, 0.0, end);
+            undated_zero(&mut fixture, at + MINUTE);
+            weekly(&mut fixture, at + 2 * MINUTE, 4.0, end);
+            weekly(&mut fixture, at + 3 * MINUTE, 3.0, end + 1000);
+            weekly(&mut fixture, at + 4 * MINUTE, 92.0, end - DAY);
+            weekly(&mut fixture, at + 5 * MINUTE, 6.0, end);
+        }
+        let end = START + 3 * DAY + WEEK;
+        weekly(&mut fixture, end, 0.0, end + WEEK);
+        weekly(&mut fixture, end + HOUR, 2.0, end + WEEK);
+        weekly(&mut fixture, end + 2 * HOUR, 98.0, end);
+        weekly(&mut fixture, end + 3 * HOUR, 0.0, end);
+        weekly(&mut fixture, end + 4 * HOUR, 3.0, end + WEEK);
+        let now = end + DAY;
+        drain(&fixture, now, batch);
+        let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+        let rises = fixture
+            .store
+            .quota_rate_rises(&shares.pools[0].id, "plus", START)
+            .unwrap();
+        assert_eq!(
+            rises.iter().map(|r| r.percent).collect::<Vec<_>>(),
+            [4.0, 2.0, 4.0, 2.0, 4.0, 2.0, 2.0, 1.0]
+        );
+    }
+}
+
+#[test]
+fn codex_undated_rebound_waits_for_window_identity() {
+    for same in [true, false] {
+        let mut fixture = Fixture::new();
+        subscription(&mut fixture, Harness::Codex, ACCOUNT);
+        let end = START + WEEK;
+        weekly(&mut fixture, START, 81.0, end);
+        undated_zero(&mut fixture, START + HOUR);
+        let mut stale = snapshot(
+            Harness::Codex,
+            ACCOUNT,
+            START + HOUR + MINUTE,
+            vec![point(QuotaWindowKind::Weekly, None, 99.0, end - DAY)],
+        );
+        stale.source = QuotaSource::SessionLog;
+        stale.plan = Some("plus".into());
+        fixture.store.record_quota(stale).unwrap();
+        undated_week(&mut fixture, START + 2 * HOUR, 81.0);
+        let now = START + 3 * HOUR;
+        drain(&fixture, now, 1);
+        let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+        let pool = &shares.pools[0];
+        assert_eq!(pool.used_percent_now, Some(81.0));
+        assert!(fixture
+            .store
+            .quota_rate_rises(&pool.id, "plus", START)
+            .unwrap()
+            .is_empty());
+        if same {
+            weekly(&mut fixture, now, 83.0, end + 1000);
+        } else {
+            weekly(&mut fixture, now, 2.0, end + HOUR);
+        }
+        drain(&fixture, now + DAY, 1);
+        let rises = fixture
+            .store
+            .quota_rate_rises(&pool.id, "plus", START)
+            .unwrap();
+        assert_eq!(rises.len(), 1);
+        assert_eq!(rises[0].percent, 2.0);
+    }
+}
+
+#[test]
+fn replay_removes_a_legacy_false_rise_and_preserves_real_growth() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    let end = START + WEEK;
+    weekly(&mut fixture, START, 80.0, end);
+    undated_zero(&mut fixture, START + HOUR);
+    weekly(&mut fixture, START + 2 * HOUR, 82.0, end);
+    let now = START + DAY;
+    drain(&fixture, now, 8);
+    let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+    let id = &shares.pools[0].id;
+    let mut cursor: serde_json::Value = fixture.store.kv_get("quota_rate:cursor").unwrap().unwrap();
+    cursor["version"] = 3.into();
+    fixture.store.kv_set("quota_rate:cursor", &cursor).unwrap();
+    fixture
+        .store
+        .quota_rate_add_rise(
+            id,
+            "plus",
+            99,
+            tokencup_store::quota_share::Rise {
+                from_ms: START + HOUR,
+                through_ms: START + 2 * HOUR,
+                window_ms: START + HOUR,
+                percent: 82.0,
+            },
+        )
+        .unwrap();
+    drain(&fixture, now, 1);
+    let rises = fixture.store.quota_rate_rises(id, "plus", START).unwrap();
+    assert_eq!(rises.len(), 1);
+    assert_eq!(rises[0].percent, 2.0);
+    assert_eq!(rises[0].from_ms, START + 1);
+}
+
+#[test]
+fn today_adds_multiple_weeks_but_current_estimate_only_uses_the_latest() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    train(&mut fixture, START, 12, false);
+    let today = START + 4 * DAY;
+    drain(&fixture, today, 48);
+    for (i, amount) in [70.0, 50.0, 5.0].into_iter().enumerate() {
+        let start = today + i as i64 * 3 * HOUR;
+        weekly(&mut fixture, start, 0.0, start + WEEK);
+        usage(
+            &mut fixture,
+            &format!("period-{i}"),
+            Harness::Codex,
+            "gpt-main",
+            start + MINUTE,
+            amount,
+        );
+        weekly(&mut fixture, start + HOUR, amount, start + WEEK);
+    }
+    let now = today + 8 * HOUR;
+    drain(&fixture, now, 1);
+    let view = read(&fixture, range(today, now), QuotaShareGroup::Total, None);
+    let pool = &view.pools[0];
+    assert_eq!(pool.rate.status, QuotaRateStatus::Ready);
+    assert_eq!(pool.used_percent_now, Some(5.0));
+    assert!(sum(&view) > 100.0);
+    let current = pool.estimate_percent_now.unwrap();
+    assert!((sum(&view) - 25.0 * current).abs() < 1e-6);
+}
+
+#[test]
+fn banked_then_automatic_reset_without_a_zero_keeps_the_other_pool_intact() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    let first = START + DAY;
+    let second = first + 12 * MINUTE;
+    let short_end = first + 3 * HOUR;
+    for (at, weekly_used, weekly_end, short_used) in [
+        (first - HOUR, 87.0, START + WEEK, 20.0),
+        (first + MINUTE, 3.0, first + WEEK, 21.0),
+        // Neither reset was sampled at zero. The second new week has
+        // already used more than the last reading of the first one.
+        (second + MINUTE, 5.0, second + WEEK, 23.0),
+    ] {
+        let mut short = point(QuotaWindowKind::FiveHour, None, short_used, short_end);
+        short.window_minutes = Some(300);
+        let week = point(QuotaWindowKind::Weekly, None, weekly_used, weekly_end);
+        fixture
+            .store
+            .record_quota(snapshot(Harness::Codex, ACCOUNT, at, vec![week, short]))
+            .unwrap();
+    }
+    let now = second + HOUR;
+    drain(&fixture, now, 1);
+    let rises = |kind| {
+        let view = Cache::default()
+            .read(
+                &fixture.ctx(now),
+                range(START, now),
+                QuotaShareGroup::Total,
+                Some(kind),
+                None,
+            )
+            .unwrap();
+        fixture
+            .store
+            .quota_rate_rises(&view.pools[0].id, "", START)
+            .unwrap()
+    };
+    let week = rises(QuotaWindowKind::Weekly);
+    assert_eq!(
+        week.iter().map(|r| r.percent).collect::<Vec<_>>(),
+        [3.0, 5.0]
+    );
+    assert_eq!((week[0].from_ms, week[1].from_ms), (first, second));
+    let short = rises(QuotaWindowKind::FiveHour);
+    assert_eq!(
+        short.iter().map(|r| r.percent).collect::<Vec<_>>(),
+        [1.0, 2.0]
+    );
+    assert_eq!(short[0].window_ms, short[1].window_ms);
+}
+
+#[test]
+fn restart_during_offline_gap_replaces_superseded_deadline() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    let old_end = START + WEEK;
+    let restart = old_end - HOUR;
+    weekly(&mut fixture, old_end - DAY, 90.0, old_end);
+    weekly(&mut fixture, old_end + HOUR, 7.0, restart + WEEK);
+    let now = old_end + 2 * HOUR;
+    drain(&fixture, now, 1);
+    let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+    let id = &shares.pools[0].id;
+    let rises = fixture.store.quota_rate_rises(id, "plus", START).unwrap();
+    assert_eq!(rises[0].from_ms, restart);
+    assert!(fixture
+        .store
+        .quota_rate_closed_windows(id, range(restart, now))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn first_use_after_undated_zero_excludes_costs_before_the_confirmed_start() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    let restart = START + DAY;
+    weekly(&mut fixture, START, 90.0, START + WEEK);
+    undated_zero(&mut fixture, restart - HOUR);
+    weekly(&mut fixture, restart + MINUTE, 3.0, restart + WEEK);
+    let now = restart + HOUR;
+    drain(&fixture, now, 1);
+    let shares = read(&fixture, range(START, now), QuotaShareGroup::Total, None);
+    let rises = fixture
+        .store
+        .quota_rate_rises(&shares.pools[0].id, "plus", START)
+        .unwrap();
+    assert_eq!(rises[0].from_ms, restart);
+    assert_eq!(rises[0].window_ms, restart);
+}
+
+#[test]
 fn a_window_restarted_early_counts_from_its_own_start() {
     let mut fixture = Fixture::new();
     subscription(&mut fixture, Harness::Codex, ACCOUNT);
