@@ -4,8 +4,7 @@ Status: approved direction (2026-12-05). Backend task B15; UI in Settings → Pr
 
 ## Sources
 1. **Official logins already on the machine** (Claude OAuth, Codex/ChatGPT, Kimi Code, Antigravity, Gemini, Grok):
-   detected automatically, no setup. When they are queried follows the network rule below (Claude: only after the
-   user enables it).
+   detected automatically, no setup. When they are queried follows the network rule below.
 2. **cc-switch, if installed** (`~/.cc-switch/cc-switch.db`, read-only, `mode=ro`): its provider list is read
    by default (`AppSettings.readCcSwitch`, default true).
    - Names and base URLs are shown.
@@ -25,10 +24,10 @@ Every source has one of three modes. The user can change any of them, and every 
 | **On refresh** | Overseas platforms: Codex / ChatGPT API, Antigravity, Gemini, z.ai, minimax.io, OpenRouter, Ollama Cloud, … Fetched when the user clicks refresh/sync; can be switched to automatic. |
 
 **Changed 2026-12-06 (docs/design/ACCOUNTS.md):** official subscriptions, Claude included, are **automatic** by
-default. Claude uses Claude Code's proxy and falls back to `claude -p -- /usage`. There is no "off until enabled"
-mode any more; `quotaNetworkDisabled` still turns any source off.
+default. Claude checks use only `claude -p -- /usage` with the selected Claude Code login's proxy settings.
+`quotaNetworkDisabled` still turns any source off.
 
-Settings: `quotaNetworkEnabled` makes a harness automatic (and is the Claude opt-in), `quotaNetworkDisabled` switches
+Settings: `quotaNetworkEnabled` makes a harness automatic, `quotaNetworkDisabled` switches
 it off, and `quotaNetworkAuto: false` makes every network source on-refresh. API-key providers use the same rule by
 base-URL host (domestic automatic, overseas on refresh), with `set_provider_quota` as the per-provider switch.
 

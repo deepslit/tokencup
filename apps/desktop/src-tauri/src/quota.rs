@@ -16,12 +16,12 @@ use tokencup_model::{
 };
 use tokencup_quota::providers::{AccountMatch, FetchMode, ProviderData};
 use tokencup_quota::{
-    ClaudeApi, NetworkQuotaProvider, QuotaAttempt, MAX_RETRY_AFTER, STALE_RETRY_INTERVAL,
+    NetworkQuotaProvider, QuotaAttempt, CLAUDE_CLI_INTERVAL, MAX_RETRY_AFTER, STALE_RETRY_INTERVAL,
 };
 use tokencup_store::Store;
 use tokio::sync::oneshot;
 
-use crate::state::{now_ms, read_ctx, store_error, AppState, CommandResult, QUOTA_UPDATED};
+use crate::state::{now_ms, read_ctx, AppState, CommandResult, QUOTA_UPDATED};
 
 mod hidden;
 mod subprocess;
@@ -151,31 +151,16 @@ fn record_snapshots<R: Runtime>(
     state: &AppState,
     snapshots: &mut Vec<QuotaSnapshot>,
     last_rollout: &mut Option<QuotaSnapshot>,
-    claude_rekeys: &mut Vec<(String, String)>,
 ) -> CommandResult<()> {
     let mut recorded = Vec::new();
     let mut merge_changed = false;
     let mut plan_changed = false;
-    let mut identity_changed = false;
-    if !snapshots.is_empty() || !claude_rekeys.is_empty() {
-        let mut identity_revision = if claude_rekeys.is_empty() {
-            None
-        } else {
-            Some(match state.claude_identity_revision.try_lock() {
-                Ok(revision) => revision,
-                Err(TryLockError::WouldBlock) => return Err(WRITER_BUSY.into()),
-                Err(TryLockError::Poisoned(_)) => return Err("Claude identity unavailable".into()),
-            })
-        };
+    if !snapshots.is_empty() {
         let mut writer = match state.writer.try_lock() {
             Ok(writer) => writer,
             Err(TryLockError::WouldBlock) => return Err(WRITER_BUSY.into()),
             Err(TryLockError::Poisoned(_)) => return Err("Local database unavailable".into()),
         };
-        if let Some(revision) = &mut identity_revision {
-            apply_claude_rekeys(state, &mut writer, revision, claude_rekeys)?;
-            identity_changed = true;
-        }
         for mut snapshot in snapshots.drain(..) {
             let api_key = snapshot.provider_id.is_some();
             let rollout = snapshot.source == QuotaSource::SessionLog;
@@ -240,39 +225,9 @@ fn record_snapshots<R: Runtime>(
     if recorded_any {
         let _ = state.sync.send(crate::sync::Request::QuotaSharesPending);
     }
-    if identity_changed || recorded_any || merge_changed {
+    if recorded_any || merge_changed {
         let _cpu = crate::cpu::measure("event_emit");
         let _ = app.emit(QUOTA_UPDATED, ());
-    }
-    Ok(())
-}
-
-pub(super) fn apply_claude_rekeys(
-    state: &AppState,
-    writer: &mut Store,
-    revision: &mut u64,
-    pending: &mut Vec<(String, String)>,
-) -> CommandResult<()> {
-    while let Some((provisional, real)) = pending.last() {
-        let moved = writer
-            .rekey_claude_account(provisional, real)
-            .map_err(store_error)?;
-        if moved.quotas != 0 {
-            for key in [provisional, real] {
-                state.subscription_usage.invalidate_quota_history(
-                    Harness::Claude,
-                    key.clone(),
-                    i64::MIN,
-                );
-            }
-        }
-        if moved.plans != 0 || moved.quotas != 0 || moved.logins != 0 {
-            state.invalidate_usage();
-        }
-        // A verified identity can change the live login even with no rows to move.
-        *revision = revision.wrapping_add(1);
-        let _ = state.sync.send(crate::sync::Request::ClaudeProfileResolved);
-        pending.pop();
     }
     Ok(())
 }
@@ -357,8 +312,11 @@ enum Deadline {
 }
 
 impl Deadline {
-    fn due(&self, base: Duration) -> Instant {
+    fn due(&self, key: &Account, base: Duration) -> Instant {
         match self {
+            Self::Success { at, .. } if matches!(key, Account::Official(Harness::Claude, _)) => {
+                *at + base.max(CLAUDE_CLI_INTERVAL)
+            }
             Self::Success { at, burn } => {
                 *at + burn.as_ref().map_or(base, |burn| burn.interval(base))
             }
@@ -409,7 +367,7 @@ impl Schedule {
             .filter_map(|key| {
                 self.accounts
                     .get(key)
-                    .map(|deadline| deadline.due(self.base))
+                    .map(|deadline| deadline.due(key, self.base))
                     .into_iter()
                     .chain(self.stale_until.get(key).copied())
                     .max()
@@ -428,7 +386,7 @@ impl Schedule {
     fn ready(&self, key: &Account, manual: bool, now: Instant) -> bool {
         self.stale_until.get(key).is_none_or(|until| *until <= now)
             && self.accounts.get(key).is_none_or(|deadline| {
-                deadline.cooldown(now).is_none() && (manual || deadline.due(self.base) <= now)
+                deadline.cooldown(now).is_none() && (manual || deadline.due(key, self.base) <= now)
             })
     }
 
@@ -451,7 +409,7 @@ impl Schedule {
         let next = Deadline::Success { at: now, burn };
         log::debug!(
             "Quota success scheduled in {:.3}s",
-            (next.due(self.base) - now).as_secs_f64()
+            (next.due(&key, self.base) - now).as_secs_f64()
         );
         self.accounts.insert(key, next);
     }
@@ -471,6 +429,11 @@ impl Schedule {
             })
             .filter(|delay| !delay.is_zero())
             .unwrap_or_else(|| Duration::from_secs(5 << (failures - 1)).min(MAX_BACKOFF));
+        let delay = if matches!(key, Account::Official(Harness::Claude, _)) {
+            delay.max(CLAUDE_CLI_INTERVAL)
+        } else {
+            delay
+        };
         log::debug!("Quota retry scheduled in {:.3}s", delay.as_secs_f64());
         self.accounts.insert(
             key,
@@ -493,14 +456,12 @@ impl Schedule {
 #[derive(Default)]
 pub(super) struct Scheduler {
     official: Vec<Box<dyn NetworkQuotaProvider>>,
-    claude: Vec<(ClaudeApi, Option<(String, String)>)>,
     antigravity: Option<Box<dyn NetworkQuotaProvider>>,
     subprocess: subprocess::Schedule,
     subprocess_automatic: bool,
     offline: tokencup_quota::CodexRollout,
     last_rollout: Option<QuotaSnapshot>,
     pending_snapshots: Vec<QuotaSnapshot>,
-    pending_claude_rekeys: Vec<(String, String)>,
     pending_state: Option<(ProviderData, ProviderData)>,
     schedule: Schedule,
     response_accounts: HashMap<Account, Account>,
@@ -624,7 +585,6 @@ impl Scheduler {
             state,
             &mut self.pending_snapshots,
             &mut self.last_rollout,
-            &mut self.pending_claude_rekeys,
         )
     }
 
@@ -663,9 +623,7 @@ impl Scheduler {
     }
 
     fn has_pending(&self) -> bool {
-        !self.pending_snapshots.is_empty()
-            || !self.pending_claude_rekeys.is_empty()
-            || self.pending_state.is_some()
+        !self.pending_snapshots.is_empty() || self.pending_state.is_some()
     }
 
     pub(super) fn refresh<R: Runtime>(
@@ -747,20 +705,10 @@ impl Scheduler {
             .map(|attempt| (Account::of(&attempt.snapshot), attempt))
             .collect();
         let mut seen = HashSet::new();
-        let providers = self
-            .official
-            .iter()
-            .map(|provider| (provider.as_ref(), None))
-            .chain(self.claude.iter_mut().map(|(provider, resolved)| {
-                (
-                    provider as &dyn NetworkQuotaProvider,
-                    Some((&*provider, resolved)),
-                )
-            }));
-        for (provider, claude) in providers {
+        for provider in &self.official {
             let harness = provider.harness();
             let pass = if manual { Pass::Manual } else { Pass::Poll };
-            if !official.contains(&harness) || !enabled(provider, &prefs, pass) {
+            if !official.contains(&harness) || !enabled(provider.as_ref(), &prefs, pass) {
                 continue;
             }
             let automatic = network_mode(harness, &prefs) == NetworkMode::Auto;
@@ -780,24 +728,13 @@ impl Scheduler {
                     false
                 }
             };
-            let results = if let Some((claude, previous)) = claude {
-                // Other providers may have been waiting on I/O since the poll began.
-                let visible = state.is_usage_visible();
-                let results = if manual {
-                    claude.fetch_with_cli_refresh_when_visible(&mut select, visible)
-                } else if hidden.is_some() {
-                    claude.fetch_without_cli(&mut select)
-                } else if visible {
-                    claude.fetch_selected(&mut select)
-                } else {
-                    continue;
-                };
-                let resolved = claude.resolved_keys();
-                if *previous != resolved {
-                    self.pending_claude_rekeys.extend(resolved.clone());
-                    *previous = resolved;
-                }
-                results
+            // Recheck visibility after waiting on other providers. Never start
+            // Claude Code for a background sample or after the window closes.
+            if harness == Harness::Claude && (hidden.is_some() || !state.is_usage_visible()) {
+                continue;
+            }
+            let results = if manual {
+                provider.fetch_manual(&mut select)
             } else {
                 provider.fetch_selected(&mut select)
             };
@@ -912,10 +849,8 @@ pub fn run<R: Runtime>(app: AppHandle<R>, requests: Receiver<Request>) {
         .position(|provider| provider.harness() == Harness::Antigravity)
         .map(|index| official.remove(index))
         .filter(|provider| provider.is_available());
-    official.retain(|provider| provider.harness() != Harness::Claude);
     let mut scheduler = Scheduler {
         official,
-        claude: ClaudeApi::configured().map(|api| (api, None)).collect(),
         antigravity,
         ..Scheduler::default()
     };
@@ -1311,10 +1246,28 @@ mod tests {
     }
 
     #[test]
+    fn claude_automatic_polls_respect_cli_budget_even_after_failure() {
+        let now = Instant::now();
+        let mut schedule = Schedule {
+            base: MIN_INTERVAL,
+            ..Default::default()
+        };
+        let account = Account::Official(Harness::Claude, "fixture".into());
+        schedule.select(account.clone(), true, false, now);
+        schedule.success(account.clone(), now, None);
+        assert_eq!(schedule.next_due(), Some(now + CLAUDE_CLI_INTERVAL));
+        assert!(!schedule.ready(&account, false, now + MIN_INTERVAL));
+        assert!(schedule.ready(&account, true, now + MIN_INTERVAL));
+        schedule.failure(account.clone(), now, None, 1.0);
+        assert_eq!(schedule.next_due(), Some(now + CLAUDE_CLI_INTERVAL));
+        assert!(schedule.ready(&account, false, now + CLAUDE_CLI_INTERVAL));
+    }
+
+    #[test]
     fn hidden_fetches_respect_backoff_and_can_read_before_the_visible_deadline() {
         let now = Instant::now();
         let mut schedule = Schedule::default();
-        let account = Account::Official(Harness::Claude, "fixture".into());
+        let account = Account::Official(Harness::Codex, "fixture".into());
         schedule.success(account.clone(), now, None);
         assert!(!schedule.ready(&account, false, now));
         assert!(schedule.ready_hidden(&account, now));

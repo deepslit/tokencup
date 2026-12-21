@@ -78,7 +78,7 @@ const ACCOUNTS: AccountDef[] = [
     accountKey: "claude-default",
     accountLabel: "Claude Max",
     plan: "max_20x",
-    source: "api",
+    source: "cli",
     creditsUsd: null,
     usageEstimated: true,
     windows: [

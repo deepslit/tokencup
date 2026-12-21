@@ -32,7 +32,8 @@ pub const STALE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_
 #[cfg(feature = "net")]
 pub use {
     antigravity::AntigravityCli,
-    claude::ClaudeApi,
+    claude::ClaudeCli,
+    claude_cli::INTERVAL as CLAUDE_CLI_INTERVAL,
     codex_api::CodexApi,
     coding_plan::CodingPlan,
     net::{HttpError, MAX_RETRY_AFTER},
@@ -81,6 +82,10 @@ impl QuotaAttempt {
 #[cfg(feature = "net")]
 pub trait NetworkQuotaProvider: QuotaProvider {
     fn fetch_selected(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt>;
+
+    fn fetch_manual(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt> {
+        self.fetch_selected(select)
+    }
 }
 
 /// Candidates in preference order. Consult `uses_network()` before fetching.
@@ -104,7 +109,7 @@ pub fn default_providers() -> Vec<Box<dyn QuotaProvider>> {
 pub fn network_providers() -> Vec<Box<dyn NetworkQuotaProvider>> {
     let mut providers: Vec<Box<dyn NetworkQuotaProvider>> = vec![
         Box::new(CodexApi::default()),
-        Box::new(ClaudeApi::default()),
+        Box::new(ClaudeCli::default()),
         Box::new(CodingPlan::kimi_cli()),
         Box::new(AntigravityCli::default()),
     ];
@@ -115,7 +120,7 @@ pub fn network_providers() -> Vec<Box<dyn NetworkQuotaProvider>> {
         .into_iter()
         .skip(1)
     {
-        providers.push(Box::new(ClaudeApi::new(home)));
+        providers.push(Box::new(ClaudeCli::new(home)));
     }
     providers
 }

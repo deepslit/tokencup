@@ -11,7 +11,7 @@ use tokencup_insights::{settings, Ctx, RecentRequestSpeeds, SubscriptionCache, S
 use tokencup_model::{
     AppSettings, Harness, LiveSession, LiveStats, QuotaShares, QuotaView, SyncStatus,
 };
-use tokencup_quota::ClaudeApi;
+use tokencup_quota::ClaudeCli;
 use tokencup_resources::ResourceSampler;
 use tokencup_store::{Store, StoreError, StoreResult};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -66,8 +66,6 @@ pub struct AppState {
     pub wrapped_visibility: Arc<tokencup_wrapped::ScanVisibility>,
     pub providers: providers::ProviderRuntime,
     pub(crate) devices: DeviceSync,
-    // Serialize resolved Claude rekeys with login and backfill writes.
-    pub(crate) claude_identity_revision: Mutex<u64>,
     settings_revision: AtomicU64,
 }
 
@@ -110,7 +108,7 @@ impl AppState {
 
     pub(crate) fn open_workers(
         db: PathBuf,
-        claude: impl IntoIterator<Item = ClaudeApi>,
+        claude: impl IntoIterator<Item = ClaudeCli>,
     ) -> StoreResult<(Self, Workers, AppSettings)> {
         let started = Instant::now();
         let mut writer = Store::open(&db)?;
@@ -200,7 +198,6 @@ impl AppState {
                 wrapped_visibility: Arc::default(),
                 providers: providers::ProviderRuntime::default(),
                 devices,
-                claude_identity_revision: Mutex::default(),
                 settings_revision: AtomicU64::new(0),
                 status: Mutex::new(SyncProgress {
                     syncing: true,

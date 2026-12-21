@@ -2,7 +2,7 @@
 
 ```
  harness logs (read-only)          quota endpoints / logs (read-only)
- ~/.claude/projects/**.jsonl        Claude  GET api.anthropic.com/api/oauth/usage
+ ~/.claude/projects/**.jsonl        Claude  claude -p -- /usage (CLI only)
  ~/.codex/sessions/**.jsonl         Codex   GET chatgpt.com/backend-api/wham/usage
  ~/.gemini/antigravity*/brain/**             + rollout `rate_limits` (offline)
  ~/.kimi-code/sessions/**/wire.jsonl Kimi/Zhipu coding-plan endpoints, `agy usage --json`
@@ -85,7 +85,9 @@ retried.
 ### Login identity sources (read-only; docs/design/ACCOUNTS.md)
 Only the account id (or email) is read, and only as a hash (`accountKey`); tokens are used in memory for the vendor's
 own quota endpoint and never stored.
-- Claude Code: `.credentials.json` OAuth profile; on macOS the keychain identity observed during a normal quota read.
+- Claude Code reads only identity and plan fields from `.credentials.json` or the macOS keychain record and
+  uses `.claude.json` for the matching account and billing date. Only Claude Code checks the quota over the network.
+  Tokencup skips OAuth tokens and never calls Anthropic's usage or profile API.
 - Codex: `auth.json` (`tokens.id_token` / account id).
 - Gemini CLI and Antigravity CLI: their own active Google account cache and OAuth identity record; Gemini CLI also
   checks the selected auth mode. On Windows, Antigravity keeps its OAuth record in the Credential Manager (generic

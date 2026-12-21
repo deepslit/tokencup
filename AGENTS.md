@@ -44,8 +44,8 @@ If your task needs a change outside your area, stop and write it under
 - Never write to another app's files or database (harness logs, harness configs, `~/.cc-switch/*`, project files).
   Tokencup is read-only towards the outside world, with no exceptions (switching was removed, `docs/design/ACCOUNTS.md`).
   Credentials found in harness files (`docs/design/ACCOUNTS.md` §1) are read at request time, kept in memory only, and
-  sent only to that vendor's own quota endpoint (Claude also: Anthropic's profile endpoint to identify a token,
-  `docs/design/ACCOUNTS.md` §3).
+  sent only to that vendor's own quota endpoint. For Claude Code, skip OAuth token fields. Read local account, plan
+  and billing metadata only. Use the official CLI's `/usage` for quota and never call Anthropic's quota or profile API.
 - **Google logins (Antigravity, Gemini CLI): Tokencup never reads or sends their OAuth tokens, to any endpoint.**
   Google's Antigravity terms forbid using its credentials (such as OAuth tokens) in third-party software, and accounts
   were suspended for it. Their quota and plan come only from Google's own programs (`agy usage`) and local files.

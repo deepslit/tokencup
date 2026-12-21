@@ -18,7 +18,7 @@ use crate::claude::claude_window;
 use crate::net::{process, proxy::ProxySettings};
 
 const MIN_VERSION: [u32; 3] = [2, 1, 178];
-const INTERVAL: Duration = Duration::from_secs(300);
+pub const INTERVAL: Duration = Duration::from_secs(300);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const USAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -54,6 +54,7 @@ pub(crate) struct ProbeRequest<'a> {
     pub account: &'a str,
     pub manual: bool,
     pub proxy: ProxySettings,
+    pub config_dir: &'a Path,
     pub data_dir: &'a Path,
     pub path: &'a OsStr,
     pub timeout: Duration,
@@ -88,6 +89,15 @@ impl CliProbe {
             return Err("CLI changed after version check".into());
         }
         let mut command = probe.command(&binary);
+        // A secondary login must never inherit the primary login's config directory.
+        // Leave the standard home unset so Claude uses its normal keychain and profile.
+        if dirs::home_dir().is_some_and(|home| home.join(".claude") == request.config_dir) {
+            command.env_remove("CLAUDE_CONFIG_DIR");
+        } else {
+            let config = std::path::absolute(request.config_dir)
+                .map_err(|_| "CLI config directory unavailable")?;
+            command.env("CLAUDE_CONFIG_DIR", config);
+        }
         command.args(USAGE_ARGS);
         request.proxy.apply_to(&mut command);
         let output = run(command, request.timeout)?;
@@ -570,6 +580,7 @@ pub(crate) mod tests {
                      if not \"%~8\"==\"--\" exit /b 20\r\n\
                      if not \"%~9\"==\"/usage\" exit /b 21\r\n\
                      shift /1\r\nif not [%9]==[] exit /b 22\r\n\
+                     if /i not \"%CLAUDE_CONFIG_DIR%\"==\"%~dp0test-login\" exit /b 33\r\n\
                      if not \"%TZ%\"==\"UTC\" exit /b 23\r\n\
                      if /i not \"%CD%\"==\"%~dp0probe\\claude\" exit /b 27\r\n\
                      if not \"%CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC%\"==\"1\" exit /b 28\r\n\
@@ -607,7 +618,7 @@ pub(crate) mod tests {
                      [ \"$7\" = --strict-mcp-config ] && \
                      [ \"$8\" = --no-session-persistence ] && [ \"$9\" = -p ] && \
                      [ \"${{10}}\" = -- ] && [ \"${{11}}\" = /usage ] && \
-                     [ \"$TZ\" = UTC ] && [ . -ef \"$root/probe/claude\" ] && \
+                     [ \"$CLAUDE_CONFIG_DIR\" = \"$root/test-login\" ] && [ \"$TZ\" = UTC ] && [ . -ef \"$root/probe/claude\" ] && \
                      [ \"$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\" = 1 ] && [ \"$DISABLE_AUTOUPDATER\" = 1 ] && \
                      [ \"$TERM\" = dumb ] && [ \"$NO_COLOR\" = 1 ] || exit 20\n\
                      if [ -f \"$root/require-proxy\" ]; then\n\
@@ -639,6 +650,7 @@ pub(crate) mod tests {
                 account,
                 manual,
                 proxy,
+                config_dir: &self.0.path().join("test-login"),
                 data_dir: self.0.path(),
                 path: self.0.path().as_os_str(),
                 timeout,
