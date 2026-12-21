@@ -170,7 +170,7 @@ const en: Dict = {
       monthly: "Monthly",
       other: "Other",
     },
-    source: { api: "Fetched online", session_log: "Local logs", cli: "Local logs" },
+    source: { api: "Fetched online", session_log: "Local logs", cli: "CLI" },
   },
   resources: {
     hud: "Resources",
@@ -700,7 +700,7 @@ const en: Dict = {
     removeHarness: "Remove {{name}} from this plan",
     planPrice: "Monthly price for {{name}} (USD)",
     quotaNetwork: "Quota network",
-    quotaNetworkDesc: "Choose when Tokencup may go online to check official accounts' quotas.",
+    quotaNetworkDesc: "Choose when Tokencup may go online to check official accounts' quotas. Claude subscriptions are detected locally. Checking quota requires Claude Code 2.1.178 or later and uses only /usage.",
     manualAdd: "Advanced · add manually",
     readCcSwitch: "Sync providers from cc-switch",
     readCcSwitchDesc: "Read-only: keys are never stored and cc-switch is never changed.",

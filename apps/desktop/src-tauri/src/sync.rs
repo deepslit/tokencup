@@ -21,7 +21,7 @@ use tokencup_quota::providers::{
 #[cfg(test)]
 use tokencup_quota::NetworkQuotaProvider;
 use tokencup_quota::{
-    AntigravityCli, ClaudeApi, CodexApi, CodexRollout, CodingPlan, OfficialLogin, PlanScanStats,
+    AntigravityCli, ClaudeCli, CodexApi, CodexRollout, CodingPlan, OfficialLogin, PlanScanStats,
 };
 use tokencup_store::plans::{PlanObservation, PlanSource};
 use tokencup_store::{sync_live_source, Store, StoreResult, SyncStorage};
@@ -63,7 +63,6 @@ pub enum Request {
     Changed(BTreeSet<Harness>),
     WatchPending,
     VisibilityChanged,
-    ClaudeProfileResolved,
     QuotaPlansChanged,
     QuotaSharesPending,
     ProviderConfigChanged,
@@ -202,12 +201,12 @@ fn probe_claude(
     cached_keychain: impl FnOnce(&Path) -> Option<Option<OfficialLogin>>,
 ) {
     let identity_paths =
-        std::iter::once(home.join(".credentials.json")).chain(ClaudeApi::profile_paths(home));
+        std::iter::once(home.join(".credentials.json")).chain(ClaudeCli::profile_paths(home));
     let Ok(stamps) = file_stamps(identity_paths) else {
         return;
     };
     if probe.stamps.as_ref() != Some(&stamps) {
-        probe.claude_boundary = ClaudeApi::new(home).credential_login_boundary();
+        probe.claude_boundary = ClaudeCli::new(home).credential_login_boundary();
     }
     if stamps[0].1.is_none() {
         let cached = cached_keychain(home);
@@ -219,7 +218,7 @@ fn probe_claude(
         let unknown = matches!(&cached, Some(None));
         probe.update_official(stamps, || {
             cached.flatten().map(|mut login| {
-                login.billing_date = ClaudeApi::keychain_billing_date(home, &login.account_key);
+                login.billing_date = ClaudeCli::keychain_billing_date(home, &login.account_key);
                 login
             })
         });
@@ -231,7 +230,7 @@ fn probe_claude(
             });
         }
     } else {
-        probe.update_official(stamps, || ClaudeApi::new(home).local_login());
+        probe.update_official(stamps, || ClaudeCli::new(home).local_login());
     }
 }
 
@@ -304,7 +303,6 @@ struct LoginDiscovery {
     codex: Option<PathBuf>,
     antigravity: Option<PathBuf>,
     antigravity_quota_rekeyed: bool,
-    claude_identity_revision: u64,
     official: BTreeMap<Harness, LoginProbe>,
     plans: KeyPlans,
     applied: Option<BTreeMap<Harness, String>>,
@@ -458,7 +456,6 @@ impl LoginDiscovery {
             codex: home_for("CODEX_HOME", ".codex"),
             antigravity: AntigravityCli::account_home(),
             antigravity_quota_rekeyed: false,
-            claude_identity_revision: 0,
             official: BTreeMap::new(),
             plans: KeyPlans::default(),
             applied: None,
@@ -476,7 +473,7 @@ impl LoginDiscovery {
             probe_claude(
                 self.official.entry(Harness::Claude).or_default(),
                 home,
-                ClaudeApi::observed_keychain_account,
+                ClaudeCli::observed_keychain_account,
             );
         }
         if let Some(home) = &self.codex {
@@ -681,18 +678,6 @@ impl LoginDiscovery {
     ) -> StoreResult<AccountChanges> {
         self.plans.refresh_pending |= check_configs || self.plans.inputs.is_none();
         self.plan_dates_dirty |= refresh_plans;
-        let revision = state
-            .claude_identity_revision
-            .lock()
-            .map_err(|_| tokencup_store::StoreError::WriterUnavailable)?;
-        if self.claude_identity_revision != *revision {
-            if let Some(probe) = self.official.get_mut(&Harness::Claude) {
-                probe.stamps = None;
-            }
-            // The rekey can have moved the open interval behind our cached head.
-            self.applied = None;
-            self.claude_identity_revision = *revision;
-        }
         self.update_official(check_configs || refresh_plans);
         let mut changes = AccountChanges::default();
         let dirty = self.applied.is_none() || self.official.values().any(|probe| probe.dirty);
@@ -792,23 +777,11 @@ fn backfill_plan_history(
             return Ok(None);
         }
         let started_ms = now_ms();
-        let before = *state
-            .claude_identity_revision
-            .lock()
-            .map_err(|_| tokencup_store::StoreError::WriterUnavailable)?;
         let input = Store::open_pooled_reader(&state.db)?;
         let epoch = input.quota_rate_revision()?.snapshot_edits;
         let scan = scan_plan_history(&input, &mut writer, epoch, rollout, cancelled);
-        let revision = state
-            .claude_identity_revision
-            .lock()
-            .map_err(|_| tokencup_store::StoreError::WriterUnavailable)?;
         if cancelled() {
             return Ok(None);
-        }
-        if *revision != before {
-            // A page can still contain the old account. Scan again before publishing it.
-            continue;
         }
         let result = writer.write(|store| -> StoreResult<_> {
             if store.quota_rate_revision()?.snapshot_edits != epoch {
@@ -1388,7 +1361,7 @@ fn run_coordinator<R: Runtime>(
                 Request::WatchPending => {}
                 Request::VisibilityChanged => wake_history |= state.is_usage_visible(),
                 Request::QuotaSharesPending => workers.quota_shares_pending(),
-                Request::ClaudeProfileResolved | Request::QuotaPlansChanged => refresh_plans = true,
+                Request::QuotaPlansChanged => refresh_plans = true,
                 Request::ProviderConfigChanged => check_configs = true,
                 Request::AccountRoutesChanged(routes) => changes.harnesses.extend(routes),
                 Request::PlanHistoryBackfilled => {
@@ -1514,7 +1487,7 @@ mod tests {
             r#"{"oauthAccount":{"accountUuid":"fixture-max","organizationType":"claude_max","organizationRateLimitTier":"default_claude_max_5x"}}"#,
             0,
         );
-        let api = ClaudeApi::new(&home);
+        let api = ClaudeCli::new(&home);
         let (max, _, provisional, observed_ms) = api.legacy_plan_mismatch().unwrap();
         let db = dir.path().join("laptop.db");
         let mut laptop = Store::open(&db).unwrap();
@@ -1563,7 +1536,7 @@ mod tests {
         assert!(has_max_pro(&peer));
         drop(laptop);
 
-        let (state, workers, _) = AppState::open_workers(db, [api]).unwrap();
+        let (state, _workers, _) = AppState::open_workers(db, [api]).unwrap();
         let mut logins = isolated_logins();
         logins
             .sources
@@ -1613,54 +1586,32 @@ mod tests {
             }));
         drop(laptop);
 
-        // Simulate a verified profile becoming available without a file stamp change.
+        // A new local login cannot prove ownership of historical provisional rows.
         write_fixture(
             &home.join(".credentials.json"),
             r#"{"claudeAiOauth":{"accountUuid":"fixture-pro","subscriptionType":"pro"}}"#,
             10,
         );
-        let real = ClaudeApi::new(&home).local_login().unwrap().account_key;
-        {
-            let mut identity_revision = state.claude_identity_revision.lock().unwrap();
-            let mut laptop = state.lock_writer().unwrap();
-            let mut rekeys = vec![(provisional.clone(), real.clone())];
-            quota::apply_claude_rekeys(&state, &mut laptop, &mut identity_revision, &mut rekeys)
-                .unwrap();
-            assert!(rekeys.is_empty());
-        }
-        assert!(matches!(
-            workers
-                .sync
-                .try_iter()
-                .find(|request| !matches!(request, Request::QuotaSharesPending)),
-            Some(Request::ClaudeProfileResolved)
-        ));
+        let real = ClaudeCli::new(&home).local_login().unwrap().account_key;
         logins.record_current(&state).unwrap();
         assert!(
             matches!(&logins.official[&Harness::Claude].login, Login::Account(key) if key == &real)
         );
         let laptop = state.lock_writer().unwrap();
-        assert!(laptop
-            .quota_history(Harness::Claude, &provisional, 0)
-            .unwrap()
-            .is_empty());
         assert_eq!(
             laptop
-                .quota_history(Harness::Claude, &real, 0)
+                .quota_history(Harness::Claude, &provisional, 0)
                 .unwrap()
                 .len(),
             17
         );
+        assert!(laptop
+            .quota_history(Harness::Claude, &real, 0)
+            .unwrap()
+            .is_empty());
         assert!(laptop.account_logins().unwrap().iter().any(|login| {
             login.harness == Harness::Claude && login.account_key == real && login.to_ms.is_none()
         }));
-        let after = build_delta(&laptop, repaired_revision, options).unwrap();
-        assert!(apply_delta(&mut peer, &device, &after).unwrap().revision > repaired_revision);
-        assert!(!has_max_pro(&peer));
-        assert!(peer.peer_summaries().unwrap()[&device]
-            .plans
-            .iter()
-            .all(|(_, key, _)| { key != shared_provisional.as_ref() }));
     }
 
     #[cfg(windows)]
@@ -1730,7 +1681,6 @@ mod tests {
             codex: Some(root.join("codex")),
             antigravity: Some(root.join("antigravity")),
             antigravity_quota_rekeyed: false,
-            claude_identity_revision: 0,
             official: BTreeMap::new(),
             plans: KeyPlans::default(),
             applied: None,
@@ -1842,7 +1792,6 @@ mod tests {
             codex: None,
             antigravity: None,
             antigravity_quota_rekeyed: false,
-            claude_identity_revision: 0,
             official: BTreeMap::new(),
             plans: KeyPlans::default(),
             applied: None,
@@ -2258,7 +2207,6 @@ oauth = {{ storage = "file", key = "oauth/second" }}
             codex: None,
             antigravity: None,
             antigravity_quota_rekeyed: false,
-            claude_identity_revision: 0,
             official: BTreeMap::new(),
             plans: KeyPlans::default(),
             applied: None,
@@ -2309,7 +2257,6 @@ oauth = {{ storage = "file", key = "oauth/second" }}
             codex: None,
             antigravity: None,
             antigravity_quota_rekeyed: false,
-            claude_identity_revision: 0,
             official: BTreeMap::new(),
             plans: KeyPlans::default(),
             applied: None,

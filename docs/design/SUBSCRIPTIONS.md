@@ -62,7 +62,7 @@ Generic rule, applied by the frontend on `QuotaView.snapshot.windows` (no backen
 What this gives for each supported provider:
 | Provider | Short slot | Long slot | Not on the overview |
 |---|---|---|---|
-| Claude (official) | 5 小时 | 每周 | Opus / Sonnet / Fable 每周, OAuth apps / Cowork / Design 每周, extra usage |
+| Claude (official) | 5 小时 | 每周 | Opus / Sonnet / Fable 每周（以 Claude Code `/usage` 实际输出为准） |
 | Codex (ChatGPT) | 5 小时 | 每周 | — (plans without 5h, e.g. Pro Lite: 每周 only; free: 每天 + 30 天) |
 | Antigravity | tighter pool's 5 小时 | same pool's 每周 | the other pool, Argon 每周 |
 | Kimi Code | 5 小时 | 每周 | — |

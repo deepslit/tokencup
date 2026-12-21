@@ -14,28 +14,21 @@ Tokencup doesn't switch accounts. It records which accounts were logged in and c
 | Official logins | Each harness's own credential file: Claude `~/.claude/.credentials.json` (macOS keychain item), Codex `~/.codex/auth.json`, Antigravity / Gemini OAuth files, Kimi Code login |
 | Third-party key plans | Harness configs: Claude `settings.json` `env.ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`; Codex `config.toml` `model_providers.*` (`base_url`, key only if stored in the file); Kimi / Gemini equivalents. Also cc-switch's DB, read-only (`mode=ro`), as before. |
 
-- Credentials are read only at the moment of a quota request and held in memory. They are never stored, logged or
-  sent anywhere but that vendor's own quota endpoint (and, for Claude, Anthropic's
-  profile endpoint, §3 "Claude token identity").
+- Claude discovery reads local identity, plan and billing metadata. Tokencup skips OAuth token fields.
+  Other vendors' credentials, when required, stay in memory and go only to their own quota endpoint.
 - Tokencup writes nothing outside its own data dir.
 - Manual "API Key" entry stays only as a fallback, under Settings → 高级. Its keys go to the OS keychain as before.
 
 ## 2. Quotas
-- **Claude:** API first: the OAuth token from Claude Code's credentials, through Claude Code's own proxy (B22).
-  - On 403 / unreachable / timeout, fall back to the Claude Code CLI:
-    `claude --tools "" --no-session-persistence -p -- /usage`, run in a probe dir inside Tokencup's data dir.
-  - Only for CLI ≥ 2.1.178 (`claude --version`). Older versions would send "/usage" to the model as a prompt and
-    spend tokens.
-  - Parse "current session" / "current week" percentages and resets. Snapshot `source = cli`.
-  - If both fail, automatic polling for Claude pauses with the reason on the card, and the next manual refresh
-    tries again.
-- **Public releases keep the API-first default** (decided 2026-12-12; cc-switch does the same for Claude and Codex).
-  - Known risk: Anthropic's "Authentication and credential use" terms restrict third-party use of Claude.ai
-    credentials and allow enforcement without notice. A popular tool doing it is not permission.
-  - So: only the local token, only Anthropic's quota / profile endpoints, never stored or forwarded, never used for
-    model requests. The README and first-run summary say so, and the per-harness off switch stays easy to find.
-  - The CLI fallback must keep working, so a release can switch the default if the API is blocked.
-  - Google logins stay excluded (below), although cc-switch reads them.
+- **Claude Code** uses only the official CLI's `/usage` command, for automatic and manual checks.
+  - Check `claude --version` first. Require 2.1.178 or newer so older clients cannot treat the command as a prompt.
+  - Use the selected login's configuration directory and proxy settings. Run in an empty probe directory with user
+    settings only, tools and hooks disabled, strict MCP configuration and no session persistence.
+  - Read session, weekly and any available model windows from CLI output. New attempts use `source = cli`.
+    A missing, incompatible or failed CLI leaves the last successful reading available with an error.
+    Tokencup never calls Anthropic's usage or profile API directly.
+  - Start probes only with a visible window. Automatic probes are at least five minutes apart per account.
+    One manual retry is allowed during the interval. The CLI may access the network.
 - **Default network mode** (changes PROVIDERS.md "Network rule"): every official subscription is **automatic** by
   default, Claude included.
   - Adaptive cadence (B27).
@@ -45,18 +38,13 @@ Tokencup doesn't switch accounts. It records which accounts were logged in and c
 
 ## 3. Accounts and attribution (no switching)
 - **Account identity:** `accountKey` = hash of the vendor account id (or of the key for key plans), as today.
-- **Claude token identity.** Claude Code's credentials file carries no account id; `.claude.json` `oauthAccount` names
-  the last account Claude Code itself signed in. Another tool can replace the credentials with a different account's
-  token and leave `.claude.json` alone (seen in practice: the two named different plans in the same config dir). So:
-  - The `.claude.json` account is the token's identity only when their plans agree (credentials
-    `subscriptionType` / `rateLimitTier` vs `oauthAccount.organizationType` / `organizationRateLimitTier`), or when
-    the credentials carry no plan.
-  - On disagreement, Tokencup may ask Anthropic who the token is: `GET https://api.anthropic.com/api/oauth/profile`,
-    same token, same proxy and timeout as the usage call. Once per token (in-memory fingerprint), never while no
-    window is visible, never stored. This is the only call besides the quota endpoints that a harness credential may be sent to.
-  - Unresolved (expired token, offline, 4xx): the token gets a provisional key of its own (hash of config dir +
-    "unverified" + plan), labelled "<plan> (未确认账号)". Its plan, quota and login interval never go to the
-    `.claude.json` account. When the profile call later resolves it, provisional rows move to the real key.
+- **Claude identity** comes from local files or macOS Keychain metadata. Prefer the account ID in the
+  login record. The matching `.claude.json` project-independent profile supplies the billing date and can
+  supply a missing account ID or plan. Compare `subscriptionType` / `rateLimitTier` with
+  `oauthAccount.organizationType` / `organizationRateLimitTier`.
+  - Conflicting plans get a provisional key derived from the configuration directory, "unverified" and the plan.
+    Display "<plan> (未确认账号)" and omit the conflicting billing date. A subsequent login alone cannot prove
+    who owned historical provisional rows, so keep them separate.
   - A provisional login interval starts at the credentials file's mtime (its sign-in), not at first observation.
     Earlier events on that device stay with the `.claude.json` account: Claude Code's own last sign-in.
 - **Google plan (Antigravity / Gemini logins): never asked over the network.**

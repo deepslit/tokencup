@@ -6,6 +6,13 @@ Regenerate types with `pnpm contract` after any change in `crates/model`.
 
 Conventions: epoch-ms timestamps, USD amounts, camelCase fields, snake_case enum values.
 
+## Claude Code quota source
+
+New official Claude quota attempts, including failures, use `QuotaSnapshot.source = cli`.
+Historical API snapshots remain readable. A failed `/usage` check can leave a previous successful
+snapshot in the view with `lastError` set. Login, plan and billing discovery use local metadata.
+The wire format is unchanged.
+
 ## Quota estimates during upgrades
 
 `get_quota_shares` returns `recalculating?: boolean` on `QuotaShares`. When true, estimates use the previous completed rates and current usage while the replacement is built. `get_quota_weights` uses the same rates. The existing `quota-shares://updated` event signals the switch. Missing means no previous rates are in use.
@@ -131,7 +138,7 @@ The model id in `UsageEvent`, request detail, prices, rollups and sync denotes a
 - 0.8.1: `get_resources` → `ResourceSnapshot` / `HarnessResources` (CPU and memory per harness, child commands separate, Tokencup's own usage). Allowed for dashboard and widget.
 - 0.8.2: `QuotaView.lastError?` / `lastAttemptMs?` (optional). A failed fetch no longer replaces the card: `snapshot` stays the last successful one, `lastError` carries the failure. Backend B22.
 - 0.9.0: all optional. `LiveSession.activityExact?` (state from Claude Code's own `~/.claude/sessions/<pid>.json`), `contextTokens?` / `contextWindow?` (context occupancy), `cacheExpiresMs?` (prompt-cache TTL countdown), `reasoningEffort?`. `Overview.seriesByHarness?: HarnessSeries[]` (stacked day bars). Backend B26; spec docs/design/LIVE-SESSIONS.md "Live detail" and WIDGET-TIERS.md.
-- 0.10.0: zero-config discovery and accounts (docs/design/ACCOUNTS.md). Optional `QuotaView.loggedIn?` (current login of its harness; `false` → "未登录 · 上次 X"), `lastLoginMs?`, `usageEstimated?` (usage before the login timeline, "推测"). `AppSettings.discoverySeen?` (unset/false until the first-run summary was shown). Behaviour: Claude quota is automatic by default (API via Claude Code's proxy, CLI `/usage` fallback, snapshot `source = cli`). Switching (`switch_provider`, `undo_provider_switch`, `get_provider_switches`) is deprecated now and removed when backend B30 lands; the UI must stop calling them. Backend B30–B32.
+- 0.10.0: zero-config discovery and accounts (docs/design/ACCOUNTS.md). Optional `QuotaView.loggedIn?` (current login of its harness; `false` → "未登录 · 上次 X"), `lastLoginMs?`, `usageEstimated?` (usage before the login timeline, "推测"). `AppSettings.discoverySeen?` (unset/false until the first-run summary was shown). Behaviour: Claude quota is automatic by default (see Claude Code quota source above). Switching (`switch_provider`, `undo_provider_switch`, `get_provider_switches`) is deprecated now and removed when backend B30 lands; the UI must stop calling them. Backend B30–B32.
 - 0.10.1: `ProviderOrigin` gains `harness_config` (key plans discovered in a harness's own config). Backend B30.
 - 0.11.0 (breaking): switching removed. Commands `switch_provider`, `undo_provider_switch`, `get_provider_switches` and type `ProviderSwitch` are gone. `ProviderConfig.switchable` (always false) / `switchBlocked` (always null) stay one more release. Backend B30.
 - 0.12.0: plan dates without typing (docs/design/SUBSCRIPTIONS.md "Plan dates"). Optional `Subscription.billingSource?: BillingSource | null` (`detected` | `manual`; null = manual). Optional `AppSettings.dismissedPlans?: string[] | null`. Behaviour: the backend auto-adds detected Claude / ChatGPT subscriptions with their billing day and keeps `detected` ones up to date, then emits `settings://changed`. UI: badge "自动获取"; editing the billing day or start date sets `manual`; deleting a detected subscription appends its id to `dismissedPlans`. Backend B35.

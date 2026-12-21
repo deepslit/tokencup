@@ -212,7 +212,7 @@ pub fn run() {
             let data_dir = paths.dir;
             let db = paths.db;
             let (state, workers, settings) =
-                match AppState::open_workers(db, tokencup_quota::ClaudeApi::configured()) {
+                match AppState::open_workers(db, tokencup_quota::ClaudeCli::configured()) {
                     Ok(opened) => opened,
                     Err(error @ tokencup_store::StoreError::NewerSchema(_)) => {
                         use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
