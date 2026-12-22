@@ -171,7 +171,7 @@ If you use a tool from the second row, please [tell us](https://github.com/deeps
 - **It stays on your machine.** No telemetry, no account, no cloud.
 - **Replies and file contents are never stored.** Tokencup does keep each session's title (the start of your first prompt), its folder and git branch, the paths of files the AI edited and the names of commands it ran.
 - **Other apps' files are never changed.** Tokencup only reads them.
-- **Claude Code** subscriptions are detected locally. Online checks use your login with Anthropic's OAuth usage API and may query its profile endpoint to resolve conflicting identities. This third-party use can carry account risk. Turn Claude off under quota network settings to keep discovery local.
+- **Claude Code** subscriptions are detected locally. Online checks use your login with Anthropic's OAuth usage API and may query its profile endpoint to resolve conflicting identities. Claude Code may run `/usage` to renew an expired login. Third-party use can carry account risk. Turn Claude off under quota network settings to keep discovery local.
 - **Your logins go only to their own vendor**, to ask how much quota is left. Tokencup never uses your Google access: it opens that login file only to tell which account it is.
 - **Downloads** include a public price table and a small daily check for new releases on GitHub. Gitee is asked only when GitHub doesn't answer; it sees your IP address and nothing else. You can turn off each in Settings. The installer downloads only when you choose **Update now**.
 

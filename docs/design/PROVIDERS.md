@@ -55,8 +55,12 @@ the process environment. The lookup reads the following files without modifying 
 
 Official Claude requests validate the selected login's proxy before connecting. Invalid files, invalid
 proxy values and conflicting case variants stop the check. A configured proxy takes precedence over
-`NO_PROXY`. Removing a previously configured proxy blocks checks until it returns or Tokencup restarts.
-With no explicit route, process then static OS settings apply. A machine without a proxy connects directly.
+`NO_PROXY`. Tokencup remembers an explicit Claude settings proxy across restarts with an empty
+marker under `claude-proxy-required/<config-directory-hash>` in its own data directory. No URL,
+port, credentials or original path is saved. If the marker cannot be checked or created, the check stops.
+If the proxy disappears, API calls and CLI renewal stop until a valid proxy is restored in that
+configuration directory. Changing the proxy address is supported. On a profile that has never
+specified one, process then static OS settings apply. With no proxy configured it can connect directly.
 
 Harness-provided `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` support lowercase spellings. A single harness
 proxy covers both schemes. When a harness has no usable proxy, use the process proxy for the request scheme,

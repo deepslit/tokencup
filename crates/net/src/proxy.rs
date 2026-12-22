@@ -3,7 +3,7 @@ use std::process::Command;
 use reqwest::blocking::Client;
 use reqwest::{NoProxy, Proxy, Url};
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProxySettings {
     pub http: Option<Url>,
     pub https: Option<Url>,

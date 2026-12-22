@@ -330,21 +330,23 @@ impl QuotaProvider for ClaudeApi {
 
 impl NetworkQuotaProvider for ClaudeApi {
     fn fetch_selected(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt> {
-        self.fetch_attempts(select, false)
+        self.fetch_while_visible(select, false, || true)
     }
 
     fn fetch_manual(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt> {
-        self.fetch_attempts(select, true)
+        self.fetch_while_visible(select, true, || true)
     }
 }
 
 impl ClaudeApi {
-    fn fetch_attempts(
+    /// Recheck visibility before any follow-up after a slow API or CLI operation.
+    pub fn fetch_while_visible(
         &self,
         select: &mut dyn FnMut(&str) -> bool,
         manual: bool,
+        visible: impl Fn() -> bool,
     ) -> Vec<QuotaAttempt> {
-        if !self.is_available() {
+        if !visible() || !self.is_available() {
             return Vec::new();
         }
         // The CLI may update its own login. Read credentials again on every attempt.
@@ -352,15 +354,20 @@ impl ClaudeApi {
         let config_dir = self.credentials.as_deref().and_then(Path::parent);
         // Select the account before reading any proxy settings. Use one validated
         // route for both HTTPS requests and the optional authentication fallback.
-        let route = std::cell::OnceCell::new();
+        let resolve = || {
+            proxy::claude_route(
+                config_dir.ok_or(proxy::CLAUDE_PROXY_ERROR)?,
+                &probe_data_dir().ok_or(proxy::CLAUDE_PROXY_ERROR)?,
+                &self.proxy_required,
+            )
+        };
+        let resolved = std::cell::OnceCell::new();
         let route = || {
-            route
-                .get_or_init(|| {
-                    proxy::claude_route(
-                        config_dir.ok_or(proxy::CLAUDE_PROXY_ERROR)?,
-                        &self.proxy_required,
-                    )
-                })
+            if !visible() {
+                return Err("Claude quota check paused");
+            }
+            resolved
+                .get_or_init(resolve)
                 .as_ref()
                 .map_err(|error| *error)
         };
@@ -371,6 +378,7 @@ impl ClaudeApi {
                 client.get_or_init(|| proxy.clone().build_client(crate::net::client_builder()));
             request_json(client.as_ref(), endpoint, token)
         };
+        let profiles = TOKEN_PROFILES.get_or_init(TokenProfiles::default);
         fetch_usage(
             credentials.as_ref(),
             Poll {
@@ -380,23 +388,40 @@ impl ClaudeApi {
                 allow_cli: true,
                 #[cfg(target_os = "macos")]
                 from_keychain: _from_keychain,
-                profiles: TOKEN_PROFILES.get_or_init(TokenProfiles::default),
+                profiles,
             },
             select,
             http,
             |account| {
+                let dir = config_dir.ok_or(proxy::CLAUDE_PROXY_ERROR)?;
+                let original = credentials.as_ref().ok_or(LOGIN_EXPIRED)?;
+                let generation = fingerprint(oauth(original)).ok_or(LOGIN_EXPIRED)?;
                 let proxy = route()?.clone();
+                // A 401 may arrive well after the initial route was selected.
+                if proxy != resolve()? {
+                    return Err(proxy::CLAUDE_PROXY_ERROR.into());
+                }
+                proxy::validate_claude_cli(dir)?;
                 let data_dir = probe_data_dir().ok_or("CLI probe directory unavailable")?;
                 let path = crate::net::process::search_path().ok_or("CLI not found")?;
-                CLI.get_or_init(CliProbe::default).usage(ProbeRequest {
+                let output = CLI.get_or_init(CliProbe::default).usage(ProbeRequest {
                     account,
+                    generation: Some(generation),
                     manual,
-                    config_dir: config_dir.ok_or(proxy::CLAUDE_PROXY_ERROR)?,
-                    proxy,
+                    config_dir: dir,
+                    proxy: proxy.clone(),
                     data_dir: &data_dir,
                     path: &path,
                     timeout: USAGE_TIMEOUT,
-                })
+                });
+                if !visible() || proxy != resolve()? {
+                    return Err("Claude quota check paused or proxy changed".into());
+                }
+                let (updated, from_keychain) = self.read_credentials();
+                if from_keychain != _from_keychain {
+                    return Err("Claude login source changed".into());
+                }
+                after_cli(account, generation, updated, dir, profiles, output)
             },
         )
         .into_iter()
@@ -644,12 +669,51 @@ fn request_json(client: Option<&Client>, endpoint: &str, token: &str) -> Result<
     json_response(authorize(request, token, true), "Claude Code")
 }
 
+enum CliReading {
+    Windows(Vec<QuotaWindow>),
+    Renewed(zeroize::Zeroizing<String>),
+}
+
+// Claude Code owns the refresh operation. A successful subprocess exit (or a
+// parse failure) says nothing about whether it actually refreshed this login.
+fn after_cli(
+    account: &str,
+    previous: Fingerprint,
+    updated: Option<Value>,
+    dir: &Path,
+    profiles: &TokenProfiles,
+    output: Result<Vec<QuotaWindow>, String>,
+) -> Result<CliReading, String> {
+    let credentials = updated.ok_or(LOGIN_EXPIRED)?;
+    let current = oauth(&credentials);
+    let identity = local_identity(&credentials, Some(dir), Some(profiles));
+    if identity.provisional() || identity.key.as_deref() != Some(account) {
+        return Err("Claude login changed or could not be verified".into());
+    }
+    // Reuse usable /usage output without immediately querying the same quota.
+    let error = match output {
+        Ok(windows) => return Ok(CliReading::Windows(windows)),
+        Err(error) => error,
+    };
+    if fingerprint(current).is_some_and(|key| key != previous)
+        && reset_ms(&current["expiresAt"])
+            .is_some_and(|expiry| expiry > now_ms().saturating_add(EXPIRY_SLACK_MS))
+    {
+        if let Some(token) = text(&current["accessToken"]) {
+            return Ok(CliReading::Renewed(zeroize::Zeroizing::new(
+                token.to_owned(),
+            )));
+        }
+    }
+    Err(error)
+}
+
 fn fetch_usage(
     credentials: Option<&Value>,
     poll: Poll<'_>,
     select: &mut dyn FnMut(&str) -> bool,
     http: impl Fn(&str, &str) -> Result<Value, HttpError>,
-    cli: impl FnOnce(&str) -> Result<Vec<QuotaWindow>, String>,
+    cli: impl FnOnce(&str) -> Result<CliReading, String>,
 ) -> Option<QuotaAttempt> {
     let credentials = credentials.unwrap_or(&Value::Null);
     let oauth = oauth(credentials);
@@ -712,33 +776,32 @@ fn fetch_usage(
     Some(match usage {
         Ok(body) => parse_usage(&body, quota).into(),
         Err(mut error) => {
-            if let Some(reason) =
-                fallback_reason(&error).filter(|_| poll.allow_cli && error.retry_after.is_none())
+            if poll.allow_cli
+                && error.retry_after.is_none()
+                && error.message.starts_with(LOGIN_EXPIRED)
             {
                 match cli(&quota.account_key) {
-                    Ok(windows) => {
+                    Ok(CliReading::Windows(windows)) => {
                         quota.source = QuotaSource::Cli;
                         quota.fetched_ms = now_ms();
                         quota.windows = windows;
                         return Some(quota.into());
                     }
-                    Err(cli_error) => error.message = format!("{reason}; {cli_error}"),
+                    Ok(CliReading::Renewed(updated)) => {
+                        // A print-mode CLI may refresh before emitting unparseable
+                        // output. Retry usage once, never recurse through fallback.
+                        quota.fetched_ms = now_ms();
+                        return Some(match http(ENDPOINT, &updated) {
+                            Ok(body) => parse_usage(&body, quota).into(),
+                            Err(retry) => QuotaAttempt::failed(quota, retry),
+                        });
+                    }
+                    Err(cli_error) => error.message = format!("{LOGIN_EXPIRED}; {cli_error}"),
                 }
             }
             QuotaAttempt::failed(quota, error)
         }
     })
-}
-
-fn fallback_reason(error: &HttpError) -> Option<&'static str> {
-    // json_response sanitizes HTTP statuses and transport errors before returning them.
-    if error.message.starts_with(LOGIN_EXPIRED) {
-        Some(LOGIN_EXPIRED)
-    } else if error.message.starts_with("request refused (HTTP 403):") {
-        Some("API 403")
-    } else {
-        None
-    }
 }
 
 fn claude_plan(kind: &Value, tier: &Value) -> Option<Plan> {
@@ -1108,6 +1171,89 @@ mod tests {
     }
 
     #[test]
+    fn expired_login_retries_once_only_after_verified_cli_rotation() {
+        use std::cell::Cell;
+        let dir = tempfile::tempdir().unwrap();
+        let now = now_ms();
+        let profiles = TokenProfiles::default();
+        let credentials = |id: &str, token: &str, expires: i64| {
+            serde_json::json!({
+                "claudeAiOauth": {"accessToken":token, "expiresAt":expires, "accountUuid":id, "subscriptionType":"pro"}
+            })
+        };
+        let old = credentials("first", "expired", now - 1);
+        let key = fingerprint(oauth(&old)).unwrap();
+        let valid = now + 3_600_000;
+        let calls = Cell::new(0);
+        let fetch = |updated, rejected| {
+            fetch_usage(
+                Some(&old),
+                poll(&profiles, dir.path(), now),
+                &mut |_| true,
+                |endpoint, token| {
+                    assert_eq!(endpoint, ENDPOINT);
+                    assert!(token == "fresh");
+                    calls.set(calls.get() + 1);
+                    if rejected {
+                        return Err(LOGIN_EXPIRED.into());
+                    }
+                    Ok(serde_json::json!({"five_hour": {"utilization": 23}}))
+                },
+                |account| {
+                    after_cli(
+                        account,
+                        key,
+                        updated,
+                        dir.path(),
+                        &profiles,
+                        Err("unparsed".into()),
+                    )
+                },
+            )
+            .unwrap()
+            .snapshot
+        };
+        for invalid in [
+            None,
+            Some(credentials("first", "expired", valid)),
+            Some(credentials("first", "fresh", now)),
+            Some(credentials("other", "fresh", valid)),
+        ] {
+            assert!(fetch(invalid, false).error.is_some());
+        }
+        assert_eq!(calls.get(), 0);
+        let result = fetch(Some(credentials("first", "fresh", valid)), false);
+        assert_eq!(result.source, QuotaSource::Api);
+        assert!(result.error.is_none());
+        assert_eq!(result.windows[0].used_percent, 23.);
+        assert_eq!(calls.get(), 1);
+        assert!(fetch(Some(credentials("first", "fresh", valid)), true)
+            .error
+            .is_some());
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn cli_windows_require_the_same_login_and_do_not_trigger_a_second_fetch() {
+        let home = tempfile::tempdir().unwrap();
+        let profiles = TokenProfiles::default();
+        let now = now_ms();
+        let old = serde_json::json!({"claudeAiOauth":{"accessToken":"old","expiresAt":now,"accountUuid":"first"}});
+        let result = |id: &str| {
+            fetch_usage(Some(&old),poll(&profiles,home.path(),now),&mut |_|true,
+            |_,_|panic!("unexpected API call"), |account| {
+                let fresh = serde_json::json!({"claudeAiOauth":{"accountUuid":id,"accessToken":"fresh","expiresAt":now+3600000}});
+                after_cli(account,fingerprint(oauth(&old)).unwrap(),Some(fresh),home.path(),&profiles,
+                    Ok(vec![claude_window("five_hour",2.,None).unwrap()]))
+            }).unwrap().snapshot
+        };
+        assert!(result("other").error.is_some());
+        let snapshot = result("first");
+        assert_eq!(snapshot.source, QuotaSource::Cli);
+        assert_eq!(snapshot.windows[0].used_percent, 2.);
+    }
+
+    #[test]
     fn expired_credentials_use_cli_without_an_api_request() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join(".credentials.json");
@@ -1125,7 +1271,10 @@ mod tests {
                 poll(&profiles, home.path(), now),
                 &mut |_| true,
                 |_, _| panic!("expired credentials must skip the HTTP request"),
-                |account| fake.run(&probe, account, false, USAGE_TIMEOUT, Default::default()),
+                |account| {
+                    fake.run(&probe, account, false, USAGE_TIMEOUT, Default::default())
+                        .map(CliReading::Windows)
+                },
             )
             .unwrap()
             .snapshot
@@ -1153,7 +1302,7 @@ mod tests {
     }
 
     #[test]
-    fn only_auth_errors_can_use_cli() {
+    fn only_expired_logins_can_use_cli() {
         let config = tempfile::tempdir().unwrap();
         std::fs::write(
             config.path().join(".claude.json"),
@@ -1195,6 +1344,7 @@ mod tests {
                         USAGE_TIMEOUT,
                         proxy::settings(Some(Harness::Claude), Some(config.path()), None),
                     )
+                    .map(CliReading::Windows)
                 },
             )
             .unwrap()
@@ -1203,16 +1353,16 @@ mod tests {
         for (error, source, count) in [
             (
                 Some("request refused (HTTP 403): fixture"),
-                QuotaSource::Cli,
-                1,
+                QuotaSource::Api,
+                0,
             ),
-            (Some(LOGIN_EXPIRED), QuotaSource::Cli, 2),
+            (Some(LOGIN_EXPIRED), QuotaSource::Cli, 1),
             (
                 Some("request refused (HTTP 500): fixture"),
                 QuotaSource::Api,
-                2,
+                1,
             ),
-            (None, QuotaSource::Api, 2),
+            (None, QuotaSource::Api, 1),
         ] {
             let result = fetch(error, &CliProbe::default());
             assert_eq!(result.source, source);
@@ -1232,7 +1382,7 @@ mod tests {
             let result = fetch(Some(message), &CliProbe::default());
             assert_eq!(result.source, QuotaSource::Api);
             assert_eq!(result.error.as_deref(), Some(message));
-            assert_eq!(fake.count("usage"), 2);
+            assert_eq!(fake.count("usage"), 1);
         }
     }
 

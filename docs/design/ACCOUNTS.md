@@ -23,13 +23,19 @@ Tokencup doesn't switch accounts. It records which accounts were logged in and c
 ## 2. Quotas
 - **Claude Code** checks `GET https://api.anthropic.com/api/oauth/usage` through the login's proxy
   (PROVIDERS.md). Automatic attempts are at least five minutes apart and require a visible window.
-  - Only expired logins, 401 or 403 can try the official CLI's `/usage` command (2.1.178 or newer).
-    Use the same route and login in an empty probe directory with tools and session persistence disabled.
-    Network and proxy failures and rate limits do not trigger CLI retries.
-  - Successful fallback snapshots use `source = cli`. Other attempts use `source = api`.
-    Retain the previous successful reading on failure. Turning networking off blocks both paths.
-  - Subscription OAuth use by third parties carries account risk. Never refresh or write credentials,
-    forward tokens to custom base URLs, or use the login to send a model prompt.
+  - On expiry (including a one-minute safety margin) or a 401, try Claude Code 2.1.178+ with
+    `-p -- /usage`. Claude Code can renew its own login. Tokencup never exchanges refresh tokens or
+    writes credentials. Use the same proxy and login in an empty directory with tools, hooks, MCP
+    servers and session persistence disabled. A 403, rate limit, Retry-After or network error stops the check.
+  - At most one automatic CLI attempt per account and access token per process. A manual retry is
+    rate limited. The CLI may make multiple connections internally. Skip renewal for incompatible
+    proxy settings or alternate credential sources. Require a visible window before follow-up requests.
+  - Re-read the login after the process exits and check the account and proxy. Use valid CLI windows
+    directly (`source = cli`). If parsing fails but the access token rotated and has a valid new expiry,
+    retry the usage endpoint once (`source = api`). Keep the last successful reading on error.
+    A login that cannot be renewed may require the user to sign in again through Claude Code.
+  - Subscription OAuth use by third parties carries account risk. Never forward tokens to custom
+    base URLs or use the login to send a model prompt. Turning networking off blocks both paths.
 - **Default network mode** (changes PROVIDERS.md "Network rule"): every official subscription is **automatic** by
   default, Claude included.
   - Adaptive cadence (B27).
