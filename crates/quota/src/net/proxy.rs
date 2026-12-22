@@ -143,6 +143,87 @@ fn omp_proxy() -> Option<ProxySettings> {
     Some(settings)
 }
 
+pub(crate) const CLAUDE_PROXY_ERROR: &str =
+    "Claude proxy unavailable or invalid. Check settings.json and proxy environment.";
+
+// Never let an unusable Claude route turn into a system proxy or a direct request.
+// Remember a configured route across transient file deletion during this provider's lifetime.
+pub(crate) fn claude_route(
+    dir: &Path,
+    required: &std::sync::atomic::AtomicBool,
+) -> Result<ProxySettings, &'static str> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let path = dir.join("settings.json");
+    if path.try_exists().map_err(|_| CLAUDE_PROXY_ERROR)? {
+        let settings = read_jsonc(&path)
+            .filter(Value::is_object)
+            .ok_or(CLAUDE_PROXY_ERROR)?;
+        if let Some(env) = settings.get("env") {
+            let env = env.as_object().ok_or(CLAUDE_PROXY_ERROR)?;
+            let route = strict_proxy(|name| {
+                env.get(name)
+                    .map(|value| value.as_str().map(str::to_owned).ok_or(CLAUDE_PROXY_ERROR))
+                    .transpose()
+            });
+            if !matches!(route, Ok(None)) {
+                required.store(true, Relaxed);
+            }
+            if let Some(proxy) = route? {
+                return Ok(proxy);
+            }
+        }
+    }
+    if required.load(Relaxed) {
+        return Err(CLAUDE_PROXY_ERROR);
+    }
+    if std::env::var_os("REQUEST_METHOD").is_none() {
+        if let Some(proxy) = strict_proxy(|name| {
+            std::env::var_os(name)
+                .map(|value| value.into_string().map_err(|_| CLAUDE_PROXY_ERROR))
+                .transpose()
+        })? {
+            return Ok(proxy);
+        }
+    }
+    let mut route = ProxySettings::default().resolved();
+    if route.https.is_none() {
+        route.https.clone_from(&route.http);
+    }
+    route.bypass = Some(String::new());
+    Ok(route)
+}
+
+fn strict_proxy(
+    mut get: impl FnMut(&str) -> Result<Option<String>, &'static str>,
+) -> Result<Option<ProxySettings>, &'static str> {
+    let mut entry = |key: &str| {
+        let mut selected = None;
+        for name in [key.to_owned(), key.to_ascii_lowercase()] {
+            if let Some(value) = get(&name)? {
+                let url = proxy_url(&value)
+                    .filter(|url| url.port() != Some(0))
+                    .ok_or(CLAUDE_PROXY_ERROR)?;
+                if selected.as_ref().is_some_and(|other| other != &url) {
+                    return Err(CLAUDE_PROXY_ERROR);
+                }
+                selected = Some(url);
+            }
+        }
+        Ok(selected)
+    };
+    let route = ProxySettings {
+        https: entry("HTTPS_PROXY")?,
+        http: entry("HTTP_PROXY")?,
+        all: entry("ALL_PROXY")?,
+        // Never allow a wildcard or inherited NO_PROXY to bypass this route.
+        bypass: Some(String::new()),
+    };
+    Ok(
+        (route.https.is_some() || route.http.is_some() || route.all.is_some())
+            .then(|| route.resolve_with(Default::default(), ProxySettings::default)),
+    )
+}
+
 fn json_proxy(dir: &Path) -> ProxySettings {
     let config = read_jsonc(&dir.join("settings.json")).unwrap_or_default();
     from_json(&config["env"])
@@ -205,6 +286,41 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn claude_routes_are_per_profile_and_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let required = Default::default();
+        let route = || claude_route(dir.path(), &required);
+        for invalid in [
+            "{",
+            "null",
+            r#"{"env":[]}"#,
+            r#"{"env":{"HTTPS_PROXY":null}}"#,
+            r#"{"env":{"https_proxy":"ftp://localhost","HTTP_PROXY":"localhost:9"}}"#,
+            r#"{"env":{"https_proxy":"localhost:1","HTTPS_PROXY":"localhost:2"}}"#,
+        ] {
+            std::fs::write(&path, invalid).unwrap();
+            assert_eq!(route().err(), Some(CLAUDE_PROXY_ERROR));
+        }
+        std::fs::write(
+            &path,
+            r#"{"env":{"http_proxy":"localhost:9","NO_PROXY":"*"}}"#,
+        )
+        .unwrap();
+        let resolved = route().unwrap();
+        assert_eq!(resolved.https.unwrap().port(), Some(9));
+        assert_eq!(resolved.bypass.as_deref(), Some(""));
+        std::fs::write(
+            &path,
+            r#"{"env":{"HTTPS_PROXY":"localhost:8","http_proxy":"localhost:9"}}"#,
+        )
+        .unwrap();
+        assert_eq!(route().unwrap().https.unwrap().port(), Some(8));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(route().err(), Some(CLAUDE_PROXY_ERROR));
+    }
 
     #[test]
     fn claude_resolves_config_env_and_ignores_unrelated_or_missing_settings() {
@@ -355,8 +471,19 @@ mod tests {
                 format!("[shell_environment_policy.set]\nHTTPS_PROXY = '{address}'\nNO_PROXY = 'unused.test'\n[env]\nHTTPS_PROXY = '{address}'\nNO_PROXY = 'unused.test'"),
             )
             .unwrap();
-            let request = settings(Some(harness), Some(dir.path()), None)
-                .client()
+            let client = if harness == Harness::Claude {
+                std::fs::write(
+                    dir.path().join("settings.json"),
+                    serde_json::json!({"env":{"HTTPS_PROXY":address,"NO_PROXY":"*"}}).to_string(),
+                )
+                .unwrap();
+                claude_route(dir.path(), &Default::default())
+                    .unwrap()
+                    .build_client(client_builder())
+            } else {
+                settings(Some(harness), Some(dir.path()), None).client()
+            };
+            let request = client
                 .unwrap()
                 .get("https://127.0.0.1:0/usage")
                 .timeout(Duration::from_secs(2));

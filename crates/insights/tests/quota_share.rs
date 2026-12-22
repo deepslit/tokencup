@@ -332,6 +332,77 @@ fn upgrade_serves_one_generation_through_restarts_and_publishes_once() {
 }
 
 #[test]
+fn claude_repair_keeps_codex_fits_and_resumes_the_live_tail() {
+    let mut fixture = Fixture::new();
+    subscription(&mut fixture, Harness::Codex, ACCOUNT);
+    subscription(&mut fixture, Harness::Claude, SECOND_ACCOUNT);
+    train(&mut fixture, START, 12, false);
+    let now = START + 4 * DAY;
+    for i in 0..3 {
+        let mut row = snapshot(
+            Harness::Claude,
+            SECOND_ACCOUNT,
+            START + i * HOUR,
+            vec![point(
+                QuotaWindowKind::Weekly,
+                None,
+                10. + i as f64,
+                START + WEEK,
+            )],
+        );
+        row.plan = Some("pro".into());
+        fixture.store.record_quota(row).unwrap();
+    }
+    drain(&fixture, now, 32);
+    let view = |f: &Fixture| read(f, range(START, now), QuotaShareGroup::Total, None);
+    let codex = |f: &Fixture| {
+        view(f)
+            .pools
+            .into_iter()
+            .find(|pool| pool.subscription_id.starts_with("codex:"))
+            .unwrap()
+    };
+    let before = codex(&fixture);
+    let real = "aaaaaaaabbbbbbbb";
+    assert_eq!(
+        fixture
+            .store
+            .rekey_claude_account(SECOND_ACCOUNT, real)
+            .unwrap()
+            .quotas,
+        3
+    );
+    fixture.settings.subscriptions.pop();
+    subscription(&mut fixture, Harness::Claude, real);
+    let first = advance(&fixture.ctx(now), 1).unwrap();
+    assert_eq!(first.snapshots, 1);
+    assert_eq!(codex(&fixture), before);
+    assert_eq!(view(&fixture).recalculating, None);
+    weekly(&mut fixture, now - MINUTE, 65., START + WEEK);
+    let mut total = first.snapshots;
+    for _ in 0..16 {
+        let progress = advance(&fixture.ctx(now), 1).unwrap();
+        total += progress.snapshots;
+        if !progress.remaining {
+            break;
+        }
+    }
+    assert_eq!(total, 4);
+    assert_eq!(codex(&fixture).used_percent_now, Some(65.));
+    assert_eq!(
+        fixture
+            .store
+            .rekey_claude_account(SECOND_ACCOUNT, real)
+            .unwrap()
+            .quotas,
+        0
+    );
+    let idle = advance(&fixture.ctx(now), 1).unwrap();
+    assert_eq!(idle.snapshots, 0);
+    assert!(!idle.remaining && !idle.changed);
+}
+
+#[test]
 fn replay_keeps_existing_subscriptions_on_addition_but_drops_removed_accounts() {
     let mut fixture = Fixture::new();
     subscription(&mut fixture, Harness::Codex, ACCOUNT);

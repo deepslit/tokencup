@@ -384,6 +384,19 @@ impl Store {
         Ok(true)
     }
 
+    pub fn claude_login_was_split(
+        &self,
+        key: &str,
+        provisional: &str,
+        stamp: i64,
+    ) -> StoreResult<bool> {
+        Ok(self
+            .kv_get(&format!(
+                "subscription:claude-identity-repair:{key}:{provisional}:{stamp}"
+            ))?
+            .unwrap_or(false))
+    }
+
     /// Correct rows written when the credentials and the local profile belonged
     /// to different Claude accounts. Complete once per observed mismatch.
     pub fn repair_legacy_claude_plan_identity(
@@ -816,6 +829,11 @@ fn move_claude_rows(
             [from],
         )?;
     }
+    let edit_start: i64 = conn.query_row(
+        "SELECT snapshot_edits FROM quota_rate_revision WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )?;
     let (quotas, logins) = if let Some((profile_plan, since)) = mismatch {
         let mut quotas = 0;
         for (id, _, plan) in quota_plans {
@@ -839,6 +857,20 @@ fn move_claude_rows(
             crate::account_logins::rekey_claude_logins(conn, from, to, None)?,
         )
     };
+    if quotas != 0 {
+        // Only certify edits within this transaction. An intervening delete or
+        // another provider's edit must still force the regular full replay.
+        let end: i64 = conn.query_row(
+            "SELECT snapshot_edits FROM quota_rate_revision WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        let key = crate::quota_share::CLAUDE_EDITS;
+        let start = crate::read_kv::<(i64, i64)>(conn, key)?
+            .filter(|(_, last)| *last == edit_start)
+            .map_or(edit_start, |(first, _)| first);
+        crate::write_kv(conn, key, &(start, end))?;
+    }
     if plans != 0 || quotas != 0 || logins != 0 {
         bump_version(conn)?;
     }

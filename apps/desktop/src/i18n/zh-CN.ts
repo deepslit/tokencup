@@ -699,7 +699,7 @@ const zh = {
     removeHarness: "从订阅中移除 {{name}}",
     planPrice: "{{name}} 的月费（美元）",
     quotaNetwork: "配额联网",
-    quotaNetworkDesc: "选择何时联网查询官方账号的配额。Claude 订阅在本地识别。额度只通过 Claude Code 的 /usage 查询，需要 2.1.178 或更高版本。",
+    quotaNetworkDesc: "Claude 订阅在本地识别。联网时使用登录凭据向 Anthropic 查询额度，账号信息冲突时可能查询账户资料。第三方使用订阅凭据存在账号风险。关闭 Claude 联网仍可识别订阅。",
     manualAdd: "高级 · 手动添加",
     readCcSwitch: "从 cc-switch 同步供应商",
     readCcSwitchDesc: "只读，不保存 key，也不改动 cc-switch。",

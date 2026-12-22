@@ -219,7 +219,6 @@ impl ProbeDir {
         let mut command = Command::new(binary);
         command
             .current_dir(&self.cwd)
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("TERM", "dumb")
             .env("NO_COLOR", "1")
@@ -583,7 +582,6 @@ pub(crate) mod tests {
                      if /i not \"%CLAUDE_CONFIG_DIR%\"==\"%~dp0test-login\" exit /b 33\r\n\
                      if not \"%TZ%\"==\"UTC\" exit /b 23\r\n\
                      if /i not \"%CD%\"==\"%~dp0probe\\claude\" exit /b 27\r\n\
-                     if not \"%CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC%\"==\"1\" exit /b 28\r\n\
                      if not \"%DISABLE_AUTOUPDATER%\"==\"1\" exit /b 29\r\n\
                      if not \"%TERM%\"==\"dumb\" exit /b 30\r\n\
                      if not \"%NO_COLOR%\"==\"1\" exit /b 31\r\n\
@@ -619,7 +617,7 @@ pub(crate) mod tests {
                      [ \"$8\" = --no-session-persistence ] && [ \"$9\" = -p ] && \
                      [ \"${{10}}\" = -- ] && [ \"${{11}}\" = /usage ] && \
                      [ \"$CLAUDE_CONFIG_DIR\" = \"$root/test-login\" ] && [ \"$TZ\" = UTC ] && [ . -ef \"$root/probe/claude\" ] && \
-                     [ \"$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\" = 1 ] && [ \"$DISABLE_AUTOUPDATER\" = 1 ] && \
+                     [ \"$DISABLE_AUTOUPDATER\" = 1 ] && \
                      [ \"$TERM\" = dumb ] && [ \"$NO_COLOR\" = 1 ] || exit 20\n\
                      if [ -f \"$root/require-proxy\" ]; then\n\
                      [ \"$HTTPS_PROXY\" = http://127.0.0.1:9/ ] && \

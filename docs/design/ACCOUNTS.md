@@ -14,21 +14,22 @@ Tokencup doesn't switch accounts. It records which accounts were logged in and c
 | Official logins | Each harness's own credential file: Claude `~/.claude/.credentials.json` (macOS keychain item), Codex `~/.codex/auth.json`, Antigravity / Gemini OAuth files, Kimi Code login |
 | Third-party key plans | Harness configs: Claude `settings.json` `env.ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY`; Codex `config.toml` `model_providers.*` (`base_url`, key only if stored in the file); Kimi / Gemini equivalents. Also cc-switch's DB, read-only (`mode=ro`), as before. |
 
-- Claude discovery reads local identity, plan and billing metadata. Tokencup skips OAuth token fields.
+- Claude discovery uses local identity, plan and billing metadata. An enabled quota check uses the
+  login token in memory only for Anthropic's usage endpoint and, in the conflict case below, its profile endpoint.
   Other vendors' credentials, when required, stay in memory and go only to their own quota endpoint.
 - Tokencup writes nothing outside its own data dir.
 - Manual "API Key" entry stays only as a fallback, under Settings → 高级. Its keys go to the OS keychain as before.
 
 ## 2. Quotas
-- **Claude Code** uses only the official CLI's `/usage` command, for automatic and manual checks.
-  - Check `claude --version` first. Require 2.1.178 or newer so older clients cannot treat the command as a prompt.
-  - Use the selected login's configuration directory and proxy settings. Run in an empty probe directory with user
-    settings only, tools and hooks disabled, strict MCP configuration and no session persistence.
-  - Read session, weekly and any available model windows from CLI output. New attempts use `source = cli`.
-    A missing, incompatible or failed CLI leaves the last successful reading available with an error.
-    Tokencup never calls Anthropic's usage or profile API directly.
-  - Start probes only with a visible window. Automatic probes are at least five minutes apart per account.
-    One manual retry is allowed during the interval. The CLI may access the network.
+- **Claude Code** checks `GET https://api.anthropic.com/api/oauth/usage` through the login's proxy
+  (PROVIDERS.md). Automatic attempts are at least five minutes apart and require a visible window.
+  - Only expired logins, 401 or 403 can try the official CLI's `/usage` command (2.1.178 or newer).
+    Use the same route and login in an empty probe directory with tools and session persistence disabled.
+    Network and proxy failures and rate limits do not trigger CLI retries.
+  - Successful fallback snapshots use `source = cli`. Other attempts use `source = api`.
+    Retain the previous successful reading on failure. Turning networking off blocks both paths.
+  - Subscription OAuth use by third parties carries account risk. Never refresh or write credentials,
+    forward tokens to custom base URLs, or use the login to send a model prompt.
 - **Default network mode** (changes PROVIDERS.md "Network rule"): every official subscription is **automatic** by
   default, Claude included.
   - Adaptive cadence (B27).
@@ -42,9 +43,13 @@ Tokencup doesn't switch accounts. It records which accounts were logged in and c
   login record. The matching `.claude.json` project-independent profile supplies the billing date and can
   supply a missing account ID or plan. Compare `subscriptionType` / `rateLimitTier` with
   `oauthAccount.organizationType` / `organizationRateLimitTier`.
-  - Conflicting plans get a provisional key derived from the configuration directory, "unverified" and the plan.
-    Display "<plan> (未确认账号)" and omit the conflicting billing date. A subsequent login alone cannot prove
-    who owned historical provisional rows, so keep them separate.
+  - A Pro credential can outlive a Max upgrade. Corroborate the profile with a matching credential ID,
+    a matching Claude usage cache dated since login, or continuity of account and credential timestamp.
+    Across restarts check the recorded subscription start and original Pro login. Preserve the old Pro
+    interval and repair a previous split only for a matching repair marker.
+  - For unresolved conflicts use a provisional account without a billing date. During an enabled visible
+    check, `GET https://api.anthropic.com/api/oauth/profile` may identify the token. Cache the result
+    in memory and move provisional records only on confirmation.
   - A provisional login interval starts at the credentials file's mtime (its sign-in), not at first observation.
     Earlier events on that device stay with the `.claude.json` account: Claude Code's own last sign-in.
 - **Google plan (Antigravity / Gemini logins): never asked over the network.**

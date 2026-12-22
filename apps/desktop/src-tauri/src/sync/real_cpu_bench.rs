@@ -362,6 +362,7 @@ fn real_cpu() {
         codex: Some(root.clone()),
         antigravity: None,
         antigravity_quota_rekeyed: false,
+        claude_identity_revision: 0,
         official: BTreeMap::new(),
         plans: KeyPlans::default(),
         applied: None,
