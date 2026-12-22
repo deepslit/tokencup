@@ -130,7 +130,8 @@ The weight details on the Models page show a requested mode as a multiple of Sta
 ## Comparing with the vendor number
 - `estimatePercentNow` is the formula applied to the current window's usage, from the window start
   (`resetsAt − length`) to now, local and peers.
-- The UI shows it next to the vendor number and never forces them equal, for example
+- Overview shows the estimate for the selected range and its progress bar. Its tooltip describes the limits of recorded usage. Cloud tasks and unlinked devices can be missing.
+- Detail views can show the weekly estimate next to the vendor number and never force them equal, for example
   "本周估算 ≈83%（±8%）· 官方 89%".
   - The difference covers web usage, usage before tracking, and model error. The UI explains this on hover:
     "差值包括网页端用量、开始记录前的用量和估算误差".

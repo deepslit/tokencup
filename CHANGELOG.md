@@ -1,5 +1,13 @@
 # Release notes
 
+## 0.1.12 - 2026-12-22
+
+- Choose Beijing or another time zone under Settings → Appearance → Statistics time zone. Reports follow the system by default. Changing the zone preserves original records and quota reset times. Archived and synced daily totals keep their recorded dates.
+- Overview quota cards keep the estimate and progress bar for the selected period and drop the weekly comparison with the provider total.
+- Claude subscription checks use Anthropic’s usage API again. Tokencup may check the account with Anthropic when identity is unclear and ask the official Claude Code CLI to renew an expired or expiring login. Network checks can be turned off in Settings.
+- Tokencup checks proxy settings separately for each Claude login. Invalid or conflicting settings, or a missing previously configured Claude proxy, pause checks even after a restart.
+- Fixed Claude Max upgrades that could still appear as Pro. Tokencup preserves the earlier plan history and avoids unnecessary quota share recalculations when account details change.
+
 ## 0.1.11 - 2026-12-21
 
 - Tokencup now checks official Claude quotas exclusively through Claude Code's /usage command. It still detects accounts, plans and billing dates locally and no longer calls Anthropic's usage or profile API directly.
