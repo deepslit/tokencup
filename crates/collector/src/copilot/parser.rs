@@ -344,6 +344,20 @@ impl State {
     }
 }
 
+/// Reuse the native token-detail precedence for an exported cloud event.
+pub fn remote_usage(event: &Value) -> Option<(String, String, TokenCounts, bool)> {
+    if event["type"] != "session.usage_record" {
+        return None;
+    }
+    let record = Record::from_event(event, Some(0), false)?;
+    Some((
+        record.identity,
+        record.model,
+        record.tokens,
+        record.is_error,
+    ))
+}
+
 impl Record {
     fn from_event(event: &Value, timestamp: Option<i64>, is_subagent: bool) -> Option<Self> {
         let usage = &event["data"]["usage"];

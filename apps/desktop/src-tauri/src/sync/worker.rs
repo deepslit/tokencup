@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tokencup_collector::codex::CodexSource;
 use tokencup_collector::common::{ReadControl, ReadOutcome};
+use tokencup_collector::remote::RemoteSource;
 use tokencup_collector::replay_versions;
 use tokencup_collector::{antigravity, claude::ClaudeSource};
 use tokencup_model::{Harness, LiveSession, SyncStats, UsageSource};
@@ -90,6 +91,7 @@ const STORAGE_RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 enum Source {
+    Remote(RemoteSource),
     Claude(Arc<ClaudeSource>),
     Other(Arc<dyn UsageSource>),
 }
@@ -97,6 +99,7 @@ enum Source {
 impl Source {
     fn usage(&self) -> &dyn UsageSource {
         match self {
+            Self::Remote(source) => source,
             Self::Claude(source) => source.as_ref(),
             Self::Other(source) => source.as_ref(),
         }
@@ -190,7 +193,7 @@ impl Finished {
             antigravity::cleanup_snapshots(&state.db.with_file_name("antigravity-snapshots"));
         }
         phase.set("checking parser and cursor state");
-        let replay_jobs = if collection.prepare_replay {
+        let replay_jobs = if collection.prepare_replay && !matches!(input, Source::Remote(_)) {
             #[cfg(all(test, windows))]
             let _stage = collection_stage(CollectionStage::Parser);
             tokencup_store::prepare_replays(&mut writer, harness, replay_versions(harness)).ok()
@@ -201,38 +204,53 @@ impl Finished {
         #[cfg(all(test, windows))]
         let _stage = collection_stage(CollectionStage::Ingest);
         let prepare = started.elapsed();
-        let (result, reads) = control.run(|| match (harness, paths.as_ref()) {
-            (Harness::Claude, Some(paths)) => {
-                if let Some(root) = source.watch_roots().pop() {
-                    let claude = ClaudeSource::changed_transcripts(root, paths.clone());
-                    let stats = tokencup_store::sync_indexed_claude(&mut writer, &claude)?;
-                    return finish_source_sync(&mut writer, harness, stats);
+        let (result, reads) = control.run(|| {
+            if let Source::Remote(remote) = input {
+                return sync_source(remote, &mut writer);
+            }
+            let mut stats = match (input, paths.as_ref()) {
+                (_, Some(paths)) if harness == Harness::Claude => {
+                    if let Some(root) = source.watch_roots().pop() {
+                        let changed = ClaudeSource::changed_transcripts(root, paths.clone());
+                        tokencup_store::sync_indexed_claude(&mut writer, &changed)?
+                    } else {
+                        tokencup_store::sync_live_source(&mut writer, source)?
+                    }
                 }
-                sync_source(source, &mut writer)
-            }
-            (Harness::Claude, None) => {
-                if let Source::Claude(claude) = input {
-                    let stats = tokencup_store::sync_indexed_claude(&mut writer, claude)?;
-                    return finish_source_sync(&mut writer, harness, stats);
+                (Source::Claude(claude), None) => {
+                    tokencup_store::sync_indexed_claude(&mut writer, claude)?
                 }
-                sync_source(source, &mut writer)
-            }
-            (Harness::Codex, Some(paths)) => {
-                if let Some(home) = source.watch_roots().first().and_then(|root| root.parent()) {
-                    return sync_source(
-                        &CodexSource::changed_rollouts(home, paths.clone()),
-                        &mut writer,
-                    );
+                (_, Some(paths)) if harness == Harness::Codex => {
+                    if let Some(home) = source.watch_roots().first().and_then(|root| root.parent())
+                    {
+                        tokencup_store::sync_live_source(
+                            &mut writer,
+                            &CodexSource::changed_rollouts(home, paths.clone()),
+                        )?
+                    } else {
+                        tokencup_store::sync_live_source(&mut writer, source)?
+                    }
                 }
-                sync_source(source, &mut writer)
+                _ if harness == Harness::Antigravity => {
+                    let directory = state.db.with_file_name("antigravity-snapshots");
+                    antigravity::with_watch_paths(
+                        paths.clone().unwrap_or_default(),
+                        &directory,
+                        || tokencup_store::sync_live_source(&mut writer, source),
+                    )?
+                }
+                _ => tokencup_store::sync_live_source(&mut writer, source)?,
+            };
+            let remote = RemoteSource::new(&state.db, harness);
+            if remote.present() {
+                let extra = tokencup_store::sync_live_source(&mut writer, &remote)?;
+                stats.files_scanned += extra.files_scanned;
+                stats.files_changed += extra.files_changed;
+                stats.events_inserted += extra.events_inserted;
+                stats.sessions_upserted += extra.sessions_upserted;
+                stats.errors.extend(extra.errors);
             }
-            (Harness::Antigravity, _) => {
-                let directory = state.db.with_file_name("antigravity-snapshots");
-                antigravity::with_watch_paths(paths.clone().unwrap_or_default(), &directory, || {
-                    sync_source(source, &mut writer)
-                })
-            }
-            _ => sync_source(source, &mut writer),
+            finish_source_sync(&mut writer, harness, stats)
         });
         let git_projects = std::mem::take(&mut writer.git_projects);
         let keep_reader = !writer.unavailable && writer.reader().is_autocommit();
@@ -562,8 +580,14 @@ impl Workers {
         sources: &[Arc<dyn UsageSource>],
         claude: Option<&Arc<ClaudeSource>>,
     ) {
+        let remote: BTreeSet<_> = Harness::ALL
+            .into_iter()
+            .filter(|&h| h != Harness::Unknown && RemoteSource::new(&state.db, h).present())
+            .collect();
         for (&harness, worker) in &mut self.sources {
-            if !sources.iter().any(|source| source.harness() == harness) {
+            if !sources.iter().any(|source| source.harness() == harness)
+                && !remote.contains(&harness)
+            {
                 if let Some(startup) = &mut self.startup {
                     startup.removed(harness);
                 }
@@ -595,10 +619,19 @@ impl Workers {
                 worker.replays_checked = false;
             }
         }
+        for &harness in &remote {
+            if !sources.iter().any(|s| s.harness() == harness) {
+                let worker = self.sources.entry(harness).or_default();
+                worker.source = Some(Source::Remote(RemoteSource::new(&state.db, harness)));
+                worker.replays.clear();
+                worker.replays_checked = true;
+            }
+        }
         let present: BTreeSet<_> = sources
             .iter()
             .filter(|source| tokencup_collector::is_present(source.as_ref()))
             .map(|source| source.harness())
+            .chain(remote)
             .collect();
         if let Ok(mut status) = state.status.lock() {
             for item in &mut status.sources {
@@ -1319,6 +1352,57 @@ mod tests {
             .unwrap()
             .needs_timing_replay(harness, version)
             .unwrap());
+    }
+
+    #[test]
+    fn remote_receipts_reach_the_desktop_with_and_without_native_logs() {
+        use tokencup_collector::remote::Receipt;
+        for native in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("fixture.db");
+            let (state, receivers, _) = AppState::open(db.clone()).unwrap();
+            let harness = Harness::Antigravity;
+            let remote = RemoteSource::new(&db, harness);
+            remote
+                .append(&Receipt {
+                    session: "synthetic".into(),
+                    request: "1".into(),
+                    model: "test".into(),
+                    at_ms: chrono::Utc::now().timestamp_millis(),
+                    tokens: tokencup_model::TokenCounts {
+                        input: 4,
+                        ..Default::default()
+                    },
+                    caller: None,
+                    failed: false,
+                })
+                .unwrap();
+            let mut sources: Vec<Arc<dyn UsageSource>> = vec![];
+            if native {
+                sources.push(Arc::new(antigravity::AntigravitySource::new(
+                    dir.path().join("agy"),
+                )));
+            }
+            let mut workers = Workers::new(Watchdog::default());
+            workers.update(&state, &sources, None);
+            let app = mock_builder()
+                .manage(state)
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            workers.request(app.handle(), None, None, false);
+            let Request::Finished(_, result) =
+                receivers.sync.recv_timeout(HANDSHAKE_TIMEOUT).unwrap()
+            else {
+                panic!("expected finished worker")
+            };
+            let stats = result.result.unwrap().0;
+            assert_eq!(stats.events_inserted, 1, "{stats:?}");
+            assert!(Store::open_read_only(&db)
+                .unwrap()
+                .get_session(harness, "remote:synthetic")
+                .unwrap()
+                .is_some());
+        }
     }
 
     #[test]

@@ -289,6 +289,11 @@ pub struct Store {
     resolver: Option<tokencup_collector::project::ProjectResolver>,
     last_missing_refresh: Option<Instant>,
     overlap_cache: RefCell<Option<devices::OverlapCache>>,
+    pub(crate) peer_mask_dv: i64,
+    pub(crate) known_remote_mask: u32,
+    pub(crate) remote_harness_mask: u32,
+    pub(crate) known_native_mask: u32,
+    pub(crate) native_harness_mask: u32,
 }
 
 impl Store {
@@ -347,7 +352,8 @@ impl Store {
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
         Self::register_functions(&conn)?;
 
-        let mut version = schema_version(&conn)?;
+        let initial_version = schema_version(&conn)?;
+        let mut version = initial_version;
         let mut migrations_applied = 0;
         if read_only {
             if version < SCHEMA_VERSION {
@@ -473,6 +479,17 @@ impl Store {
         }
         let mut store = Self::from_connection(conn);
         store.migrations_applied = migrations_applied;
+        if !read_only {
+            let dv: i64 = store
+                .conn
+                .prepare_cached("PRAGMA data_version")?
+                .query_row([], |r| r.get(0))?;
+            if initial_version == 0 {
+                store.peer_mask_dv = dv;
+                store.known_remote_mask = u32::MAX;
+                store.known_native_mask = u32::MAX;
+            }
+        }
         store.warm_peer_cache()?;
         Ok(store)
     }
@@ -486,6 +503,11 @@ impl Store {
             resolver: None,
             last_missing_refresh: None,
             overlap_cache: RefCell::default(),
+            peer_mask_dv: -1,
+            known_remote_mask: 0,
+            remote_harness_mask: 0,
+            known_native_mask: 0,
+            native_harness_mask: 0,
         }
     }
 

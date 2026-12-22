@@ -1,0 +1,10 @@
+{"event":"progress","usage":{"input_tokens":99},"response":"private-example"}
+{"event":"result","result":{"status":"SUCCESS","conversation_id":"test-remote","response":"private-example","usage":{"input_tokens":13,"cache_read_tokens":5,"output_tokens":7,"thinking_tokens":3,"total_tokens":20}}}
+{"type":"thread.started","thread_id":"test-remote"}
+{"type":"turn.completed","usage":{"input_tokens":13,"cached_input_tokens":5,"output_tokens":7,"reasoning_output_tokens":3}}
+{"type":"result","uuid":"claude-1","session_id":"test-remote","modelUsage":{"test-model":{}},"usage":{"input_tokens":5,"cache_read_input_tokens":5,"cache_creation_input_tokens":3,"cache_creation":{"ephemeral_1h_input_tokens":2},"output_tokens":7}}
+{"type":"step_finish","sessionID":"test-remote","part":{"id":"oc-1","tokens":{"input":8,"output":4,"reasoning":3,"cache":{"read":5}}}}
+{"type":"session.usage_record","id":"gh-1","data":{"usage":{"inputTokens":13,"cacheReadTokens":5,"outputTokens":7,"reasoningTokens":3}}}
+{"type":"session","id":"test-remote"}
+{"type":"message_end","message":{"role":"assistant","model":"test-model","usage":{"input":8,"output":7,"cacheRead":5,"reasoningTokens":3}}}
+{"session_id":"test-remote","stats":{"models":{"test-model":{"tokens":{"prompt":13,"cached":5,"candidates":4,"thoughts":3}}}}}

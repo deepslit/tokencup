@@ -15,6 +15,105 @@ the app is syncing and makes no network requests. `doctor` shows the DB path,
 schema version, last event, local source detection, retained event counts, and
 quota snapshot ages. It identifies accounts by number within each harness.
 
+## Remote runs
+
+Use this opt-in pipe when the **execution host** has the session logs and this
+computer only receives the result. Install the CLI and desktop app from the same
+revision and use the same data directory. The desktop app consumes new rows at
+startup and on file changes. Search Sessions for `Remote` under the executing tool.
+
+PowerShell examples for a single run, with the original JSON forwarded to the caller.
+Use the model ID you actually selected. Generate a fresh run ID for each invocation.
+
+```powershell
+$run = [guid]::NewGuid().ToString()
+agy --remote-agent --model $model --output-format stream-json --print $task |
+    tokencup remote agy --run-id $run --model $model --caller codex --tee
+
+$run = [guid]::NewGuid().ToString()
+codex exec --remote wss://devbox.example/codex --json --model $model $task |
+    tokencup remote codex --run-id $run --model $model --tee
+```
+
+SSH and remote-runner examples on POSIX shells:
+
+```sh
+ssh devbox 'claude -p "Summarize failing tests" --output-format json' |
+    tokencup remote claude --run-id "claude-$(uuidgen)" --tee
+
+ssh devbox 'codebuddy -p "Check build" --output-format stream-json' |
+    tokencup remote codebuddy --run-id "cb-$(uuidgen)" --tee
+
+ssh devbox 'grok -p "Audit diff" --output-format json' |
+    tokencup remote grokbuild --run-id "grok-$(uuidgen)" --tee
+
+ssh devbox 'mcode exec "Run lint" --output-format stream-json' |
+    tokencup remote mcode --run-id "mcode-$(uuidgen)" --tee
+
+opencode session export "$SESSION_ID" --sanitize |
+    tokencup remote opencode --run-id "oc-$SESSION_ID" --at-ms "$COMPLETED_MS"
+```
+
+Use `--caller codex` when running under Codex. It picks up the thread ID from
+`CODEX_THREAD_ID` when available. The caller appears in the title. Only the
+executing tool gets usage. Omit `--tee` to consume the result silently. The
+pipeline status reflects the importer, so check the runner's status separately.
+
+For an existing UTF-8 result, supply its original completion time in epoch
+milliseconds. Replay the same stream in the same order with the same run ID
+and timestamp to preserve request identity and date. Use a distinct run ID
+for later turns in the same session. Native request IDs take precedence.
+Without a timestamp, receipt time is used. Supply `--session` if the runner
+does not provide one, otherwise the run ID also serves as the session ID.
+
+```sh
+tokencup remote claude --run-id job-42 --at-ms 1797777777000 < result.json
+```
+
+| Tool | Usage-bearing output accepted |
+| --- | --- |
+| Antigravity (`agy`) | [Headless JSON or `stream-json`](https://antigravity.google/docs/cli/headless/) (`init`, `step_update`, cumulative multi-turn `result` delta) |
+| Codex | [Exec JSONL](https://developers.openai.com/codex/noninteractive/) (`thread.started` and `turn.completed`, including `--remote` app-server streams) |
+| Claude Code | [Print JSON or `stream-json`](https://code.claude.com/docs/en/cli-reference) (`system/init`, per-model `modelUsage` with multi-turn and resumed delta handling, or `usage`) |
+| Kimi Code | [Wire JSON-RPC 2.0](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html) `StatusUpdate.token_usage` (`kimi --wire`) or exported remote `wire.jsonl` |
+| Gemini CLI | [Headless JSON or `stream-json`](https://google-gemini.github.io/gemini-cli/docs/cli/headless.html) (`stats.models` and `result.stats`) |
+| OpenCode | [Run JSON](https://opencode.ai/docs/cli/commands/) `step_finish` (`part.tokens`) or `opencode session export` JSON |
+| GitHub Copilot | Exported `events.jsonl` (`session.start` and `session.usage_record` with IDs and token counts) |
+| CodeBuddy and WorkBuddy | [Stream-JSON](https://www.workbuddy.ai/docs/cli/stream-json-turn-usage) `usage_update` / `result._meta["codebuddy.ai/turnUsage"]` model stages |
+| Grok Build (`grok`) | Headless `json`, `streaming-json` (`end`/`usage`), or `streaming-messages-json` (`assistant`/`result`) |
+| MCode | [Exec JSON or `stream-json`](https://code.minimax.io/docs/cli/automation) (`schemaVersion: 1` `turn.completed`, `exec.completed`, `exec.result`) |
+| Pi and Oh My Pi | [JSON / RPC events](https://docs.pi.dev/latest/json) (`message_end`, `get_state`) or exported session `.jsonl` (`message`, `compaction`, `model_usage`) |
+| DeepSeek Harness (`dsh`) | Exported `session.v4.jsonl` (`session`/`header` and `assistant/message`, skipping seeded fork prefixes) |
+
+This is an input format list. Cloud task links, acknowledgements, quota percentages,
+credits and plain text do not provide counts. `kimi --print --output-format=stream-json`,
+`copilot -p --output-format json`, and `dsh --profile headless --json` omit token
+fields on stdout; `codex exec --cloud --json` currently emits zeroed usage upstream
+(`openai/codex#68605`). `qoder`, `zcode`, and `codebuddy_ide` have no stable
+remote usage export and are rejected. The command exits nonzero if no usable
+result arrives. Costs use local pricing and remain unpriced when the model is
+`unknown`. Supply `--model` when the result omits it.
+
+Use one ingestion path per run. Local sessions, including [Claude Remote Control](https://code.claude.com/docs/en/remote-control),
+Antigravity Remote Control, WorkBuddy Desktop Remote Control, and [Kimi remote environments](https://www.kimi.com/code/docs/en/kimi-code-cli/guides/remote-environment.html),
+already write native local logs; across both small-batch live sync (`apply_sync_batch`) and
+chunked ingestion (`write_event_chunk`), the desktop store atomically replaces `remote:<session>`
+rows only when same-request coverage is proven (matching explicit request/turn IDs—including
+model-composite keys—with compatible models and identical disjoint token counts, or tight
+`<= 2.5s` co-execution only when at least one source is authoritatively positional rather than
+inferred from `:digits` or numeric string shapes), persisting a strict 1-to-1 claim across
+restarts so a native row is never reused to suppress later requests, hard-vetoing unequal
+explicit request IDs, and retaining both rows (along with uncovered turns and ratings) whenever
+same-request evidence is insufficient, so do not pipe local runs.
+The importer does not log in to providers or fetch cloud history. It validates non-empty
+single-line identifiers without lossy ID normalization and appends usage, identifiers,
+completion time and failure state to `remote-usage/<tool>.jsonl` beside the desktop database
+(maintaining an incremental `O(1)` per-turn `remote-usage/claude.idx` `TCRI0003` sidecar that
+grows linearly with session turns and upgrades older indexes automatically on demand from
+`claude.jsonl`). These files persist independently of DB retention.
+Only pass non-sensitive IDs and model names. Prompts and answers stay out of
+the receipt files. Explicit `--tee` passes the complete input to stdout.
+
 ## Status formats
 
 ```sh

@@ -1,6 +1,7 @@
 mod db;
 mod doctor;
 mod input;
+mod remote;
 mod status;
 
 use std::io::{self, IsTerminal, Write};
@@ -41,6 +42,8 @@ enum Command {
     },
     /// Show the database, local source detection, and quota freshness.
     Doctor,
+    /// Read remote usage from JSON or JSONL on stdin.
+    Remote(remote::Args),
 }
 
 fn main() {
@@ -48,6 +51,13 @@ fn main() {
     let path = default_db_path();
     let now = Local::now().fixed_offset();
     let output = match command {
+        Command::Remote(args) => {
+            if let Err(message) = remote::run(args, path.as_deref()) {
+                eprintln!("tokencup remote: {message}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Command::Status {
             format,
             cwd,

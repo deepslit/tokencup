@@ -29,6 +29,7 @@ pub mod opencode;
 pub mod pi;
 pub mod project;
 pub mod qoder;
+pub mod remote;
 pub mod workbuddy;
 pub mod zcode;
 
