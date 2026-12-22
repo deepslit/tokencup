@@ -19,6 +19,7 @@ pub(crate) enum AnalyticsQuery {
         TimeRange,
         (i64, i64),
         i32,
+        Option<String>,
         Option<insights::OverviewPeerClock>,
     ),
     Sessions(SessionQuery),
@@ -104,7 +105,7 @@ fn body_len(response: &InvokeResponseBody) -> usize {
 fn encode(ctx: &Ctx<'_>, key: &Key) -> CommandResult<InvokeResponseBody> {
     let scope = Some(&key.scope);
     match &key.query {
-        AnalyticsQuery::Overview(range, _, _, _) => insights::overview_scoped(ctx, *range, scope)
+        AnalyticsQuery::Overview(range, ..) => insights::overview_scoped(ctx, *range, scope)
             .map_err(state::store_error)?
             .body(),
         AnalyticsQuery::Sessions(query) => insights::sessions_scoped(ctx, query, scope)
@@ -161,6 +162,8 @@ pub(crate) fn overview(
                     range,
                     ctx.store.overview_revision()?,
                     chrono::Local::now().offset().local_minus_utc(),
+                    // The settings snapshot may predate the cache generation lookup.
+                    ctx.settings.statistics_time_zone.clone(),
                     peer_clock,
                 ),
                 scope: scope.cloned().unwrap_or_default(),
@@ -221,4 +224,41 @@ pub(crate) async fn read<R: Runtime>(
         Ok(body)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_overview_cannot_poison_a_different_calendar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = tokencup_store::Store::open(dir.path().join("overview.db")).unwrap();
+        let cache = AnalyticsCache::default();
+        let range = TimeRange {
+            from_ms: 1_800_000_000_000,
+            to_ms: 1_800_259_200_000,
+        };
+        let query = |zone: &str| {
+            let mut settings = insights::settings::defaults();
+            settings.statistics_time_zone = Some(zone.into());
+            let ctx = Ctx {
+                store: &store,
+                now_ms: range.to_ms,
+                settings: &settings,
+            };
+            let InvokeResponseBody::Json(data) = overview(&cache, &ctx, range, None).unwrap()
+            else {
+                panic!("expected JSON");
+            };
+            serde_json::from_str::<serde_json::Value>(&data).unwrap()["series"][0]["tsMs"]
+                .as_i64()
+                .unwrap()
+        };
+        let beijing = query("Asia/Shanghai");
+        cache.invalidate();
+        let pacific = query("America/Los_Angeles");
+        assert_ne!(beijing, pacific);
+        assert_eq!(query("Asia/Shanghai"), beijing);
+    }
 }

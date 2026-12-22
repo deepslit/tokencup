@@ -107,6 +107,26 @@ fn seed_usage(path: &Path) -> Result<Store, Box<dyn Error>> {
 }
 
 #[test]
+fn status_uses_saved_calendar_and_can_return_to_system() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("calendar.sqlite");
+    let mut store = seed_usage(&path)?;
+    let conn = db::open(&path)?;
+    let pacific = now().with_timezone(&FixedOffset::west_opt(8 * 3600).unwrap());
+    for (zone, expected) in [
+        (None, 1011.4),
+        (Some("Asia/Shanghai"), 12.4),
+        (Some("America/Los_Angeles"), 1011.4),
+        (None, 1011.4),
+    ] {
+        store.kv_set("settings", &json!({"statisticsTimeZone": zone}))?;
+        let cost = db::read_status(&conn, pacific, None)?.today_cost_usd;
+        assert!((cost - expected).abs() < 1e-8);
+    }
+    Ok(())
+}
+
+#[test]
 fn live_speed_counts_only_the_overlapping_part_of_a_request() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("overlap.sqlite");

@@ -457,6 +457,10 @@ impl AppState {
         lock_with_timeout(&self.writer).ok_or_else(|| "Local database unavailable or busy".into())
     }
 
+    pub(crate) fn settings_revision(&self) -> u64 {
+        self.settings_revision.load(Ordering::Acquire)
+    }
+
     pub fn next_settings_revision(&self) -> u64 {
         self.analytics.invalidate();
         self.settings_revision.fetch_add(1, Ordering::AcqRel) + 1
@@ -799,7 +803,6 @@ pub fn update_settings_if_current<R: Runtime>(
     drop(writer);
     if previous_zone != prefs.statistics_time_zone {
         state.devices.local_usage_changed();
-        state.analytics.invalidate();
         if let Ok(mut wrapped) = state.wrapped.lock() {
             wrapped.projects_changed();
         }

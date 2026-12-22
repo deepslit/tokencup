@@ -318,6 +318,8 @@ pub(super) fn run_loop(
     let mut live_pending = false;
     let mut alerts_due = true;
     let mut last_day = None;
+    let mut calendar_revision = None;
+    let mut calendar = None;
     let mut current: Option<LiveStats> = None;
     let mut last_tray = String::new();
     let mut last_update = Instant::now();
@@ -351,11 +353,16 @@ pub(super) fn run_loop(
         let became_visible = visible && !visible_before;
         let instant = Instant::now();
         let now = now_ms();
-        let calendar = state
-            .cached_settings(&reader)
-            .ok()
-            .filter(|prefs| prefs.statistics_time_zone.is_some())
-            .map(|prefs| tokencup_insights::ReportCalendar::for_settings(&prefs));
+        let revision = state.settings_revision();
+        if calendar_revision != Some(revision) {
+            if let Ok(prefs) = state.cached_settings(&reader) {
+                calendar = prefs
+                    .statistics_time_zone
+                    .as_ref()
+                    .map(|_| tokencup_insights::ReportCalendar::for_settings(&prefs));
+                calendar_revision = Some(revision);
+            }
+        }
         let today = calendar
             .as_ref()
             .and_then(|cal| cal.wall_time(now))
