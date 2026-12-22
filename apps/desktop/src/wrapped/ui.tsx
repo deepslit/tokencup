@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import { animate, motion } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 import i18n from "@/i18n";
@@ -46,12 +47,12 @@ export function Tile({ children, className }: { children: ReactNode; className?:
 }
 
 export function fmtDate(ms: number, withWeekday = false): string {
-  return new Date(ms).toLocaleDateString(lang(), { month: "long", day: "numeric", ...(withWeekday ? { weekday: "long" } : {}) });
+  return reportDate(ms).toLocaleDateString(lang(), { month: "long", day: "numeric", ...(withWeekday ? { weekday: "long" } : {}) });
 }
 
 export function fmtDay(ymd: string): string {
   const [y, m, d] = ymd.split("-").map(Number);
-  return fmtDate(new Date(y, (m ?? 1) - 1, d ?? 1).getTime(), true);
+  return fmtDate(reportDate(y, (m ?? 1) - 1, d ?? 1).getTime(), true);
 }
 
 export const hm = (ms: number) => {

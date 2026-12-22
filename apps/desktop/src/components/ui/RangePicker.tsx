@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import { CalendarDays } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,9 +11,9 @@ import { Segmented } from "./Segmented";
 
 /** "12/8", "12/2–12/8", "2025/12/1–1/8": the days a range covers, compact. */
 function daysLabel(r: TimeRange): string {
-  const a = new Date(r.fromMs);
-  const b = new Date(r.toMs - 1);
-  const year = new Date().getFullYear();
+  const a = reportDate(r.fromMs);
+  const b = reportDate(r.toMs - 1);
+  const year = reportDate().getFullYear();
   const md = (d: Date, y: boolean) => `${y ? `${d.getFullYear()}/` : ""}${d.getMonth() + 1}/${d.getDate()}`;
   const first = md(a, a.getFullYear() !== year);
   if (a.toDateString() === b.toDateString()) return first;

@@ -949,6 +949,10 @@ pub struct DesktopStatus {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct AppSettings {
+    /// IANA time zone for reporting. Absent or null follows the system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub statistics_time_zone: Option<String>,
     /// "en" | "zh-CN"
     pub language: String,
     pub theme: ThemePref,

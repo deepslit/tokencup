@@ -1,3 +1,4 @@
+import { reportDate, reportFormatter } from "../../lib/reportTime.ts";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,26 +10,26 @@ import { RANGE_SHORTCUTS, shiftMonth, shortcutDays, startOfDay, type RangeShortc
 
 /** Day `n` days after the day `ms` (calendar arithmetic, so DST days stay whole). */
 const addDays = (ms: number, n: number) => {
-  const d = new Date(ms);
+  const d = reportDate(ms);
   d.setDate(d.getDate() + n);
   return d.getTime();
 };
 const monthOf = (ms: number) => {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  const d = reportDate(ms);
+  return reportDate(d.getFullYear(), d.getMonth(), 1).getTime();
 };
 const addMonths = (month: number, n: number) => {
-  const d = new Date(month);
-  return new Date(d.getFullYear(), d.getMonth() + n, 1).getTime();
+  const d = reportDate(month);
+  return reportDate(d.getFullYear(), d.getMonth() + n, 1).getTime();
 };
 /** Whole days from `a` to `b`, both included. */
 export const dayCount = (a: number, b: number) => Math.round((b - a) / 86_400_000) + 1;
 
 /** The 42 days (6 weeks, so the height never changes) shown for a month, from its first week's start. */
 function gridOf(month: number, weekStart: 0 | 1): number[] {
-  const d = new Date(month);
+  const d = reportDate(month);
   const offset = (d.getDay() - weekStart + 7) % 7;
-  return Array.from({ length: 42 }, (_, i) => new Date(d.getFullYear(), d.getMonth(), 1 - offset + i).getTime());
+  return Array.from({ length: 42 }, (_, i) => reportDate(d.getFullYear(), d.getMonth(), 1 - offset + i).getTime());
 }
 
 type Phase = "done" | "picking";
@@ -137,7 +138,7 @@ export const RangeCalendar = memo(function RangeCalendar({
     });
   }, [phase, a, b, today, weekStart]);
 
-  const fmt = (ms: number) => new Date(ms).toLocaleDateString(locale(), { month: weekStart ? "long" : "short", day: "numeric" });
+  const fmt = (ms: number) => reportDate(ms).toLocaleDateString(locale(), { month: weekStart ? "long" : "short", day: "numeric" });
   const summary =
     phase === "picking"
       ? t("rangePicker.pickEnd")
@@ -254,11 +255,11 @@ const Month = memo(function Month({
   navSide: "start" | "end";
 }) {
   const days = useMemo(() => gridOf(month, weekStart), [month, weekStart]);
-  const m = new Date(month).getMonth();
-  const title = new Date(month).toLocaleDateString(locale(), { year: "numeric", month: "long" });
-  const weekdays = useMemo(() => days.slice(0, 7).map((d) => new Date(d).toLocaleDateString(locale(), { weekday: "narrow" })), [days]);
+  const m = reportDate(month).getMonth();
+  const title = reportDate(month).toLocaleDateString(locale(), { year: "numeric", month: "long" });
+  const weekdays = useMemo(() => days.slice(0, 7).map((d) => reportDate(d).toLocaleDateString(locale(), { weekday: "narrow" })), [days]);
   const lang = locale();
-  const full = useMemo(() => new Intl.DateTimeFormat(lang, { year: "numeric", month: "long", day: "numeric", weekday: "short" }).format, [lang]);
+  const full = useMemo(() => reportFormatter(lang, { year: "numeric", month: "long", day: "numeric", weekday: "short" }).format, [lang]);
   return (
     <div style={{ width: CELL * 7 }}>
       <div className={cn("flex h-8 items-center", navSide === "end" && "flex-row-reverse")}>
@@ -275,7 +276,7 @@ const Month = memo(function Month({
       </div>
       <div className="grid grid-cols-7" role="group" aria-label={title}>
         {days.map((d) => {
-          const own = new Date(d).getMonth() === m;
+          const own = reportDate(d).getMonth() === m;
           const has = lo != null && hi != null && d >= lo && d <= hi;
           const isLo = d === lo;
           const isHi = d === hi;
@@ -310,7 +311,7 @@ const Month = memo(function Month({
                   end && (preview && isHi && !isLo ? "ring-[1.5px] ring-[var(--ink-3)] ring-inset" : "bg-capsule !text-on-ink shadow-pill hover:!bg-capsule"),
                 )}
               >
-                {new Date(d).getDate()}
+                {reportDate(d).getDate()}
                 {d === today && <span className={cn("absolute bottom-[3px] left-1/2 size-[3px] -translate-x-1/2 rounded-full", end ? "bg-[var(--on-ink)]" : "bg-[var(--accent)]")} />}
               </button>
             </span>

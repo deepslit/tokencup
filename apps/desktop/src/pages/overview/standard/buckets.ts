@@ -1,3 +1,4 @@
+import { reportDate } from "../../../lib/reportTime.ts";
 import type { SeriesBucket, UsagePoint } from "@tokencup/contract";
 import { locale } from "@/lib/format";
 import { HOUR } from "@/lib/range";
@@ -8,10 +9,10 @@ const pad = (n: number) => String(n).padStart(2, "0");
 
 /** Bucket title for a tooltip: "14:00 – 15:00", "12月7日 周一", "12/1 – 12/7". */
 export function bucketTitle(startMs: number, bucket: Bucket): string {
-  const d = new Date(startMs);
-  if (bucket === "hour") return `${pad(d.getHours())}:00 – ${pad(new Date(startMs + HOUR).getHours())}:00`;
+  const d = reportDate(startMs);
+  if (bucket === "hour") return `${pad(d.getHours())}:00 – ${pad(reportDate(startMs + HOUR).getHours())}:00`;
   if (bucket === "day") return d.toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
-  const e = new Date(startMs);
+  const e = reportDate(startMs);
   e.setDate(d.getDate() + 6);
   return `${d.getMonth() + 1}/${d.getDate()} – ${e.getMonth() + 1}/${e.getDate()}`;
 }
@@ -27,7 +28,7 @@ export function xLabeler(points: UsagePoint[], bucket: Bucket, nowIdx: number | 
     if (i === nowIdx) return nowLabel;
     // keep clear of the now label
     if (nowIdx != null && Math.abs(i - nowIdx) < Math.max(2, every / 2)) return null;
-    const d = new Date(points[i].startMs);
+    const d = reportDate(points[i].startMs);
     if (bucket === "hour") return d.getHours() % every === 0 ? pad(d.getHours()) : null;
     return i % every === 0 || i === n - 1 ? `${d.getMonth() + 1}/${d.getDate()}` : null;
   };

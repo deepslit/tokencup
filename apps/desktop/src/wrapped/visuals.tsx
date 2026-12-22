@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import { motion } from "motion/react";
 import { useId, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -17,8 +18,8 @@ export function YearRing({ rays, year, selected, className }: { rays: number[]; 
   const r0 = 74;
   const R = 188;
   const selectedY = C - r0 - (rays[active] > 0 ? 6 + rays[active] * (R - r0 - 6) : 2);
-  const months = useMemo(() => Array.from({ length: 12 }, (_, m) => ({ m, i: Math.round((new Date(year, m, 1).getTime() - new Date(year, 0, 1).getTime()) / 86_400_000) })), [year]);
-  const label = (m: number) => new Date(year, m, 1).toLocaleDateString(lang(), { month: "narrow" });
+  const months = useMemo(() => Array.from({ length: 12 }, (_, m) => ({ m, i: Math.round((reportDate(year, m, 1).getTime() - reportDate(year, 0, 1).getTime()) / 86_400_000) })), [year]);
+  const label = (m: number) => reportDate(year, m, 1).toLocaleDateString(lang(), { month: "narrow" });
   return (
     <motion.svg viewBox="0 0 400 400" className={className} aria-hidden initial={{ opacity: 0, scale: 0.92, rotate: -8 }} animate={{ opacity: 1, scale: 1, rotate: 0 }} transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}>
       <circle cx={C} cy={C} r={r0 - 6} fill="none" stroke="rgba(255,255,255,0.08)" />

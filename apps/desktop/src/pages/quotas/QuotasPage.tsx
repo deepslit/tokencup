@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { Harness, QuotaView, QuotaWindow, SubscriptionUsage } from "@tokencup/contract";
 import { AlertTriangle, ArrowUpRight, ChevronDown, Eye, EyeOff, LayoutDashboard, Pencil, Pin, PinOff, RefreshCw, ShieldCheck, Wifi, WifiOff, X } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
@@ -532,7 +533,7 @@ function holdSeries(history: QuotaView["history"], now: number) {
     while (j < pts.length && pts[j].tsMs <= at) last = pts[j++].usedPercent;
     points.push({ tsMs: at, usedPercent: last });
   }
-  const sameDay = new Date(from).toDateString() === new Date(now).toDateString();
+  const sameDay = reportDate(from).toDateString() === reportDate(now).toDateString();
   return {
     points,
     full: from <= now - HISTORY_SPAN + 15 * 60_000,

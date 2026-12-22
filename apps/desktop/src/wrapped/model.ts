@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import type { NamedCount, WrappedModel, WrappedPersona, WrappedProgress, YearWrapped } from "@tokencup/contract";
 
 /**
@@ -6,7 +7,7 @@ import type { NamedCount, WrappedModel, WrappedPersona, WrappedProgress, YearWra
 
 /** Capture data (turns, tools, edits) starts after Jan 1: capture pages say "自 X 起". */
 export function capturedLate(captureSinceMs: number | null | undefined, year: number): boolean {
-  return captureSinceMs != null && captureSinceMs >= new Date(year, 0, 2).getTime();
+  return captureSinceMs != null && captureSinceMs >= reportDate(year, 0, 2).getTime();
 }
 
 /** More than one device counted: capture numbers (this device only) say "本机". Null from older backends = 1. */
@@ -114,7 +115,7 @@ export function openingDays(cells: readonly { date: string; requests: number; to
 }
 
 /** Days in a calendar year. */
-export const daysInYear = (year: number) => Math.round((new Date(year + 1, 0, 1).getTime() - new Date(year, 0, 1).getTime()) / 86_400_000);
+export const daysInYear = (year: number) => Math.round((reportDate(year + 1, 0, 1).getTime() - reportDate(year, 0, 1).getTime()) / 86_400_000);
 
 /**
  * The year ring: one ray per day (Jan 1 first), length 0–1 on a sqrt scale so one huge day doesn't flatten the rest.
@@ -123,11 +124,11 @@ export const daysInYear = (year: number) => Math.round((new Date(year + 1, 0, 1)
 export function ringRays(cells: readonly { date: string; tokens: number }[], year: number) {
   const n = daysInYear(year);
   const raw = new Array<number>(n).fill(0);
-  const start = new Date(year, 0, 1).getTime();
+  const start = reportDate(year, 0, 1).getTime();
   for (const c of cells) {
     const [y, m, d] = c.date.split("-").map(Number);
     if (y !== year || !(c.tokens > 0)) continue;
-    const i = Math.round((new Date(y, m - 1, d).getTime() - start) / 86_400_000);
+    const i = Math.round((reportDate(y, m - 1, d).getTime() - start) / 86_400_000);
     if (i >= 0 && i < n) raw[i] += c.tokens;
   }
   const max = Math.sqrt(Math.max(0, ...raw));
@@ -211,7 +212,7 @@ export const SHORT_SPAN_DAYS = 120;
 /** Whether the data from `sinceMs` to the end of `year` (or now, if earlier) is a short span. */
 export function shortSpan(sinceMs: number | null | undefined, year: number, nowMs = Date.now()): boolean {
   if (sinceMs == null) return false;
-  const end = Math.min(nowMs, new Date(year + 1, 0, 1).getTime());
+  const end = Math.min(nowMs, reportDate(year + 1, 0, 1).getTime());
   return end - sinceMs < SHORT_SPAN_DAYS * 86_400_000;
 }
 

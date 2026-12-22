@@ -21,7 +21,7 @@ pub struct PeerToday {
 /// Peer-local totals with the same session deduplication as the other read models.
 pub fn peer_today(store: &Store, now_ms: i64) -> Result<PeerToday> {
     store.read_snapshot(|| {
-        let cal = Calendar::current();
+        let cal = Calendar::for_settings(&crate::settings::load(store)?);
         let range = TimeRange {
             from_ms: cal.day_start(now_ms)?,
             to_ms: now_ms.saturating_add(1),
@@ -32,7 +32,14 @@ pub fn peer_today(store: &Store, now_ms: i64) -> Result<PeerToday> {
             for row in peers.daily(peer, &cal, range)? {
                 today.usage.add(peers.usage(id, &row.usage, row.total));
             }
-            if let Some(midnight) = next_midnight(peer, now_ms) {
+            let midnight = if cal.zone.is_some() {
+                cal.local_time(now_ms)
+                    .and_then(|time| time.date().succ_opt())
+                    .map(|date| cal.start_of_date(date))
+            } else {
+                next_midnight(peer, now_ms)
+            };
+            if let Some(midnight) = midnight {
                 today.next_midnight_ms = Some(
                     today
                         .next_midnight_ms
@@ -361,7 +368,9 @@ impl Peers {
     fn dates(&self, peer: &Peer, cal: &Calendar, range: TimeRange) -> Result<(String, String)> {
         let first = cal.date(range.from_ms)?;
         let last = cal.date(range.to_ms - 1)?;
-        if range.from_ms > self.now_ms || range.to_ms <= self.now_ms {
+        // Explicit reporting zones compare the same calendar labels across devices.
+        // Daily summaries contain no instants to shift into another calendar.
+        if cal.zone.is_some() || range.from_ms > self.now_ms || range.to_ms <= self.now_ms {
             return Ok((first, last));
         }
         let today = cal.date(self.now_ms)?;
@@ -415,7 +424,11 @@ impl Peers {
         let (first, last) = self.dates(peer, cal, range)?;
         let local_first = cal.date(range.from_ms)?;
         let today = cal.date(self.now_ms)?;
-        if !cal.is_day_start(range.from_ms)? || local_first != today || range.to_ms <= self.now_ms {
+        if cal.zone.is_some()
+            || !cal.is_day_start(range.from_ms)?
+            || local_first != today
+            || range.to_ms <= self.now_ms
+        {
             return Ok((self.hourly(peer, range), 0));
         }
         let tz = peer

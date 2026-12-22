@@ -5833,6 +5833,7 @@ version = "0.1.11"
 dependencies = [
  "chrono",
  "clap",
+ "jiff 0.2.46",
  "rusqlite",
  "serde",
  "serde_json",

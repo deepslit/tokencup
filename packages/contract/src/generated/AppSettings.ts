@@ -11,6 +11,10 @@ import type { WidgetSettings } from "./WidgetSettings";
 
 export type AppSettings = { 
 /**
+ * IANA time zone for reporting. Absent or null follows the system.
+ */
+statisticsTimeZone?: string | null, 
+/**
  * "en" | "zh-CN"
  */
 language: string, theme: ThemePref, 

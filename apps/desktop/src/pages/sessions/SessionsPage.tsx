@@ -1,3 +1,4 @@
+import { reportFormatter } from "../../lib/reportTime.ts";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import type { DeviceInfo, Harness, LiveSession, SessionSummary } from "@tokencup/contract";
 import { Activity, ChevronDown, GitBranch, Search, X } from "lucide-react";
@@ -234,7 +235,7 @@ export function SessionsPage() {
   );
   const groups = useMemo(() => {
     const out: { day: string; start: number; rows: SessionSummary[] }[] = [];
-    const date = new Intl.DateTimeFormat(i18n.language, {
+    const date = reportFormatter(i18n.language, {
       year: "numeric",
       month: "short",
       day: "numeric",

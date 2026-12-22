@@ -1,3 +1,4 @@
+import { reportDate } from "../../../lib/reportTime.ts";
 import type { BreakdownBy, BreakdownRow, DeviceScope, Harness, RequestRow, RequestStatus, TimeRange } from "@tokencup/contract";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -310,7 +311,7 @@ function RequestLog({ range, scope, excluded, harnesses }: { range: TimeRange; s
 
 const pad = (n: number) => String(n).padStart(2, "0");
 function stamp(ms: number, day: boolean): string {
-  const d = new Date(ms);
+  const d = reportDate(ms);
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   return day ? time : `${d.getMonth() + 1}/${d.getDate()} ${time.slice(0, 5)}`;
 }

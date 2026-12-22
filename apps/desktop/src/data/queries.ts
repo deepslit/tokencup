@@ -1,3 +1,4 @@
+import { setReportZone } from "@/lib/reportTime";
 import { liveInterval } from "@/lib/live";
 import { pairingQueue } from "@/lib/pairingQueue";
 import { QueryClient, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -270,11 +271,18 @@ export const useResources = (enabled: boolean) =>
   });
 // One serializer per window. Confirmed backend snapshots are separate from
 // the rendered view, which can include edits still in flight.
+setReportZone(readSettingsSnapshot()?.statisticsTimeZone);
 export const settingsWriter = createSettingsWriter({
   read: () => source().getSettings(),
   write: (settings, base) => source().setSettings({ settings, base }),
   render: (settings) => queryClient.setQueryData(qk.settings, settings),
   committed: (settings, previous) => {
+    if (setReportZone(settings.statisticsTimeZone)) {
+      // The same epoch range can have different day and hour buckets.
+      for (const queryKey of [["usage"], ["week"], ["wrapped"], qk.live, qk.quotas]) {
+        queryClient.removeQueries({ queryKey });
+      }
+    }
     try {
       localStorage.setItem(SETTINGS_SNAPSHOT, JSON.stringify(settings));
     } catch {

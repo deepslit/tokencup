@@ -28,9 +28,32 @@ pub(crate) fn read_status(
 ) -> Result<Status> {
     let tx = conn.unchecked_transaction()?;
     let now_ms = now.timestamp_millis();
-    // Match Insights' fixed-offset local day boundary.
+    // Use only the saved reporting zone and never change the shell environment.
+    let zone = tx
+        .query_row(
+            "SELECT json_extract(value, '$.statisticsTimeZone') FROM kv
+             WHERE key = 'settings' AND json_valid(value)",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|name| jiff::tz::TimeZone::get(&name).ok());
     let midnight = now.date_naive().and_time(chrono::NaiveTime::MIN);
-    let midnight_ms = (midnight - *now.offset()).and_utc().timestamp_millis();
+    let midnight_ms = zone
+        .and_then(|tz| {
+            let stamp = jiff::Timestamp::from_millisecond(now_ms).ok()?;
+            Some(
+                stamp
+                    .to_zoned(tz.clone())
+                    .date()
+                    .to_zoned(tz)
+                    .ok()?
+                    .timestamp()
+                    .as_millisecond(),
+            )
+        })
+        .unwrap_or_else(|| (midnight - *now.offset()).and_utc().timestamp_millis());
     let (today_cost_usd, today_tokens, has_today_cost) = tx.query_row(
         &format!(
             "SELECT TOTAL(cost_usd), COALESCE(SUM(input + output + cache_read + cache_write + cache_write_1h), 0),

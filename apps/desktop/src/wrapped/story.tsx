@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import type { Harness, YearWrapped } from "@tokencup/contract";
 import type { TFunction } from "i18next";
 import { Bot, Hand, Hourglass, PiggyBank, User, Zap } from "lucide-react";
@@ -51,7 +52,7 @@ const HIDDEN = "•••";
 /** Money, or dots when "hide money and project names" is on. */
 export const money = (v: number, redact: boolean, compact = false) => (redact ? `$${HIDDEN}` : usd(v, { decimals: v >= 100 ? 0 : 2, compact }));
 export const projectName = (name: string | null | undefined, redact: boolean, t: TFunction) => (redact ? t("recap.card.redacted") : (name ?? t("projects.none")));
-export const clock = (ms: number) => new Date(ms).toLocaleTimeString(lang(), { hour: "2-digit", minute: "2-digit", hour12: false });
+export const clock = (ms: number) => reportDate(ms).toLocaleTimeString(lang(), { hour: "2-digit", minute: "2-digit", hour12: false });
 const yearTokens = (w: YearWrapped) => totalTokens(w.recap.tokens);
 
 /**

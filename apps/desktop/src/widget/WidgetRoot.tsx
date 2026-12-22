@@ -1,3 +1,4 @@
+import { useReportZone } from "@/hooks";
 import { readSettingsSnapshot } from "@/data/queries";
 import { BetaWidget, WidgetPage } from "./WidgetPage";
 
@@ -11,5 +12,6 @@ export const ready: Promise<unknown> | null = readSettingsSnapshot()?.widget?.va
  * dashboard through the backend (`openMainAt`), not through links.
  */
 export default function WidgetRoot() {
-  return <WidgetPage />;
+  const zone = useReportZone();
+  return <WidgetPage key={zone} />;
 }

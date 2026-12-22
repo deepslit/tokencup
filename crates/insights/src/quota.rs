@@ -317,7 +317,7 @@ fn accounts(
     let snapshots: Vec<_> = observations.iter().map(|entry| &entry.snapshot).collect();
     let mut attribution = usage.attribute(&snapshots, ctx.now_ms);
     let peers = crate::peers::Peers::load(ctx, None)?;
-    let calendar = crate::usage::Calendar::current();
+    let calendar = crate::usage::Calendar::for_settings(ctx.settings);
     let cutoff = ctx.now_ms.saturating_sub(WEEK_MS);
     let previous = TimeRange {
         from_ms: ctx.now_ms.saturating_sub(2 * WEEK_MS),
@@ -355,7 +355,9 @@ fn accounts(
                 }
                 if amount.requests > 0 {
                     if let Ok(date) = row.date.parse::<chrono::NaiveDate>() {
-                        let end = calendar.start_of_date(date).saturating_add(24 * HOUR - 1);
+                        let end = date.succ_opt().map_or(ctx.now_ms, |tomorrow| {
+                            calendar.start_of_date(tomorrow).saturating_sub(1)
+                        });
                         usage.last_used_ms = usage.last_used_ms.max(Some(end.min(ctx.now_ms)));
                     }
                 }

@@ -257,7 +257,11 @@ pub fn breakdown_excluding(
 ) -> Result<Vec<BreakdownRow>> {
     ctx.store.read_snapshot(|| {
         let peers = Peers::load(ctx, scope)?;
-        let axis = Axis::new(range, SeriesBucket::Auto)?;
+        let axis = Axis::in_zone(
+            range,
+            SeriesBucket::Auto,
+            Calendar::for_settings(ctx.settings).time_zone(),
+        )?;
         let usage = timed_usage(ctx, &peers, &axis, Grouping::By(by), excluded)?;
         let labels = labels(ctx, &peers, Some(by))?;
         let mut rows = usage
@@ -287,7 +291,11 @@ pub struct ModelDays {
 pub fn model_days(ctx: &Ctx<'_>, range: TimeRange) -> Result<Vec<ModelDays>> {
     ctx.store.read_snapshot(|| {
         let peers = Peers::load(ctx, None)?;
-        let axis = Axis::new(range, SeriesBucket::Day)?;
+        let axis = Axis::in_zone(
+            range,
+            SeriesBucket::Day,
+            Calendar::for_settings(ctx.settings).time_zone(),
+        )?;
         let mut models: Vec<_> = timed_usage(ctx, &peers, &axis, Grouping::BaseModel, &[])?
             .groups
             .into_iter()
@@ -372,7 +380,11 @@ pub(crate) struct Axis {
 }
 
 impl Axis {
+    #[cfg(test)]
     pub(crate) fn new(range: TimeRange, bucket: SeriesBucket) -> Result<Self> {
+        Self::in_zone(range, bucket, TimeZone::system())
+    }
+    pub(crate) fn in_zone(range: TimeRange, bucket: SeriesBucket, zone: TimeZone) -> Result<Self> {
         let width = range.to_ms.saturating_sub(range.from_ms).max(0);
         let bucket = match bucket {
             SeriesBucket::Auto if width <= 2 * DAY => SeriesBucket::Hour,
@@ -380,7 +392,6 @@ impl Axis {
             SeriesBucket::Auto => SeriesBucket::Week,
             bucket => bucket,
         };
-        let zone = TimeZone::system();
         let starts = bucket_starts(range, bucket, &zone)?;
         Ok(Self {
             range,
@@ -591,7 +602,7 @@ fn grouped_usage(
         }
     }
 
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let mut sessions = HashSet::new();
     visit_peer_days(
         peers,
@@ -783,7 +794,11 @@ pub fn series_grouped(
 ) -> Result<UsageSeries> {
     ctx.store.read_snapshot(|| {
         let peers = Peers::load(ctx, scope)?;
-        let axis = Axis::new(range, bucket)?;
+        let axis = Axis::in_zone(
+            range,
+            bucket,
+            Calendar::for_settings(ctx.settings).time_zone(),
+        )?;
         let (totals, points, groups) = series_period(ctx, &peers, &axis, group_by)?;
         let (previous, previous_points, _) = series_period(ctx, &peers, &axis.previous(), None)?;
         Ok(UsageSeries {
@@ -817,7 +832,11 @@ fn local_session_count(
     Ok(sessions.len() as u64)
 }
 
-fn bucket_starts(range: TimeRange, bucket: SeriesBucket, zone: &TimeZone) -> Result<Vec<i64>> {
+pub(crate) fn bucket_starts(
+    range: TimeRange,
+    bucket: SeriesBucket,
+    zone: &TimeZone,
+) -> Result<Vec<i64>> {
     if range.from_ms >= range.to_ms {
         return Ok(Vec::new());
     }

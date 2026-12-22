@@ -193,7 +193,22 @@ fn alert_state(
     if prefs.budget_daily_usd.is_some() || prefs.budget_monthly_usd.is_some() {
         let month = today.with_day(1).unwrap_or(today);
         let today_key = today.to_string();
-        let cost = |first: &str| {
+        let cost = |date: NaiveDate| {
+            if prefs.statistics_time_zone.is_some() {
+                let cal = tokencup_insights::ReportCalendar::for_settings(prefs);
+                let mut cost = 0.;
+                reader.analytics_usage(
+                    tokencup_model::TimeRange {
+                        from_ms: cal.start_of_date(date),
+                        to_ms: now.saturating_add(1),
+                    },
+                    UsageFilter::default(),
+                    None,
+                    |_, _, _, total| cost += total.cost_usd,
+                )?;
+                return Ok(cost);
+            }
+            let first = &date.to_string();
             reader
                 .rollup_usage_totals(first, &today_key, UsageFilter::default())
                 .map(|(_, cost, _)| cost)
@@ -203,7 +218,7 @@ fn alert_state(
                 &mut dedupe.daily,
                 today,
                 prefs.budget_daily_usd,
-                cost(&today_key)?,
+                cost(today)?,
                 BudgetPeriod::Daily,
                 &prefs.language,
             ));
@@ -213,7 +228,7 @@ fn alert_state(
                 &mut dedupe.monthly,
                 month,
                 prefs.budget_monthly_usd,
-                cost(&month.to_string())?,
+                cost(month)?,
                 BudgetPeriod::Monthly,
                 &prefs.language,
             ));
@@ -303,6 +318,8 @@ pub(super) fn run_loop(
     let mut live_pending = false;
     let mut alerts_due = true;
     let mut last_day = None;
+    let mut calendar_revision = None;
+    let mut calendar = None;
     let mut current: Option<LiveStats> = None;
     let mut last_tray = String::new();
     let mut last_update = Instant::now();
@@ -336,7 +353,26 @@ pub(super) fn run_loop(
         let became_visible = visible && !visible_before;
         let instant = Instant::now();
         let now = now_ms();
-        let today = Local::now().date_naive();
+        let revision = state.settings_revision();
+        if calendar_revision != Some(revision) {
+            if let Ok(prefs) = state.cached_settings(&reader) {
+                calendar = prefs
+                    .statistics_time_zone
+                    .as_ref()
+                    .map(|_| tokencup_insights::ReportCalendar::for_settings(&prefs));
+                calendar_revision = Some(revision);
+            }
+        }
+        let today = calendar
+            .as_ref()
+            .and_then(|cal| cal.wall_time(now))
+            .map_or_else(|| Local::now().date_naive(), |t| t.date());
+        let midnight_for = |date| {
+            calendar
+                .as_ref()
+                .map(|cal| cal.start_of_date(date))
+                .or_else(|| day_start(date))
+        };
         if visible_before && !visible {
             current = None;
             live_pending = false;
@@ -494,7 +530,7 @@ pub(super) fn run_loop(
                         }
                     }
                     if check_tray {
-                        if let Some(midnight) = day_start(today) {
+                        if let Some(midnight) = midnight_for(today) {
                             let tray = reader.read_snapshot(|| {
                                 let totals =
                                     reader.live_usage_totals(tokencup_model::TimeRange {
@@ -539,7 +575,7 @@ pub(super) fn run_loop(
         let instant = Instant::now();
         let next_day = today
             .succ_opt()
-            .and_then(day_start)
+            .and_then(midnight_for)
             .map_or(instant + Duration::from_secs(60 * 60), |reset| {
                 until_ms(instant, now, reset)
             });

@@ -121,7 +121,7 @@ fn model_stats_snapshot(
     }
     let mut models = BTreeMap::<(Harness, String), Model>::new();
     let peers = Peers::load(ctx, scope)?;
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let mut entries = if peers.local {
         let mut read_timing = |harness, model: &str, samples: &[TimingSample]| {
             models

@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { Subscription, SubscriptionRoi } from "@tokencup/contract";
 import { ArrowUpRight, Check, ChevronDown, LayoutDashboard, Pencil, PiggyBank, Plus, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -169,7 +170,7 @@ export function SubscriptionCard({ sub, cycles, index, displayName }: { sub: Sub
   const [sel, setSel] = useState<number | null>(null);
   const i = sel ?? cycles.length - 1;
   const c = cycles[i];
-  const fmt = (ms: number) => new Date(ms).toLocaleDateString(i18n.language, { month: "short", day: "numeric" });
+  const fmt = (ms: number) => reportDate(ms).toLocaleDateString(i18n.language, { month: "short", day: "numeric" });
   const tint = harnessMeta(sub.harnesses[0]).color;
   const gpt = sub.harnesses.includes("codex");
   // price, billing day and start date are edited here, where the user reads them (same patch as Settings)

@@ -1,3 +1,4 @@
+import { reportDate, reportFormatter } from "../lib/reportTime.ts";
 import type { DashboardVariant, Harness, LiveSession, WidgetSize } from "@tokencup/contract";
 import { ArrowUpRight } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from "react";
@@ -463,8 +464,8 @@ export function WeekShare({ t, view, short = false }: { t: T; view: ShareView | 
 function useMonthRoi(now: number, enabled: boolean): number | null {
   const hour = startOfHour(now);
   const range = useMemo(() => {
-    const d = new Date(hour);
-    return { fromMs: new Date(d.getFullYear(), d.getMonth(), 1).getTime(), toMs: hour + 3_600_000 };
+    const d = reportDate(hour);
+    return { fromMs: reportDate(d.getFullYear(), d.getMonth(), 1).getTime(), toMs: hour + 3_600_000 };
   }, [hour]);
   const all = useRoi(range, { enabled, scope: useWidgetScope(enabled) }).data;
   const settings = useSettings().data;
@@ -896,7 +897,7 @@ const WEEK_BAR_H = 56;
  */
 export const WeekBars = memo(function WeekBars({ t, days, active, onHover }: { t: T; days: DayPoint[] | null; active: number | null; onHover: (d: DayPoint | null) => void }) {
   const { i18n } = useTranslation();
-  const weekday = useMemo(() => new Intl.DateTimeFormat(i18n.language, { weekday: "narrow" }), [i18n.language]);
+  const weekday = useMemo(() => reportFormatter(i18n.language, { weekday: "narrow" }), [i18n.language]);
   const list = days ?? [];
   const max = Math.max(0, ...list.map((d) => d.costUsd));
   return (
@@ -936,7 +937,7 @@ export const WeekBars = memo(function WeekBars({ t, days, active, onHover }: { t
 /** The hovered day in the hero's place: its $ big, then date · tokens · requests · per-harness split. */
 export function DayHero({ t, d }: { t: T; d: DayPoint }) {
   const { i18n } = useTranslation();
-  const date = new Intl.DateTimeFormat(i18n.language, { month: "numeric", day: "numeric", weekday: "short" }).format(d.tsMs);
+  const date = reportFormatter(i18n.language, { month: "numeric", day: "numeric", weekday: "short" }).format(d.tsMs);
   const text = usd(d.costUsd, { decimals: 2 });
   return (
     <div data-tauri-drag-region className="pointer-events-none flex h-[44px] min-w-0 shrink-0 items-end gap-3 pr-4">

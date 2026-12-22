@@ -10,9 +10,9 @@ importers:
 
   apps/desktop:
     dependencies:
-      '@tokencup/contract':
-        specifier: workspace:*
-        version: link:../../packages/contract
+      '@date-fns/tz':
+        specifier: ^1.5.0
+        version: 1.5.0
       '@fontsource-variable/manrope':
         specifier: ^5.3.0
         version: 5.3.0
@@ -28,6 +28,9 @@ importers:
       '@tauri-apps/plugin-opener':
         specifier: ^2
         version: 2.7.3
+      '@tokencup/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
@@ -94,6 +97,9 @@ importers:
         version: 6.0.3
 
 packages:
+
+  '@date-fns/tz@1.5.0':
+    resolution: {integrity: sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg==}
 
   '@fontsource-variable/manrope@5.3.0':
     resolution: {integrity: sha512-6D5dgokHsWDDMtmXHznKa0hK229NN+1a4BLPmUCLqcO1Pw5EEhWY5RFt0AcXnVRAljFFPfRtLkJePQj6LSsV6g==}
@@ -743,6 +749,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@date-fns/tz@1.5.0': {}
 
   '@fontsource-variable/manrope@5.3.0': {}
 

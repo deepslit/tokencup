@@ -1,6 +1,7 @@
 // Portions derived from Amicro (https://github.com/Subhan-code/Amicro--Micro-transitions-),
 // MIT License — useReducedMotion (registry/hooks/use-reduced-motion.ts).
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { onReportZone, reportZone } from "@/lib/reportTime";
 import { usePageShown } from "@/components/layout/pageReady";
 import { dayStart, HOUR, startOfDay, startOfHour } from "@/lib/range";
 
@@ -69,6 +70,8 @@ function boundary(start: (now: number) => number, next: (current: number) => num
   return function useBoundary() { return useSyncExternalStore(subscribe, read); };
 }
 
+/** Reset date-derived page state only after a committed calendar change. */
+export const useReportZone = () => useSyncExternalStore(onReportZone, reportZone);
 export const useHour = boundary(startOfHour, (cur) => cur + HOUR);
 export const useToday = boundary(startOfDay, (cur) => dayStart(cur, 1));
 

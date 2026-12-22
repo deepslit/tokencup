@@ -1,13 +1,21 @@
 import { useCallback, useMemo } from "react";
 import type { TimeRange } from "@tokencup/contract";
 import { calendarRange, RANGE_KEYS, rangeFor, type RangeKey } from "@/lib/range";
+import { fromDateInput, toDateInput } from "@/lib/plans";
+import { onReportZone } from "@/lib/reportTime";
 import { useHour } from "./index";
 import { usePageStore } from "./pageStore";
 
 function readCustom(): TimeRange | undefined {
   try {
     const raw = sessionStorage.getItem("tokencup.range.custom");
-    const r = raw ? (JSON.parse(raw) as TimeRange) : undefined;
+    const r = raw ? (JSON.parse(raw) as TimeRange & { start?: string; end?: string }) : undefined;
+    if (r?.start && r.end) {
+      const from = fromDateInput(r.start);
+      const to = fromDateInput(r.end);
+      if (from !== null && to !== null && from <= to) return calendarRange(from, to);
+    }
+    // Older windows saved only the two instants.
     return r && Number.isSafeInteger(r.fromMs) && Number.isSafeInteger(r.toMs) && r.toMs > r.fromMs ? r : undefined;
   } catch {
     return undefined;
@@ -33,6 +41,9 @@ function setStored(next: Partial<typeof stored>) {
   listeners.forEach((f) => f());
 }
 
+// Preserve the selected dates when midnight moves after a settings change.
+onReportZone(() => setStored({ custom: readCustom() }));
+
 /** Range picker state shared by pages (persisted per session). Recomputes hourly. */
 export function useRange(defaultKey: RangeKey = "today") {
   const s = usePageStore(subscribe, getStored);
@@ -47,7 +58,7 @@ export function useRange(defaultKey: RangeKey = "today") {
   /** Inclusive local dates → [start of `from`, start of day after `to`). */
   const setCustom = useCallback((fromMs: number, toMs: number) => {
     const r = calendarRange(fromMs, toMs);
-    sessionStorage.setItem("tokencup.range.custom", JSON.stringify(r));
+    sessionStorage.setItem("tokencup.range.custom", JSON.stringify({ start: toDateInput(r.fromMs), end: toDateInput(r.toMs - 1) }));
     sessionStorage.setItem("tokencup.range", "custom");
     setStored({ key: "custom", custom: r });
   }, []);

@@ -1,3 +1,4 @@
+import { reportDate, availableZones } from "../../lib/reportTime.ts";
 import type { AppSettings, Harness, MotionPref, Subscription, ThemePref, WidgetSize } from "@tokencup/contract";
 import { ArrowUpRight, Check, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { Link, useLocation } from "react-router";
@@ -112,6 +113,31 @@ function Section({ index, hud, title, desc, children, id }: { index: number; hud
   );
 }
 
+function StatisticsZone({ s, update }: P) {
+  const { t } = useTranslation();
+  const [search, setSearch] = useState("");
+  const value = s.statisticsTimeZone ?? "";
+  const zones = [...new Set([...(value ? [value] : []), ...availableZones()])];
+  const options = [{ value: "", label: t("settings.systemZone") }, ...zones.map((id) => ({
+    value: id, label: id === "Asia/Shanghai" ? t("settings.beijingZone") : id.replaceAll("_", " "),
+  }))];
+  const term = search.trim().toLowerCase();
+  const matches = options.filter((o) => !term || (o.label + " " + o.value).toLowerCase().includes(term));
+  return (
+    <Field label={t("settings.statisticsZone")} desc={t("settings.statisticsZoneDesc")}>
+      <div className="flex w-52 flex-col gap-1.5">
+        <input type="search" aria-label={t("settings.findZone")} placeholder={t("settings.findZone")}
+          className="rounded-lg border border-line bg-transparent px-2.5 py-1.5 text-[12px] text-ink outline-none focus:border-accent"
+          value={search} onChange={(e) => setSearch(e.target.value)} />
+        {matches.length ? <Select value={value} label={t("settings.statisticsZone")} trigger="field" align="end"
+          shown={options.find((o) => o.value === value)?.label} options={matches}
+          onChange={(id) => { setSearch(""); update({ statisticsTimeZone: id || null }); }} />
+          : <span className="text-xs text-ink-3">{t("settings.noZone")}</span>}
+      </div>
+    </Field>
+  );
+}
+
 function Appearance({ s, update }: P) {
   const { t } = useTranslation();
   const osReduced = useOsReducedMotion();
@@ -165,6 +191,7 @@ function Appearance({ s, update }: P) {
           ]}
         />
       </Field>
+      <StatisticsZone s={s} update={update} />
     </Section>
   );
 }
@@ -332,7 +359,7 @@ function Subscriptions({ s, update }: P) {
           onClick={() =>
             set([
               ...s.subscriptions,
-              { id: newId(), harnesses: ["claude"], modelPrefixes: ["claude-"], label: "Claude Pro", monthlyUsd: 20, billingDay: Math.min(28, new Date().getDate()), sinceMs: Date.now() },
+              { id: newId(), harnesses: ["claude"], modelPrefixes: ["claude-"], label: "Claude Pro", monthlyUsd: 20, billingDay: Math.min(28, reportDate().getDate()), sinceMs: Date.now() },
             ])
           }
           className="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-ink-2 hover:bg-[var(--hairline-2)] hover:text-ink"
