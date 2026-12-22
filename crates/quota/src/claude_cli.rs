@@ -42,6 +42,7 @@ type LastProbe = Arc<Mutex<Option<ProbeBudget>>>;
 struct ProbeBudget {
     last: Instant,
     manual_retry_used: bool,
+    generation: Option<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -52,6 +53,8 @@ pub(crate) struct CliProbe {
 
 pub(crate) struct ProbeRequest<'a> {
     pub account: &'a str,
+    pub still_allowed: &'a dyn Fn() -> bool,
+    pub generation: Option<[u8; 32]>,
     pub manual: bool,
     pub proxy: ProxySettings,
     pub config_dir: &'a Path,
@@ -76,7 +79,28 @@ impl CliProbe {
         if recent.is_some_and(|budget| !request.manual || budget.manual_retry_used) {
             return Err("CLI probe limited to once every 5 min".into());
         }
+        // Never keep launching Claude Code for the same rejected login. This
+        // fingerprint lives only in memory. A manual retry is still rate limited.
+        if !request.manual
+            && request.generation.is_some()
+            && last
+                .as_ref()
+                .is_some_and(|old| old.generation == request.generation)
+        {
+            return Err(
+                "CLI renewal already attempted. Open Claude Code or refresh manually.".into(),
+            );
+        }
+        if request
+            .proxy
+            .https
+            .as_ref()
+            .is_some_and(|url| !matches!(url.scheme(), "https" | "http"))
+        {
+            return Err("Claude Code requires an HTTP or HTTPS proxy for renewal".into());
+        }
         *last = Some(ProbeBudget {
+            generation: request.generation,
             last: Instant::now(),
             manual_retry_used: recent.is_some(),
         });
@@ -84,27 +108,35 @@ impl CliProbe {
         let binary = find_binary(request.path).ok_or("CLI not found")?;
         let modified = modified(&binary)?;
         let probe = ProbeDir::new(request.data_dir)?;
-        self.check_version(&binary, modified, &probe)?;
+        // Run the version check in the exact same environment as /usage.
+        let command = || -> Result<Command, String> {
+            let mut command = probe.command(&binary);
+            if dirs::home_dir().is_some_and(|home| home.join(".claude") == request.config_dir) {
+                command.env_remove("CLAUDE_CONFIG_DIR");
+            } else {
+                command.env(
+                    "CLAUDE_CONFIG_DIR",
+                    std::path::absolute(request.config_dir)
+                        .map_err(|_| "CLI config directory unavailable")?,
+                );
+            }
+            request.proxy.apply_resolved_to(&mut command);
+            Ok(command)
+        };
+        self.check_version(&binary, modified, command()?)?;
         if self::modified(&binary)? != modified {
             return Err("CLI changed after version check".into());
         }
-        let mut command = probe.command(&binary);
-        // A secondary login must never inherit the primary login's config directory.
-        // Leave the standard home unset so Claude uses its normal keychain and profile.
-        if dirs::home_dir().is_some_and(|home| home.join(".claude") == request.config_dir) {
-            command.env_remove("CLAUDE_CONFIG_DIR");
-        } else {
-            let config = std::path::absolute(request.config_dir)
-                .map_err(|_| "CLI config directory unavailable")?;
-            command.env("CLAUDE_CONFIG_DIR", config);
+        if !(request.still_allowed)() {
+            return Err("Claude CLI renewal paused or proxy changed".into());
         }
+        let mut command = command()?;
         command.args(USAGE_ARGS);
-        request.proxy.apply_to(&mut command);
         let output = run(command, request.timeout)?;
         parse_usage(&output, crate::now_ms())
     }
 
-    fn check_version(&self, binary: &Path, modified: SystemTime, probe: &ProbeDir) -> Version {
+    fn check_version(&self, binary: &Path, modified: SystemTime, mut command: Command) -> Version {
         let mut versions = self
             .versions
             .lock()
@@ -115,7 +147,6 @@ impl CliProbe {
             }
         }
 
-        let mut command = probe.command(binary);
         command.arg("--version");
         let result = version_gate(&run(command, VERSION_TIMEOUT)?);
         versions.insert(binary.to_owned(), (modified, result.clone()));
@@ -219,8 +250,9 @@ impl ProbeDir {
         let mut command = Command::new(binary);
         command
             .current_dir(&self.cwd)
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
             .env("DISABLE_AUTOUPDATER", "1")
+            .env("DISABLE_TELEMETRY", "1")
+            .env("DISABLE_ERROR_REPORTING", "1")
             .env("TERM", "dumb")
             .env("NO_COLOR", "1")
             // parse_reset interprets reset times without a time zone as UTC.
@@ -583,7 +615,6 @@ pub(crate) mod tests {
                      if /i not \"%CLAUDE_CONFIG_DIR%\"==\"%~dp0test-login\" exit /b 33\r\n\
                      if not \"%TZ%\"==\"UTC\" exit /b 23\r\n\
                      if /i not \"%CD%\"==\"%~dp0probe\\claude\" exit /b 27\r\n\
-                     if not \"%CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC%\"==\"1\" exit /b 28\r\n\
                      if not \"%DISABLE_AUTOUPDATER%\"==\"1\" exit /b 29\r\n\
                      if not \"%TERM%\"==\"dumb\" exit /b 30\r\n\
                      if not \"%NO_COLOR%\"==\"1\" exit /b 31\r\n\
@@ -619,7 +650,7 @@ pub(crate) mod tests {
                      [ \"$8\" = --no-session-persistence ] && [ \"$9\" = -p ] && \
                      [ \"${{10}}\" = -- ] && [ \"${{11}}\" = /usage ] && \
                      [ \"$CLAUDE_CONFIG_DIR\" = \"$root/test-login\" ] && [ \"$TZ\" = UTC ] && [ . -ef \"$root/probe/claude\" ] && \
-                     [ \"$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC\" = 1 ] && [ \"$DISABLE_AUTOUPDATER\" = 1 ] && \
+                     [ \"$DISABLE_AUTOUPDATER\" = 1 ] && \
                      [ \"$TERM\" = dumb ] && [ \"$NO_COLOR\" = 1 ] || exit 20\n\
                      if [ -f \"$root/require-proxy\" ]; then\n\
                      [ \"$HTTPS_PROXY\" = http://127.0.0.1:9/ ] && \
@@ -647,9 +678,11 @@ pub(crate) mod tests {
             proxy: ProxySettings,
         ) -> Result<Vec<QuotaWindow>, String> {
             probe.usage(ProbeRequest {
+                still_allowed: &|| true,
+                generation: None,
                 account,
                 manual,
-                proxy,
+                proxy: proxy.resolve_with(Default::default(), ProxySettings::default),
                 config_dir: &self.0.path().join("test-login"),
                 data_dir: self.0.path(),
                 path: self.0.path().as_os_str(),
@@ -754,6 +787,60 @@ pub(crate) mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn disabling_network_during_version_check_prevents_usage() {
+        let fake = FakeCli::new("2.1.354 (Claude Code)");
+        let result = CliProbe::default().usage(ProbeRequest {
+            account: "fixture",
+            generation: Some([0; 32]),
+            still_allowed: &|| false,
+            manual: true,
+            proxy: Default::default(),
+            config_dir: &fake.0.path().join("test-login"),
+            data_dir: fake.0.path(),
+            path: fake.0.path().as_os_str(),
+            timeout: USAGE_TIMEOUT,
+        });
+        assert!(result.is_err());
+        assert_eq!(fake.count("version"), 1);
+        assert_eq!(fake.count("usage"), 0);
+    }
+
+    #[test]
+    fn automatic_renewal_is_bounded_to_one_per_credential() {
+        let fake = FakeCli::new("2.1.178 (Claude Code)");
+        let probe = CliProbe::default();
+        let run = |generation, manual| {
+            probe.usage(ProbeRequest {
+                still_allowed: &|| true,
+                account: "a",
+                generation: Some([generation; 32]),
+                manual,
+                proxy: Default::default(),
+                config_dir: &fake.0.path().join("test-login"),
+                data_dir: fake.0.path(),
+                path: fake.0.path().as_os_str(),
+                timeout: USAGE_TIMEOUT,
+            })
+        };
+        let advance = || {
+            probe.accounts.lock().unwrap()["a"]
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .last = Instant::now() - INTERVAL;
+        };
+        assert!(run(1, false).is_ok());
+        advance();
+        assert!(run(1, false).is_err());
+        assert_eq!(fake.count("usage"), 1);
+        assert!(run(1, true).is_ok());
+        advance();
+        assert!(run(2, false).is_ok());
+        assert_eq!(fake.count("usage"), 3);
     }
 
     #[test]

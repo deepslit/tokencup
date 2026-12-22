@@ -580,6 +580,8 @@ struct Cursor {
     #[serde(default)]
     holding_previous: bool,
     #[serde(default)]
+    claude_replay: bool,
+    #[serde(default)]
     version: u32,
     head: i64,
     position: (i64, i64),
@@ -810,13 +812,17 @@ pub fn subscription_ids(ctx: &Ctx<'_>) -> BTreeSet<String> {
 
 pub fn has_history(store: &Store) -> StoreResult<bool> {
     Ok(store.kv_get::<Cursor>(CURSOR)?.is_none_or(|cursor| {
-        !cursor.live || cursor.holding_previous || cursor.version != CURSOR_VERSION
+        !cursor.live
+            || cursor.claude_replay
+            || cursor.holding_previous
+            || cursor.version != CURSOR_VERSION
     }))
 }
 
 pub fn needs_evidence_replay(ctx: &Ctx<'_>, snapshot_edits: i64) -> StoreResult<bool> {
     Ok(ctx.store.kv_get::<Cursor>(CURSOR)?.is_none_or(|cursor| {
         !cursor.live
+            || cursor.claude_replay
             || cursor.holding_previous
             || cursor.version != CURSOR_VERSION
             || cursor.snapshot_edits != snapshot_edits
@@ -856,6 +862,7 @@ pub fn stored_fit_schedule(
     Ok(cursor
         .filter(|cursor| {
             cursor.live
+                && !cursor.claude_replay
                 && !cursor.holding_previous
                 && cursor.version == CURSOR_VERSION
                 && cursor.shared_unknown_initialized
@@ -867,6 +874,39 @@ pub fn stored_fit_schedule(
         })
         .and_then(|cursor| cursor.fit_schedule)
         .map(|schedule| schedule.next_ms))
+}
+
+// Replaying a Claude identity repair must not discard the completed rates of
+// every other harness. Only use this path when all edits are accounted for.
+fn can_replay_claude(
+    ctx: &Ctx<'_>,
+    cursor: &Cursor,
+    subscriptions: &BTreeSet<String>,
+    edits: i64,
+) -> StoreResult<bool> {
+    if !cursor.live
+        || cursor.holding_previous
+        || cursor.claude_replay
+        || cursor.version != CURSOR_VERSION
+        || cursor.fit_version != FIT_VERSION
+        || cursor
+            .subscriptions
+            .symmetric_difference(subscriptions)
+            .any(|id| !id.starts_with("claude:"))
+        || ctx
+            .settings
+            .subscriptions
+            .iter()
+            .any(|sub| sub.harnesses.contains(&Harness::Claude) && sub.harnesses.len() > 1)
+        || !ctx.store.quota_merge_groups()?.is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(cursor.snapshot_edits != edits
+        && ctx
+            .store
+            .kv_get::<(i64, i64)>(tokencup_store::quota_share::CLAUDE_EDITS)?
+            .is_some_and(|(start, end)| start <= cursor.snapshot_edits && end == edits))
 }
 
 /// One resumable snapshot page or one plan fit. New rises are fitted at most
@@ -882,7 +922,34 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
                 || cursor.subscriptions != subscriptions
                 || cursor.snapshot_edits != revision.snapshot_edits
         });
-        let mut cursor = if let Some(cursor) = saved.take_if(|_| !rebuilding) {
+        let mut scoped = false;
+        if rebuilding {
+            if let Some(old) = &mut saved {
+                if can_replay_claude(ctx, old, &subscriptions, revision.snapshot_edits)? {
+                    let ids = store
+                        .quota_rate_pools::<Pool>()?
+                        .into_iter()
+                        .filter(|pool| pool.harness == Harness::Claude)
+                        .map(|pool| pool.id)
+                        .collect::<BTreeSet<_>>();
+                    for id in &ids {
+                        store.clear_quota_rate_pool(id)?;
+                    }
+                    PlanFits::load(store)?.forget_claude(store, &ids)?;
+                    scoped = true;
+                    old.claude_replay = true;
+                    old.live = false;
+                    // Resume the live tail at its old position, including any
+                    // non-Claude rows appended before or during this replay.
+                    old.head = old.position.1;
+                    old.position = (i64::MIN, 0);
+                    old.subscriptions.clone_from(&subscriptions);
+                    old.snapshot_edits = revision.snapshot_edits;
+                    store.bump_quota_rate_revision(true, true)?;
+                }
+            }
+        }
+        let mut cursor = if let Some(cursor) = saved.take_if(|_| !rebuilding || scoped) {
             cursor
         } else {
             let mut holding_previous = false;
@@ -904,8 +971,13 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
                 ..Cursor::default()
             }
         };
-        let page =
-            store.quota_rate_snapshot_page(cursor.head, cursor.position, cursor.live, limit)?;
+        let page = store.quota_rate_snapshot_page(
+            cursor.head,
+            cursor.position,
+            cursor.live,
+            cursor.claude_replay,
+            limit,
+        )?;
         let mut pools: BTreeMap<_, _> = store
             .quota_rate_pools::<Pool>()?
             .into_iter()
@@ -942,7 +1014,7 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
         }
 
         let peers_version = &revision.peers;
-        let peer_changed = cursor.live && &cursor.peers != peers_version;
+        let peer_changed = cursor.live && (&cursor.peers != peers_version || cursor.claude_replay);
         if peer_changed
             || page
                 .iter()
@@ -961,6 +1033,11 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
                     .all()
                     .flat_map(|(_, peer)| &peer.quotas)
                     .filter(|snapshot| eligible(snapshot))
+                    .filter(|snapshot| {
+                        !cursor.claude_replay
+                            || &cursor.peers != peers_version
+                            || snapshot.harness == Harness::Claude
+                    })
                     .collect();
                 snapshots.sort_by_key(|snapshot| snapshot.fetched_ms);
                 for (index, snapshot) in snapshots.into_iter().enumerate() {
@@ -973,6 +1050,7 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
                         snapshot,
                     )?;
                 }
+                cursor.claude_replay = false;
                 cursor.peers.clone_from(peers_version);
                 cursor_changed = true;
             }
@@ -1014,7 +1092,10 @@ pub fn advance(ctx: &Ctx<'_>, limit: u32) -> StoreResult<Progress> {
             cursor.tiers_wait_until = None;
             cursor_changed = true;
         }
-        progress.remaining = !caught_up || !cursor.live || next.is_some_and(|at| at <= ctx.now_ms);
+        progress.remaining = cursor.claude_replay
+            || !caught_up
+            || !cursor.live
+            || next.is_some_and(|at| at <= ctx.now_ms);
         progress.next_fit_ms = next.filter(|at| *at > ctx.now_ms);
         let schedule = FitSchedule { next_ms: next };
         if cursor.fit_schedule.as_ref() != Some(&schedule) {

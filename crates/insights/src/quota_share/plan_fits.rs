@@ -126,6 +126,18 @@ impl PlanFits {
         Ok(invalidated)
     }
 
+    pub(super) fn forget_claude(
+        &mut self,
+        store: &Store,
+        ids: &BTreeSet<String>,
+    ) -> StoreResult<()> {
+        self.0.retain(|key, _| match key {
+            PlanKey::Account(id) => !ids.contains(id),
+            PlanKey::Shared { vendor, .. } => vendor != "anthropic",
+        });
+        self.save(store)
+    }
+
     fn save(&self, store: &Store) -> StoreResult<()> {
         store.save_quota_rate_plan_fits(&self.0.iter().collect::<Vec<_>>())
     }

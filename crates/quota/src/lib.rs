@@ -32,7 +32,7 @@ pub const STALE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_
 #[cfg(feature = "net")]
 pub use {
     antigravity::AntigravityCli,
-    claude::ClaudeCli,
+    claude::ClaudeApi,
     claude_cli::INTERVAL as CLAUDE_CLI_INTERVAL,
     codex_api::CodexApi,
     coding_plan::CodingPlan,
@@ -109,7 +109,7 @@ pub fn default_providers() -> Vec<Box<dyn QuotaProvider>> {
 pub fn network_providers() -> Vec<Box<dyn NetworkQuotaProvider>> {
     let mut providers: Vec<Box<dyn NetworkQuotaProvider>> = vec![
         Box::new(CodexApi::default()),
-        Box::new(ClaudeCli::default()),
+        Box::new(ClaudeApi::default()),
         Box::new(CodingPlan::kimi_cli()),
         Box::new(AntigravityCli::default()),
     ];
@@ -120,7 +120,7 @@ pub fn network_providers() -> Vec<Box<dyn NetworkQuotaProvider>> {
         .into_iter()
         .skip(1)
     {
-        providers.push(Box::new(ClaudeCli::new(home)));
+        providers.push(Box::new(ClaudeApi::new(home)));
     }
     providers
 }

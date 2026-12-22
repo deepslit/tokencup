@@ -700,7 +700,7 @@ const en: Dict = {
     removeHarness: "Remove {{name}} from this plan",
     planPrice: "Monthly price for {{name}} (USD)",
     quotaNetwork: "Quota network",
-    quotaNetworkDesc: "Choose when Tokencup may go online to check official accounts' quotas. Claude subscriptions are detected locally. Checking quota requires Claude Code 2.1.178 or later and uses only /usage.",
+    quotaNetworkDesc: "Claude plans are detected locally. Online checks use Anthropic’s usage API, may verify conflicting profiles, and can start Claude Code to renew an expired login. Third-party use may carry account risk. Turning Claude off stops checks and renewal.",
     manualAdd: "Advanced · add manually",
     readCcSwitch: "Sync providers from cc-switch",
     readCcSwitchDesc: "Read-only: keys are never stored and cc-switch is never changed.",

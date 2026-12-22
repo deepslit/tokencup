@@ -11,7 +11,7 @@ use tokencup_insights::{settings, Ctx, RecentRequestSpeeds, SubscriptionCache, S
 use tokencup_model::{
     AppSettings, Harness, LiveSession, LiveStats, QuotaShares, QuotaView, SyncStatus,
 };
-use tokencup_quota::ClaudeCli;
+use tokencup_quota::ClaudeApi;
 use tokencup_resources::ResourceSampler;
 use tokencup_store::{Store, StoreError, StoreResult};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -66,6 +66,8 @@ pub struct AppState {
     pub wrapped_visibility: Arc<tokencup_wrapped::ScanVisibility>,
     pub providers: providers::ProviderRuntime,
     pub(crate) devices: DeviceSync,
+    // Serialize resolved Claude rekeys with login and backfill writes.
+    pub(crate) claude_identity_revision: Mutex<u64>,
     settings_revision: AtomicU64,
 }
 
@@ -108,13 +110,33 @@ impl AppState {
 
     pub(crate) fn open_workers(
         db: PathBuf,
-        claude: impl IntoIterator<Item = ClaudeCli>,
+        claude: impl IntoIterator<Item = ClaudeApi>,
     ) -> StoreResult<(Self, Workers, AppSettings)> {
         let started = Instant::now();
         let mut writer = Store::open(&db)?;
         // The usage, quota, and device workers all start with this repaired history.
         for api in claude {
-            if let Some((old, plan, provisional, observed_ms)) = api.legacy_plan_mismatch() {
+            let mut evidence_error = None;
+            let upgrade = api.confirm_local_upgrade(|key, provisional, stamp, since| {
+                settings::known_claude_login(&writer, key, provisional, stamp, since)
+                    .unwrap_or_else(|error| {
+                        evidence_error = Some(error);
+                        false
+                    })
+            });
+            if let Some(error) = evidence_error {
+                return Err(error);
+            }
+            if let Some((provisional, real, stamp)) = upgrade {
+                // Undo only a split recorded for this exact credential generation.
+                if writer.claude_login_was_split(&real, &provisional, stamp)?
+                    && !writer.claude_account_aliases()?.contains_key(&provisional)
+                {
+                    writer.rekey_claude_account(&provisional, &real)?;
+                    // Normalize aliases before the quota worker takes its first cursor.
+                    settings::apply_plan_dates(&mut writer, &[])?;
+                }
+            } else if let Some((old, plan, provisional, observed_ms)) = api.legacy_plan_mismatch() {
                 writer.repair_legacy_claude_plan_identity(&old, plan, &provisional, observed_ms)?;
             }
         }
@@ -198,6 +220,7 @@ impl AppState {
                 wrapped_visibility: Arc::default(),
                 providers: providers::ProviderRuntime::default(),
                 devices,
+                claude_identity_revision: Mutex::default(),
                 settings_revision: AtomicU64::new(0),
                 status: Mutex::new(SyncProgress {
                     syncing: true,

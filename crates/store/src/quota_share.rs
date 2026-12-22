@@ -84,6 +84,8 @@ impl ShareRevision {
     }
 }
 
+pub const CLAUDE_EDITS: &str = "quota-rate:claude-edits";
+
 impl Store {
     pub fn quota_rate_revision(&self) -> StoreResult<ShareRevision> {
         let mut revision = self
@@ -215,6 +217,18 @@ impl Store {
         Ok(())
     }
 
+    pub fn clear_quota_rate_pool(&self, id: &str) -> StoreResult<()> {
+        for sql in [
+            "DELETE FROM quota_rate_evidence WHERE pool = ?",
+            "DELETE FROM quota_rate_rises WHERE pool = ?",
+            "DELETE FROM quota_rate_closed_windows WHERE pool = ?",
+            "DELETE FROM quota_rate_pools WHERE id = ?",
+        ] {
+            self.conn.prepare_cached(sql)?.execute([id])?;
+        }
+        Ok(())
+    }
+
     pub fn clear_quota_rate_evidence(&self) -> StoreResult<()> {
         self.discard_previous_quota_rates()?;
         self.conn.execute_batch(
@@ -240,11 +254,19 @@ impl Store {
         head: i64,
         position: (i64, i64),
         live: bool,
+        claude_only: bool,
         limit: u32,
     ) -> StoreResult<Vec<SnapshotRow>> {
         let (sql, values) = if live {
             ("SELECT id, fetched_ms, payload FROM quota_snapshots WHERE id > ?1 ORDER BY id LIMIT ?4",
              [position.1, 0, 0, i64::from(limit)])
+        } else if claude_only {
+            (
+                "SELECT id, fetched_ms, payload FROM quota_snapshots INDEXED BY quota_snapshot_time
+                 WHERE harness = 'claude' AND id <= ?1 AND (fetched_ms, id) > (?2, ?3)
+                 ORDER BY fetched_ms, id LIMIT ?4",
+                [head, position.0, position.1, i64::from(limit)],
+            )
         } else {
             (
                 "SELECT id, fetched_ms, payload FROM quota_snapshots INDEXED BY quota_snapshot_time

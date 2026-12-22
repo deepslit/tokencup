@@ -24,7 +24,7 @@ Every source has one of three modes. The user can change any of them, and every 
 | **On refresh** | Overseas platforms: Codex / ChatGPT API, Antigravity, Gemini, z.ai, minimax.io, OpenRouter, Ollama Cloud, … Fetched when the user clicks refresh/sync; can be switched to automatic. |
 
 **Changed 2026-12-06 (docs/design/ACCOUNTS.md):** official subscriptions, Claude included, are **automatic** by
-default. Claude checks use only `claude -p -- /usage` with the selected Claude Code login's proxy settings.
+default. Claude checks use the OAuth usage API and can fall back to the CLI for authentication failures.
 `quotaNetworkDisabled` still turns any source off.
 
 Settings: `quotaNetworkEnabled` makes a harness automatic, `quotaNetworkDisabled` switches
@@ -52,6 +52,15 @@ the process environment. The lookup reads the following files without modifying 
 | Oh My Pi | `.env` in the active agent directory, then `.env` in the active config root. Respect `PI_CONFIG_DIR`, `OMP_PROFILE` or `PI_PROFILE`, and `PI_CODING_AGENT_DIR` for the default profile. [Oh My Pi environment](https://github.com/can1357/oh-my-pi/blob/main/docs/environment-variables.md) |
 | ZCode | `httpProxy` and `httpProxyNoProxy` in `~/.zcode/v2/setting.json`, respecting `ZCODE_HOME`. [ZCode network proxy](https://www.zcode.network/en/docs/install/) |
 | Other harnesses | Process environment, then the OS system proxy. |
+
+Official Claude requests validate the selected login's proxy before connecting. Invalid files, invalid
+proxy values and conflicting case variants stop the check. A configured proxy takes precedence over
+`NO_PROXY`. Tokencup remembers an explicit Claude settings proxy across restarts with an empty
+marker under `claude-proxy-required/<config-directory-hash>` in its own data directory. No URL,
+port, credentials or original path is saved. If the marker cannot be checked or created, the check stops.
+If the proxy disappears, API calls and CLI renewal stop until a valid proxy is restored in that
+configuration directory. Changing the proxy address is supported. On a profile that has never
+specified one, process then static OS settings apply. With no proxy configured it can connect directly.
 
 Harness-provided `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` support lowercase spellings. A single harness
 proxy covers both schemes. When a harness has no usable proxy, use the process proxy for the request scheme,

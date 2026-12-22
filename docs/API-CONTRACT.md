@@ -8,9 +8,11 @@ Conventions: epoch-ms timestamps, USD amounts, camelCase fields, snake_case enum
 
 ## Claude Code quota source
 
-New official Claude quota attempts, including failures, use `QuotaSnapshot.source = cli`.
-Historical API snapshots remain readable. A failed `/usage` check can leave a previous successful
-snapshot in the view with `lastError` set. Login, plan and billing discovery use local metadata.
+Official Claude quota checks use `QuotaSnapshot.source = api`. A successful Claude Code
+`/usage` fallback uses `cli`. When Claude Code renews the same login without usable
+CLI output, one verified API retry uses `api`. Both historical sources remain readable. On failure the view
+can retain the last successful snapshot with `lastError`. Turning networking off also blocks
+manual refresh and identity requests. Local subscription discovery continues offline.
 The wire format is unchanged.
 
 ## Quota estimates during upgrades

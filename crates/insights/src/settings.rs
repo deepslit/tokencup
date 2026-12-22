@@ -487,6 +487,36 @@ pub(crate) fn plan_dates(store: &Store) -> Result<PlanDatesState> {
     Ok(store.kv_get(PLAN_DATES_KEY)?.unwrap_or_default())
 }
 
+/// A plan change can leave Claude's credential file untouched. Match both the
+/// subscription start and the previous Pro login, never just an old Max profile.
+pub fn known_claude_login(
+    store: &Store,
+    key: &str,
+    provisional: &str,
+    stamp: i64,
+    since: i64,
+) -> Result<bool> {
+    if plan_dates(store)?
+        .accounts
+        .get(&plan_id(Harness::Claude, key))
+        .and_then(|dates| dates.since_ms)
+        != Some(since)
+    {
+        return Ok(false);
+    }
+    let history = store.plan_history()?;
+    let matches_login = |account: &str| {
+        history
+            .for_account(Harness::Claude, account)
+            .iter()
+            .any(|point| {
+                point.at_ms == stamp && point.to_plan == "pro" && point.source == PlanSource::Login
+            })
+    };
+    Ok(matches_login(key)
+        || (store.claude_login_was_split(key, provisional, stamp)? && matches_login(provisional)))
+}
+
 /// Record the Antigravity CLI's plan and its quota together in the store's snapshot transaction.
 pub fn record_google_plan(store: &mut Store, snapshot: QuotaSnapshot) -> ModelResult<()> {
     store.record_quota(snapshot)
@@ -655,7 +685,16 @@ pub fn apply_plan_dates(
                         .unwrap_or(&point.to_plan);
                     sub.label = detected_plan_label(harness, plan, quota);
                     if let Some(price) = plan_price(&point.vendor, &point.to_plan) {
-                        sub.monthly_usd = price;
+                        // Editing just the price leaves the billing date on automatic.
+                        let custom_price = harness == Harness::Claude
+                            && point
+                                .from_plan
+                                .as_deref()
+                                .and_then(|from| plan_price(&point.vendor, from))
+                                .is_some_and(|previous| sub.monthly_usd != previous);
+                        if !custom_price {
+                            sub.monthly_usd = price;
+                        }
                     } else if point.vendor == "google" {
                         sub.monthly_usd = 0.0;
                     }
@@ -1095,6 +1134,21 @@ mod tests {
                 assert_eq!(sub.billing_source, None);
             }
         }
+    }
+
+    #[test]
+    fn claude_upgrade_keeps_an_edited_price_on_an_automatic_subscription() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut prefs = apply_plan_dates(&mut store, &[observed(Harness::Claude, "pro", 1)])
+            .unwrap()
+            .unwrap();
+        prefs.subscriptions[0].monthly_usd = 42.;
+        save(&mut store, &prefs).unwrap();
+        let updated = apply_plan_dates(&mut store, &[observed(Harness::Claude, "max_5x", 6)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.subscriptions[0].monthly_usd, 42.);
+        assert!(updated.subscriptions[0].label.ends_with("max_5x"));
     }
 
     #[test]
