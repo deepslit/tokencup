@@ -10,15 +10,13 @@
     "windows": {
       "pattern": "Tokencup_{version}_x64-setup.exe",
       "file": "Tokencup_0.1.11_x64-setup.exe",
-      "size": 13271618,
-      "gitee": false
+      "size": 13271618
     },
     "macos": {
       "pattern": "Tokencup_{version}_universal.dmg",
       "preview": true,
       "file": "Tokencup_0.1.11_universal.dmg",
-      "size": 33362198,
-      "gitee": false
+      "size": 33362198
     },
     "linux": {
       "pattern": "Tokencup_{version}_amd64.AppImage",
@@ -28,13 +26,11 @@
           "pattern": "Tokencup_{version}_amd64.deb",
           "id": "deb",
           "file": "Tokencup_0.1.11_amd64.deb",
-          "size": 19884652,
-          "gitee": false
+          "size": 19884652
         }
       ],
       "file": "Tokencup_0.1.11_amd64.AppImage",
-      "size": 96893432,
-      "gitee": false
+      "size": 96893432
     }
   }
 }
