@@ -1,5 +1,6 @@
 import { MotionConfig } from "motion/react";
 import { lazy, Suspense } from "react";
+import { useReportZone } from "@/hooks";
 import { readSettingsSnapshot } from "@/data/queries";
 import { preloadable } from "@/lib/preloadable";
 import { BetaOverview } from "@/pages/overview/betaChunk";
@@ -30,12 +31,13 @@ const DevGallery = lazy(() => retry(() => import("@/pages/DevGallery")).then((m)
 const LabPage = import.meta.env.DEV ? lazy(() => import("@/lab/LabPage").then((m) => ({ default: m.LabPage }))) : () => null;
 
 export default function DashboardRoot() {
+  const zone = useReportZone();
   return (
     <MotionConfig reducedMotion={motionConfigValue(useMotionPref())}>
       <BrowserRouter>
         <Suspense fallback={null}>
           <Routes>
-            <Route path="/wrapped" element={<WrappedPage />} />
+            <Route path="/wrapped" element={<WrappedPage key={zone} />} />
             {import.meta.env.DEV && <Route path="/dev" element={<DevGallery />} />}
             {import.meta.env.DEV && <Route path="/lab" element={<LabPage />} />}
             {/* the sidebar pages are rendered by AppShell (KeptPages, pages/registry.ts); these routes only match */}

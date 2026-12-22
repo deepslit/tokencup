@@ -5,7 +5,7 @@ import { source } from "@/data/source";
 import { Toast, useToast } from "@/components/ui/Toast";
 import { queryClient, useBackendEvents } from "@/data/queries";
 import { useApplySettings } from "@/hooks/useApplySettings";
-import { useWindowActive } from "@/hooks";
+import { useReportZone, useWindowActive } from "@/hooks";
 import { SettingsNotice } from "./SettingsNotice";
 import { CommandPalette } from "./CommandPalette";
 import { DiscoverySummary } from "./DiscoverySummary";
@@ -22,6 +22,7 @@ import { useDashboardGlass } from "./useDashboardGlass";
 
 export function AppShell() {
   const loc = useLocation();
+  const zone = useReportZone();
   const { t } = useTranslation();
   const labels = useMemo(() => ({ chunk: t("pageStatus.chunkFailed"), crash: t("pageStatus.crashed") }), [t]);
   useBackendEvents();
@@ -40,7 +41,7 @@ export function AppShell() {
         <SideNav />
         <div className="mt-auto shrink-0">
           <UpdateEntry />
-          <WrappedEntry />
+          <WrappedEntry key={zone} />
           <WidgetToggle />
         </div>
       </aside>
@@ -54,7 +55,7 @@ export function AppShell() {
           Sidebar pages stay mounted (KeptPages): switching back reveals them instead of rebuilding them. No page
           transition: it cost a motion animation per switch and could leave the area empty.
         */}
-        <div className="min-h-full">
+        <div key={zone} className="min-h-full">
           <LoadErrors />
           <KeptPages labels={labels} />
           {!PAGES[loc.pathname] && (

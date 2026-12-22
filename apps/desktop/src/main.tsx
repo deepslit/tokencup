@@ -1,4 +1,3 @@
-import { onReportZone, reportZone } from "./lib/reportTime";
 import "./styles/index.css";
 import { QueryClientProvider } from "@tanstack/react-query";
 import React, { useEffect } from "react";
@@ -74,17 +73,12 @@ try {
     });
   }
 
-  function ReportingRoot() {
-    const zone = React.useSyncExternalStore(onReportZone, reportZone);
-    return <Root key={zone ?? "system"} />;
-  }
-
   ReactDOM.createRoot(document.getElementById("root") as HTMLElement, { onUncaughtError: windowFailed }).render(
     <React.StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <MotionAttr />
-          <ReportingRoot />
+          <Root />
         </ThemeProvider>
       </QueryClientProvider>
     </React.StrictMode>,
