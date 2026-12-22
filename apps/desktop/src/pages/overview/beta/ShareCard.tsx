@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
-import { extrapolatedHint, fmtPlusMinus, fmtShare, learningPools, learningText, PoolDot, poolLabel, uncertaintyHint, WeekLine, weekLine, type ShareView } from "@/components/quota/QuotaShare";
+import { extrapolatedHint, fmtPlusMinus, fmtShare, learningPools, learningText, PoolDot, poolLabel, uncertaintyHint, type ShareView } from "@/components/quota/QuotaShare";
 import { cn } from "@/lib/cn";
 import { harnessMeta } from "@/lib/harness";
 import { BxCard, Rich, type Light } from "./parts";
@@ -21,9 +21,6 @@ export const BxShareCard = memo(function BxShareCard({ view, rangeName }: { view
   let foot: string | null = null;
   if (top && topPool) {
     foot = t("beta.share.foot", { name: poolLabel(t, topPool), p: fmtShare(top.percent) });
-    const week = weekLine(t, topPool);
-    if (week) foot += t("beta.share.footWeek", { week });
-    foot += t("beta.share.footEnd");
   } else if (learning[0]?.rate.needDays != null) foot = learningText(t, learning[0]);
   const big = top ? fmtShare(top.percent) : null;
   const pm = top ? fmtPlusMinus(topPool, top.percent) : null;
@@ -34,7 +31,7 @@ export const BxShareCard = memo(function BxShareCard({ view, rangeName }: { view
     <BxCard role="quota" span={6} light={L_SHARE} q={t("beta.share.q")} scope={scope} foot={foot && <Rich text={foot} />}>
       {top && topPool && big ? (
         <>
-          <div className={cn("bx-big", top.extrapolated && "opacity-60")} title={top.extrapolated ? extrapolatedHint(t, topPool) : undefined}>
+          <div className={cn("bx-big", top.extrapolated && "opacity-60")} title={top.extrapolated ? extrapolatedHint(t, topPool) : t("share.rangeHint")}>
             {big.replace("%", "")}
             <small>%</small>
             {pm && (
@@ -47,7 +44,6 @@ export const BxShareCard = memo(function BxShareCard({ view, rangeName }: { view
             <PoolDot pool={topPool} />
             {poolLabel(t, topPool)}
           </div>
-          <WeekLine pool={topPool} className="mt-1 inline-block text-[11px] text-ink-4" />
         </>
       ) : (
         <div className="mt-4 text-[12.5px] text-ink-3">{learning.length ? t("share.learning") : t("share.none")}</div>
@@ -59,7 +55,7 @@ export const BxShareCard = memo(function BxShareCard({ view, rangeName }: { view
             if (!p) return null;
             const spm = fmtPlusMinus(p, s.percent);
             return (
-              <li key={p.id} className="text-[12.5px]" title={s.extrapolated ? extrapolatedHint(t, p) : (weekLine(t, p) ?? undefined)}>
+              <li key={p.id} className="text-[12.5px]" title={s.extrapolated ? extrapolatedHint(t, p) : t("share.rangeHint")}>
                 <div className="flex items-baseline gap-2">
                   <PoolDot pool={p} />
                   <span className="min-w-0 flex-1 truncate text-ink-2">{poolLabel(t, p)}</span>

@@ -22,7 +22,7 @@ export function QuotaShareCard({ range, rangeKey, scope, index = 1 }: { range: T
   if (q.isLoading) return (
     <Card eager index={index} className="col-span-12" aria-busy>
       <Skeleton className="h-4 w-40" />
-      <Skeleton className="mt-5 h-[104px]" />
+      <Skeleton className="mt-5 h-[84px]" />
     </Card>
   );
   if (!view) return null;
@@ -75,21 +75,11 @@ function pm(p: QuotaSharePool, percent: number): string | null {
   return `±${d < 1 ? d.toFixed(1) : Math.round(d)}`;
 }
 
-/** "本周 估 13 · 官 12" (either side alone when the other is missing). */
-function weekShort(t: TFunction, p: QuotaSharePool): string | null {
-  const est = p.estimatePercentNow;
-  const used = p.usedPercentNow;
-  const parts = [est != null && t("share.estShort", { v: Math.round(est) }), used != null && t("share.usedShort", { v: Math.round(used) })].filter(Boolean);
-  return parts.length ? `${t("share.thisWeek")} ${parts.join(" · ")}` : null;
-}
-
 function Tile({ t, pool: p, s, tag }: { t: TFunction; pool: QuotaSharePool; s: QuotaShare; tag: string | undefined }) {
   const color = harnessMeta(p.harness).color;
   const plusMinus = pm(p, s.percent);
-  const week = weekShort(t, p);
-  const both = p.estimatePercentNow != null && p.usedPercentNow != null;
   return (
-    <div className="sunken flex h-[104px] min-w-0 flex-col rounded-[16px] px-3 pt-2.5 pb-2" title={s.extrapolated ? extrapolatedHint(t, p) : undefined}>
+    <div className="sunken flex h-[84px] min-w-0 flex-col rounded-[16px] px-3 pt-2.5 pb-3" title={s.extrapolated ? extrapolatedHint(t, p) : t("share.rangeHint")}>
       <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
         <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
         <span className="truncate">{p.label}</span>
@@ -106,11 +96,6 @@ function Tile({ t, pool: p, s, tag }: { t: TFunction; pool: QuotaSharePool; s: Q
       <div className="mt-auto h-[3px] overflow-hidden rounded-full bg-[var(--ring-track)]">
         <div className="h-full rounded-full" style={{ width: `${Math.min(100, s.percent)}%`, background: color, opacity: s.extrapolated ? 0.5 : 1 }} />
       </div>
-      {week && (
-        <div className={cn("mt-1.5 truncate text-[11px] text-ink-4", both && "cursor-help")} title={both ? t("share.gapHint") : undefined}>
-          {week}
-        </div>
-      )}
     </div>
   );
 }
