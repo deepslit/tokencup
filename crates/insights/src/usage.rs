@@ -18,19 +18,71 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 pub(crate) const OVERVIEW_HOURLY_LIMIT: i64 = 48 * HOUR;
 pub(crate) const UNKNOWN: &str = "__unknown__";
 
-pub(crate) struct Calendar {
+pub struct Calendar {
+    pub(crate) zone: Option<jiff::tz::TimeZone>,
     pub(crate) offset_ms: i64,
 }
 
 impl Calendar {
     pub(crate) fn current() -> Self {
         Self {
+            zone: None,
             offset_ms: i64::from(Local::now().offset().local_minus_utc()) * 1_000,
         }
     }
 
+    pub fn valid_name(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 128 && jiff::tz::TimeZone::get(name).is_ok()
+    }
+
+    pub fn for_settings(settings: &tokencup_model::AppSettings) -> Self {
+        Self::for_zone(settings.statistics_time_zone.as_deref())
+    }
+
+    pub fn for_zone(name: Option<&str>) -> Self {
+        let mut calendar = Self::current();
+        calendar.zone = name.and_then(|name| jiff::tz::TimeZone::get(name).ok());
+        calendar
+    }
+
+    pub fn time_zone(&self) -> jiff::tz::TimeZone {
+        self.zone.clone().unwrap_or_else(jiff::tz::TimeZone::system)
+    }
+
+    fn offset(&self, ms: i64) -> i64 {
+        self.zone
+            .as_ref()
+            .and_then(|zone| {
+                let instant = jiff::Timestamp::from_millisecond(ms).ok()?;
+                Some(i64::from(zone.to_offset(instant).seconds()) * 1000)
+            })
+            .unwrap_or(self.offset_ms)
+    }
+
+    pub fn wall_time(&self, ms: i64) -> Option<chrono::NaiveDateTime> {
+        if self.zone.is_none() {
+            return DateTime::from_timestamp_millis(ms)
+                .map(|time| time.with_timezone(&Local).naive_local());
+        }
+        self.local_time(ms)
+    }
+
+    pub(crate) fn local_time(&self, ms: i64) -> Option<chrono::NaiveDateTime> {
+        DateTime::from_timestamp_millis(ms.checked_add(self.offset(ms))?)
+            .map(|time| time.naive_utc())
+    }
+
+    pub(crate) fn weekday_hour(&self, ms: i64) -> Option<(u8, u8)> {
+        use chrono::Timelike;
+        let time = self.local_time(ms)?;
+        Some((
+            time.weekday().num_days_from_monday() as u8,
+            time.hour() as u8,
+        ))
+    }
+
     pub(crate) fn date(&self, ts: i64) -> Result<String> {
-        ts.checked_add(self.offset_ms)
+        ts.checked_add(self.offset(ts))
             .and_then(DateTime::from_timestamp_millis)
             .filter(|date| (0..=9999).contains(&date.year()))
             .map(|date| date.date_naive().to_string())
@@ -38,21 +90,109 @@ impl Calendar {
     }
 
     pub(crate) fn floor(&self, ts: i64, step: i64) -> i64 {
-        let local_ts = ts + self.offset_ms;
-        local_ts.div_euclid(step) * step - self.offset_ms
+        if step == DAY && self.zone.is_some() {
+            if let Some(time) = self.local_time(ts) {
+                return self.start_of_date(time.date());
+            }
+        }
+        let offset = self.offset(ts);
+        let local_ts = ts + offset;
+        local_ts.div_euclid(step) * step - offset
     }
 
     pub(crate) fn is_day_start(&self, ts: i64) -> Result<bool> {
         Ok(self.day_start(ts)? == ts)
     }
 
-    pub(crate) fn day_start(&self, ts: i64) -> Result<i64> {
+    pub fn day_start(&self, ts: i64) -> Result<i64> {
         self.date(ts)?;
         Ok(self.floor(ts, DAY))
     }
 
-    pub(crate) fn start_of_date(&self, date: NaiveDate) -> i64 {
+    pub fn start_of_date(&self, date: NaiveDate) -> i64 {
+        if let Some(zone) = &self.zone {
+            if let Ok(midnight) =
+                jiff::civil::Date::new(date.year() as i16, date.month() as i8, date.day() as i8)
+                    .and_then(|day| day.to_zoned(zone.clone()))
+            {
+                return midnight.timestamp().as_millisecond();
+            }
+        }
         date.and_time(NaiveTime::MIN).and_utc().timestamp_millis() - self.offset_ms
+    }
+
+    // A UTC hour belongs to one reporting date unless midnight falls inside it.
+    // Keep the indexed hourly reads and query only split hours from event detail.
+    fn date_segments(&self, range: TimeRange) -> Result<Vec<(TimeRange, Option<i32>)>> {
+        let Some(zone) = &self.zone else {
+            return Ok(vec![(range, None)]);
+        };
+        if range.from_ms >= range.to_ms {
+            return Ok(Vec::new());
+        }
+        let start = jiff::Timestamp::from_millisecond(range.from_ms)
+            .map_err(|_| StoreError::Timestamp(range.from_ms))?;
+        let mut boundaries = vec![range.from_ms, range.to_ms];
+        for change in zone.following(start) {
+            let ts = change.timestamp().as_millisecond();
+            if ts >= range.to_ms {
+                break;
+            }
+            boundaries.push(ts);
+        }
+        if boundaries.iter().any(|t| self.offset(*t) % HOUR != 0) {
+            boundaries.extend(
+                crate::analytics::bucket_starts(range, SeriesBucket::Day, zone)?
+                    .into_iter()
+                    .filter(|t| *t > range.from_ms && t.rem_euclid(HOUR) != 0),
+            );
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        Ok(boundaries
+            .windows(2)
+            .map(|pair| {
+                (
+                    TimeRange {
+                        from_ms: pair[0],
+                        to_ms: pair[1],
+                    },
+                    Some((self.offset(pair[0]) / 1000) as i32),
+                )
+            })
+            .collect())
+    }
+
+    fn usage_rows(
+        &self,
+        store: &Store,
+        range: TimeRange,
+        filter: UsageFilter<'_>,
+    ) -> Result<Vec<(DailyRollup, i64)>> {
+        if self.zone.is_none() {
+            return store.filtered_daily_usage(range, filter);
+        }
+        let mut rows = Vec::new();
+        for (span, offset) in self.date_segments(range)? {
+            rows.extend(store.filtered_daily_usage_with_offset(span, filter, offset)?);
+        }
+        Ok(rows)
+    }
+
+    fn session_rows(
+        &self,
+        store: &Store,
+        range: TimeRange,
+        filter: UsageFilter<'_>,
+    ) -> Result<Vec<tokencup_store::DailySession>> {
+        if self.zone.is_none() {
+            return store.filtered_daily_sessions(range, filter);
+        }
+        let mut rows = Vec::new();
+        for (span, offset) in self.date_segments(range)? {
+            rows.extend(store.filtered_daily_sessions_with_offset(span, filter, offset)?);
+        }
+        Ok(rows)
     }
 
     fn full_days(&self, range: TimeRange) -> Result<Option<TimeRange>> {
@@ -63,10 +203,10 @@ impl Calendar {
         let from_ms = if first == range.from_ms {
             first
         } else {
-            first + DAY
+            local_day_start_offset(self, first, 1)?
         };
         let last = self.day_start(range.to_ms - 1)?;
-        let to_ms = if range.to_ms == last + DAY {
+        let to_ms = if range.to_ms == local_day_start_offset(self, last, 1)? {
             range.to_ms
         } else {
             last
@@ -104,7 +244,7 @@ impl Calendar {
         filter: UsageFilter<'_>,
     ) -> Result<Vec<tokencup_store::HourUsage>> {
         let mut hours = store.hour_usage(range, filter)?;
-        if self.offset_ms % HOUR != 0 {
+        if self.zone.is_some() || self.offset_ms % HOUR != 0 {
             let mut split = std::collections::BTreeSet::new();
             for hour in &hours {
                 if self.floor(hour.first_ms, HOUR) != self.floor(hour.last_ms, HOUR) {
@@ -125,6 +265,14 @@ impl Calendar {
                 }
             }
         }
+        if self.zone.is_some() {
+            for hour in &mut hours {
+                if let Some((weekday, local_hour)) = self.weekday_hour(hour.first_ms) {
+                    hour.weekday = weekday;
+                    hour.local_hour = local_hour;
+                }
+            }
+        }
         Ok(hours)
     }
 
@@ -138,6 +286,20 @@ impl Calendar {
         }
         let first = self.day_start(range.from_ms)?;
         let last = self.day_start(range.to_ms - 1)?;
+        if let Some(zone) = &self.zone {
+            let starts = crate::analytics::bucket_starts(range, SeriesBucket::Day, zone)?;
+            return starts
+                .into_iter()
+                .map(|ts| {
+                    let date = self.date(ts)?;
+                    Ok(days
+                        .get(date.as_str())
+                        .copied()
+                        .unwrap_or_default()
+                        .point(ts))
+                })
+                .collect();
+        }
         let mut series: Vec<_> = (first..=last)
             .step_by(DAY as usize)
             .map(|ts| Totals::default().point(ts))
@@ -303,7 +465,7 @@ pub(crate) fn buckets(
     }
     let first = calendar.date(range.from_ms)?;
     let last = calendar.date(range.to_ms - 1)?;
-    let full_days = if use_rollups {
+    let full_days = if use_rollups && calendar.zone.is_none() {
         calendar.full_days(range)?
     } else {
         None
@@ -321,7 +483,9 @@ pub(crate) fn buckets(
         let totals = Totals::from_event(&row);
         let event = row.event;
         // A stored day can fall outside the range after a timezone change.
-        let day = if (first.as_str()..=last.as_str()).contains(&row.local_date.as_str()) {
+        let day = if calendar.zone.is_none()
+            && (first.as_str()..=last.as_str()).contains(&row.local_date.as_str())
+        {
             row.local_date
         } else {
             calendar.date(event.ts_ms).unwrap_or_else(|_| first.clone())
@@ -351,7 +515,7 @@ fn overview_days(
     exact_boundaries: bool,
     track_activity: bool,
 ) -> Result<BTreeMap<BucketKey, Bucket>> {
-    if filter.subscription_route.is_some() {
+    if calendar.zone.is_some() || filter.subscription_route.is_some() {
         return filtered_buckets(store, calendar, range, filter);
     }
     let Some(full_days) = calendar.full_days(range)? else {
@@ -472,7 +636,10 @@ fn overview_days(
     let query_dates = [query_first.as_str(), query_last.as_str()];
     // A stored offset is less than one day away from UTC. These limits
     // bound the indexed date scan even if the user changed timezones.
-    let utc = Calendar { offset_ms: 0 };
+    let utc = Calendar {
+        offset_ms: 0,
+        zone: None,
+    };
     let earliest = utc
         .date(range.from_ms.saturating_sub(DAY))
         .unwrap_or_else(|_| "0000-01-01".into());
@@ -517,7 +684,7 @@ fn filtered_buckets(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<BTreeMap<BucketKey, Bucket>> {
-    let mut result = retained_buckets(store, range, filter)?;
+    let mut result = retained_buckets(calendar, store, range, filter)?;
     if let Some(days) = calendar.full_days(range)? {
         let first = calendar.date(days.from_ms)?;
         let last = calendar.date(days.to_ms - 1)?;
@@ -551,6 +718,7 @@ fn filtered_buckets(
 }
 
 fn retained_totals(
+    calendar: &Calendar,
     store: &Store,
     range: TimeRange,
     filter: UsageFilter<'_>,
@@ -559,7 +727,7 @@ fn retained_totals(
     if range.from_ms >= range.to_ms {
         return Ok(result);
     }
-    for (row, activity) in store.filtered_daily_usage(range, filter)? {
+    for (row, activity) in calendar.usage_rows(store, range, filter)? {
         let (key, detail) = rollup_bucket(row);
         let bucket = result.entry(key).or_default();
         bucket.totals.add(detail.totals);
@@ -569,12 +737,13 @@ fn retained_totals(
 }
 
 fn retained_buckets(
+    calendar: &Calendar,
     store: &Store,
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<BTreeMap<BucketKey, Bucket>> {
-    let mut result = retained_totals(store, range, filter)?;
-    for row in store.filtered_daily_sessions(range, filter)? {
+    let mut result = retained_totals(calendar, store, range, filter)?;
+    for row in calendar.session_rows(store, range, filter)? {
         let key = BucketKey {
             day: row.local_date,
             harness: row.harness,
@@ -594,6 +763,9 @@ pub(crate) fn event_buckets(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<BTreeMap<BucketKey, Bucket>> {
+    if calendar.zone.is_some() {
+        return retained_buckets(calendar, store, range, filter);
+    }
     let mut result = BTreeMap::<BucketKey, Bucket>::new();
     if range.from_ms < range.to_ms {
         let first = calendar.date(range.from_ms)?;
@@ -623,6 +795,9 @@ pub(crate) fn complete_groups(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<Option<BTreeMap<BucketKey, Bucket>>> {
+    if calendar.zone.is_some() {
+        return Ok(None);
+    }
     if range.from_ms >= range.to_ms || filter.subscription_route.is_some() {
         return Ok(None);
     }
@@ -650,6 +825,9 @@ fn retained_groups(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<Option<BTreeMap<BucketKey, Bucket>>> {
+    if calendar.zone.is_some() {
+        return Ok(None);
+    }
     if let Some(groups) = complete_groups(store, calendar, range, filter)? {
         return Ok(Some(groups));
     }
@@ -672,7 +850,7 @@ fn retained_groups(
             return Ok(None);
         }
     }
-    Ok(Some(retained_totals(store, range, filter)?))
+    Ok(Some(retained_totals(calendar, store, range, filter)?))
 }
 
 pub(crate) struct RecapBuckets {
@@ -784,6 +962,13 @@ fn range_totals(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<Totals> {
+    if calendar.zone.is_some() {
+        let mut totals = Totals::default();
+        for bucket in filtered_buckets(store, calendar, range, filter)?.values() {
+            totals.add(bucket.totals);
+        }
+        return Ok(totals);
+    }
     let mut totals = Totals::default();
     if let Some(days) = calendar.full_days(range)? {
         let (tokens, cost, requests) = store.rollup_usage_totals(
@@ -945,7 +1130,7 @@ pub fn overview_peer_clock(ctx: &Ctx<'_>, range: TimeRange) -> Result<Option<Ove
     Ok(Some(OverviewPeerClock {
         revision: ctx.store.peer_summary_version()?,
         label: local_name(ctx),
-        local_day: Calendar::current().day_start(now)?,
+        local_day: Calendar::for_settings(ctx.settings).day_start(now)?,
         peer_days: peers
             .values()
             .map(|peer| crate::peers::peer_date(peer, now))
@@ -974,7 +1159,7 @@ fn overview_snapshot(
     scope: Option<&DeviceScope>,
 ) -> Result<Overview> {
     let peers = Peers::load(ctx, scope)?;
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let width = range.to_ms.saturating_sub(range.from_ms);
     let hourly = overview_uses_hourly_series(range);
     let mut hours = BTreeMap::<i64, Totals>::new();
@@ -1034,7 +1219,7 @@ fn overview_snapshot(
         {
             event_buckets(ctx.store, &calendar, range, filter)?
         } else {
-            retained_buckets(ctx.store, range, filter)?
+            retained_buckets(&calendar, ctx.store, range, filter)?
         }
     } else if filter == UsageFilter::default() {
         if let Some(mut groups) = retained_groups(ctx.store, &calendar, range, filter)? {
@@ -1286,7 +1471,7 @@ pub fn project_scoped(
 }
 
 fn local_day_start_offset(calendar: &Calendar, ts_ms: i64, add_days: i64) -> Result<i64> {
-    let tz = jiff::tz::TimeZone::system();
+    let tz = calendar.time_zone();
     let zoned_ms = jiff::Timestamp::from_millisecond(ts_ms)
         .ok()
         .and_then(|ts| {
@@ -1348,7 +1533,7 @@ fn compute_project_task_stats(
     range: TimeRange,
     peers: &Peers,
 ) -> Result<ProjectTaskStats> {
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let (bucket_ms, starts) = project_stats_buckets(&calendar, range)?;
     let mut stats = if !peers.local {
         ProjectTaskStats {
@@ -1514,6 +1699,9 @@ fn projects_for_complete_fast(
     range: TimeRange,
     filter: UsageFilter<'_>,
 ) -> Result<Option<Vec<ProjectSummary>>> {
+    if calendar.zone.is_some() {
+        return Ok(None);
+    }
     if axis.bucket == SeriesBucket::Hour
         || range.from_ms >= range.to_ms
         || filter.subscription_route.is_some()
@@ -1711,8 +1899,8 @@ fn projects_for(
     filter: UsageFilter<'_>,
     peers: &Peers,
 ) -> Result<Vec<ProjectSummary>> {
-    let calendar = Calendar::current();
-    let axis = Axis::new(range, SeriesBucket::Auto)?;
+    let calendar = Calendar::for_settings(ctx.settings);
+    let axis = Axis::in_zone(range, SeriesBucket::Auto, calendar.time_zone())?;
     if axis.starts.is_empty() {
         return Ok(Vec::new());
     }
@@ -1742,7 +1930,7 @@ fn projects_for(
             }
         }
         for (index, span) in axis.spans(period) {
-            for (row, last_active) in ctx.store.filtered_daily_usage(span, filter)? {
+            for (row, last_active) in calendar.usage_rows(ctx.store, span, filter)? {
                 let (key, detail) = rollup_bucket(row);
                 add_project_point(&axis, &mut points, &key.project_id, index, detail.totals);
                 let bucket = buckets.entry(key).or_default();
@@ -1750,7 +1938,7 @@ fn projects_for(
                 bucket.last_active_ms = bucket.last_active_ms.max(Some(last_active));
             }
         }
-        for row in ctx.store.filtered_daily_sessions(period, filter)? {
+        for row in calendar.session_rows(ctx.store, period, filter)? {
             let key = BucketKey {
                 day: row.local_date,
                 harness: row.harness,
@@ -2002,8 +2190,8 @@ fn heatmap_snapshot(
     let last = format!("{year:04}-12-31");
     let mut days = BTreeMap::<String, Totals>::new();
     let peers = Peers::load(ctx, scope)?;
-    let cal = Calendar::current();
-    if peers.local && peers.attribution.is_none() {
+    let cal = Calendar::for_settings(ctx.settings);
+    if cal.zone.is_none() && peers.local && peers.attribution.is_none() {
         for row in ctx
             .store
             .rollups_by_local_date(&first, &last, peers.filter())?
@@ -2018,9 +2206,14 @@ fn heatmap_snapshot(
     ) {
         let range = TimeRange {
             from_ms: cal.start_of_date(first),
-            to_ms: cal.start_of_date(last) + DAY,
+            to_ms: cal.start_of_date(last.succ_opt().ok_or(StoreError::Timestamp(0))?),
         };
         if peers.local {
+            if cal.zone.is_some() && peers.attribution.is_none() {
+                for (key, bucket) in filtered_buckets(ctx.store, &cal, range, peers.filter())? {
+                    days.entry(key.day).or_default().add(bucket.totals);
+                }
+            }
             if let Some(attribution) = peers.attribution.as_deref() {
                 for (key, bucket) in
                     attributed_buckets(ctx.store, &cal, range, peers.filter(), attribution)?

@@ -1,3 +1,4 @@
+import { reportDate } from "./reportTime.ts";
 import type { SeriesBucket, SeriesPoint } from "@tokencup/contract";
 
 /**
@@ -44,7 +45,7 @@ const pad = (n: number) => String(n).padStart(2, "0");
 /** X label of bucket i of n: HH:00 for hours, M/D for days and week starts; about 7 labels, the rest null. */
 export function axisLabel(ms: number, i: number, n: number, b: Bucket): string | null {
   if (i % Math.max(1, Math.ceil(n / 7)) !== 0) return null;
-  const d = new Date(ms);
+  const d = reportDate(ms);
   return b === "hour" ? `${pad(d.getHours())}:00` : `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
@@ -53,7 +54,7 @@ export function axisLabel(ms: number, i: number, n: number, b: Bucket): string |
  * (`weekOf` wraps the date, from i18n).
  */
 export function tipTitle(ms: number, b: Bucket, zh: boolean, weekOf: (date: string) => string): string {
-  const d = new Date(ms);
+  const d = reportDate(ms);
   const loc = zh ? "zh-CN" : "en-US";
   const date = zh ? `${d.getMonth() + 1}月${d.getDate()}日` : d.toLocaleDateString(loc, { month: "short", day: "numeric" });
   if (b === "hour") return `${date}${zh ? " " : ", "}${pad(d.getHours())}:00`;

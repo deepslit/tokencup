@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Months, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate};
 use tokencup_model::{
     BillingSource, Breakdown, DetectedPlan, DeviceScope, Harness, QuotaSnapshot, QuotaSource,
     Subscription, SubscriptionRoi, TimeRange, TokenCounts,
@@ -32,29 +32,23 @@ use crate::{Ctx, Result};
 const DAY: i64 = 86_400_000;
 pub(crate) const AVG_MONTH_DAYS: f64 = 30.4375;
 
-/// Fixed-offset local calendar, consistent with how the store buckets days.
-struct Cal {
-    offset_ms: i64,
-}
+struct Cal(Calendar);
 
 impl Cal {
+    #[cfg(test)]
     fn current() -> Self {
-        Self {
-            offset_ms: i64::from(chrono::Local::now().offset().local_minus_utc()) * 1_000,
-        }
+        Self(Calendar::current())
     }
 
     fn date(&self, ts: i64) -> Result<NaiveDate> {
-        ts.checked_add(self.offset_ms)
-            .and_then(DateTime::from_timestamp_millis)
-            .map(|d| d.date_naive())
+        self.0
+            .local_time(ts)
+            .map(|d| d.date())
             .ok_or(StoreError::Timestamp(ts))
     }
 
     fn start_ms(&self, date: NaiveDate) -> i64 {
-        date.and_hms_opt(0, 0, 0)
-            .map(|d| d.and_utc().timestamp_millis() - self.offset_ms)
-            .unwrap_or_default()
+        self.0.start_of_date(date)
     }
 }
 
@@ -332,7 +326,7 @@ fn payback_accounts(
     aliases: &AccountAliases,
 ) -> Result<Vec<Payback>> {
     let mut peer_plans = peer_plans(peers, ctx.now_ms);
-    let cal = Cal::current();
+    let cal = Cal(Calendar::for_settings(ctx.settings));
     let mut seen = BTreeSet::new();
     let mut accounts = Vec::new();
     for sub in &ctx.settings.subscriptions {
@@ -536,7 +530,7 @@ fn attribution(
 }
 
 fn credited_usage(ctx: &Ctx<'_>, peers: &Peers, range: TimeRange) -> Result<Acc> {
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let mut buckets = BTreeMap::new();
     if let Some(filter) = peers.attribution.as_deref().filter(|_| peers.local) {
         buckets = attributed_buckets(ctx.store, &calendar, range, UsageFilter::default(), filter)?;
@@ -703,7 +697,7 @@ fn history_snapshot(
     cycles: u32,
     scope: Option<&DeviceScope>,
 ) -> Result<Vec<SubscriptionRoi>> {
-    let cal = Cal::current();
+    let cal = Cal(Calendar::for_settings(ctx.settings));
     let today = cal.date(ctx.now_ms)?;
     let mut peers = Peers::load_devices(ctx, scope)?;
     let history = ctx.store.plan_history()?;
@@ -1015,7 +1009,10 @@ mod tests {
 
     #[test]
     fn claude_upgrade_inference_respects_observations_and_billing_day() -> Result<()> {
-        let cal = Cal { offset_ms: 0 };
+        let cal = Cal(Calendar {
+            offset_ms: 0,
+            zone: None,
+        });
         let created = cal.start_ms(d(2026, 10, 31));
         let first_max = cal.start_ms(d(2026, 12, 5));
         let expected = cal.start_ms(d(2026, 11, 6));

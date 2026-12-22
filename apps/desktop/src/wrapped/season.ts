@@ -1,10 +1,11 @@
+import { reportDate } from "../lib/reportTime.ts";
 import { useSyncExternalStore } from "react";
 
 /** The wrapped year shown now: in January we still celebrate last year. */
-export const wrappedYear = (now = new Date()) => (now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear());
+export const wrappedYear = (now = reportDate()) => (now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear());
 
 /** Season: Dec 1 – Jan 31, local time. `?wrapped` in the URL forces it on (dev / demos). */
-export const inSeason = (now = new Date()) => now.getMonth() === 11 || now.getMonth() === 0 || location.search.includes("wrapped");
+export const inSeason = (now = reportDate()) => now.getMonth() === 11 || now.getMonth() === 0 || location.search.includes("wrapped");
 
 const KEY = (y: number) => `tokencup.wrapped.hidden.${y}`;
 const subs = new Set<() => void>();

@@ -42,6 +42,7 @@ impl Logs {
 
     pub fn discover_for_scan(control: &ScanControl) -> Self {
         Self(logs::discover(Deadline {
+            calendar: None,
             until: None,
             background: Some(control),
         }))
@@ -50,6 +51,8 @@ impl Logs {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Fingerprint {
+    #[serde(default)]
+    zone: Option<String>,
     last_event_ms: Option<i64>,
     projects: u64,
     #[serde(default)]
@@ -72,10 +75,11 @@ impl Fingerprint {
         Ok(stamp.finish())
     }
 
-    fn new(store: &Store, subscriptions: &[Subscription]) -> Result<Self> {
+    fn new(store: &Store, subscriptions: &[Subscription], zone: Option<String>) -> Result<Self> {
         let mut settings = DefaultHasher::new();
         serde_json::to_vec(subscriptions)?.hash(&mut settings);
         Ok(Self {
+            zone,
             last_event_ms: store.last_event_ms()?,
             projects: Self::project_stamp(store)?,
             capture_revision: store.wrapped_capture_revision()?,
@@ -134,6 +138,7 @@ const CACHE_VERSION: u8 = 6;
 
 #[derive(Clone, Copy, Default)]
 struct Deadline<'a> {
+    calendar: Option<&'a tokencup_insights::ReportCalendar>,
     until: Option<Instant>,
     background: Option<&'a ScanControl>,
 }
@@ -289,10 +294,19 @@ fn agent_key(year: i32) -> String {
 }
 
 fn year_range(year: i32) -> Result<TimeRange> {
+    reporting_year(year, None)
+}
+
+fn reporting_year(year: i32, zone: Option<&str>) -> Result<TimeRange> {
     if !(1..=9998).contains(&year) {
         return Err(anyhow!("Year is outside the supported calendar"));
     }
     let january = |year| {
+        if zone.is_some() {
+            let date = chrono::NaiveDate::from_ymd_opt(year, 1, 1)
+                .ok_or_else(|| anyhow!("Invalid year"))?;
+            return Ok(tokencup_insights::ReportCalendar::for_zone(zone).start_of_date(date));
+        }
         Local
             .with_ymd_and_hms(year, 1, 1, 0, 0, 0)
             .earliest()
@@ -387,9 +401,13 @@ fn cached_report(
     deadline: Deadline,
 ) -> Result<(YearWrapped, AgentInput)> {
     deadline.check()?;
-    let range = year_range(year)?;
     let settings = settings::load(store)?;
-    let fingerprint = Fingerprint::new(store, &settings.subscriptions)?;
+    let range = reporting_year(year, settings.statistics_time_zone.as_deref())?;
+    let fingerprint = Fingerprint::new(
+        store,
+        &settings.subscriptions,
+        settings.statistics_time_zone.clone(),
+    )?;
     let key = cache_key(year);
     let supplied_stamp = match logs {
         LogInputs::Supplied(logs) => Some(logs.fingerprint()),
@@ -540,12 +558,17 @@ pub fn load_collected_year(
     now_ms: i64,
     open_writer: impl FnOnce() -> tokencup_store::StoreResult<Store>,
 ) -> Result<Option<YearWrapped>> {
-    let range = year_range(year)?;
     let Some(mut cached) = read_cache(store, year)? else {
         return Ok(None);
     };
     let settings = settings::load(store)?;
-    if cached.fingerprint != Fingerprint::new(store, &settings.subscriptions)?
+    let range = reporting_year(year, settings.statistics_time_zone.as_deref())?;
+    if cached.fingerprint
+        != Fingerprint::new(
+            store,
+            &settings.subscriptions,
+            settings.statistics_time_zone.clone(),
+        )?
         || cached.report.recap.range != range
     {
         return Ok(None);
@@ -599,6 +622,7 @@ impl PendingYear {
         control: &ScanControl,
     ) -> Result<ScannedYear> {
         let deadline = Deadline {
+            calendar: None,
             until: None,
             background: Some(control),
         };
@@ -632,6 +656,9 @@ impl ScannedYear {
     pub fn save(self, store: &mut Store, agent: &mut AgentCache) -> Result<YearWrapped> {
         let mut cache = self.cache;
         let settings = settings::load(store)?;
+        if settings.statistics_time_zone != cache.fingerprint.zone {
+            return Err(anyhow!("Wrapped time zone changed during scanning"));
+        }
         // A project may have been hidden while its transcript was being read.
         if Fingerprint::project_stamp(store)? != cache.fingerprint.projects {
             return Err(anyhow!("Wrapped projects changed during scanning"));
@@ -756,7 +783,13 @@ impl SessionStats {
             if deadline.expired() {
                 return;
             }
-            let local = Local.timestamp_millis_opt(ms).single();
+            let local = match deadline.calendar {
+                Some(calendar) => calendar.wall_time(ms),
+                None => Local
+                    .timestamp_millis_opt(ms)
+                    .single()
+                    .map(|t| t.naive_local()),
+            };
             self.prompts += 1;
             if let Some(time) = local {
                 self.hours[time.hour() as usize] += 1;
@@ -800,10 +833,7 @@ impl SessionStats {
             if count > 0 {
                 agent::record_example(&mut self.examples, &normalized);
                 if let Some(time) = local {
-                    *self
-                        .swear_days
-                        .entry(time.date_naive().to_string())
-                        .or_default() += count;
+                    *self.swear_days.entry(time.date().to_string()).or_default() += count;
                 }
                 self.swear_total += count;
             }
@@ -916,6 +946,11 @@ fn attach_transcripts(
     logs: &Logs,
     deadline: Deadline<'_>,
 ) -> Result<agent::Samples> {
+    let calendar = tokencup_insights::ReportCalendar::for_zone(cache.fingerprint.zone.as_deref());
+    let deadline = Deadline {
+        calendar: Some(&calendar),
+        ..deadline
+    };
     let report = &mut cache.report;
     let range = report.recap.range;
     let mut aggregate = Aggregate::default();
@@ -1122,9 +1157,13 @@ fn attach_transcripts(
 }
 
 fn database_report(year: i32, ctx: &Ctx<'_>) -> Result<Cached> {
-    let range = year_range(year)?;
+    let range = reporting_year(year, ctx.settings.statistics_time_zone.as_deref())?;
     let store = ctx.store;
-    let fingerprint = Fingerprint::new(store, &ctx.settings.subscriptions)?;
+    let fingerprint = Fingerprint::new(
+        store,
+        &ctx.settings.subscriptions,
+        ctx.settings.statistics_time_zone.clone(),
+    )?;
     let (report, local_recap, local_usage, peer_version) = store.read_snapshot(|| {
         let scope = DeviceScope {
             devices: vec![store.local_device_id()?],

@@ -37,6 +37,7 @@ pub use subscription::{
 };
 pub use subscriptions::{publish_provider_accounts, SubscriptionCache};
 pub use tokencup_store::StoreResult as Result;
+pub use usage::Calendar as ReportCalendar;
 pub use usage::{
     heatmap, heatmap_scoped, overview, overview_peer_clock, overview_scoped,
     overview_uses_hourly_series, project, project_scoped, projects, projects_scoped,
@@ -327,7 +328,7 @@ fn attributed_peer_sessions(
     search: &str,
     project: Option<&str>,
 ) -> Result<Vec<SessionSummary>> {
-    let calendar = usage::Calendar::current();
+    let calendar = usage::Calendar::for_settings(ctx.settings);
     let range = query.range.unwrap_or(TimeRange {
         from_ms: ctx.now_ms.saturating_sub(371 * usage::DAY),
         to_ms: ctx.now_ms.saturating_add(1),
@@ -496,7 +497,7 @@ fn live_with_usage(
     codex_cache: Option<&quota::CodexCache>,
     include_peers: bool,
 ) -> Result<(LiveStats, RecentRequestSpeeds)> {
-    let calendar = usage::Calendar::current();
+    let calendar = usage::Calendar::for_settings(ctx.settings);
     let midnight = calendar.day_start(ctx.now_ms)?;
     let today = TimeRange {
         from_ms: midnight,
@@ -664,6 +665,7 @@ fn rhythm_snapshot(
         })
         .collect();
 
+    let calendar = usage::Calendar::for_settings(ctx.settings);
     if peers.local {
         let filter = peers.filter();
         let local_ranges = peers
@@ -675,7 +677,7 @@ fn rhythm_snapshot(
             .flatten()
             .chain(peers.attribution.is_none().then_some((range, filter)))
         {
-            for hour in ctx.store.hour_usage(range, filter)? {
+            for hour in calendar.local_hours(ctx.store, range, filter)? {
                 let cell =
                     &mut cells[usize::from(hour.weekday) * 24 + usize::from(hour.local_hour)];
                 cell.requests += hour.requests;
@@ -683,12 +685,16 @@ fn rhythm_snapshot(
             }
         }
     }
-    let calendar = usage::Calendar::current();
     for (id, peer) in peers.iter() {
         for (row, allocations, total) in
             peers.usage_hours(peers.hourly(peer, range), peer, &calendar)
         {
-            if let Some((weekday, hour)) = peers::peer_hour(peer, row.start_ms) {
+            if let Some((weekday, hour)) = calendar
+                .zone
+                .as_ref()
+                .and_then(|_| calendar.weekday_hour(row.start_ms))
+                .or_else(|| peers::peer_hour(peer, row.start_ms))
+            {
                 let cell = &mut cells[usize::from(weekday) * 24 + usize::from(hour)];
                 let usage = peers.usage(id, &allocations, total);
                 cell.requests += usage.requests;

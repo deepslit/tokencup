@@ -1,7 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{Datelike, Days, Local, NaiveDate, TimeZone, Timelike};
+use chrono::{Datelike, Days, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use tokencup_insights::{breakdown, model_days, overview, series, Ctx, ModelDays};
 use tokencup_model::{
@@ -30,7 +30,14 @@ pub(super) struct Requests {
 }
 
 impl Requests {
-    pub(super) fn record(&mut self, session: SessionKey, ms: i64, model: String, imported: bool) {
+    pub(super) fn record(
+        &mut self,
+        session: SessionKey,
+        ms: i64,
+        model: String,
+        imported: bool,
+        calendar: &tokencup_insights::ReportCalendar,
+    ) {
         if imported {
             return;
         }
@@ -47,8 +54,8 @@ impl Requests {
             self.minute = Some(minute);
             // Requests arrive ordered. Convert once per active minute, even
             // when many sessions are issuing requests in that same minute.
-            let local = Local.timestamp_millis_opt(ms).single();
-            self.day = local.map(|t| t.date_naive());
+            let local = calendar.wall_time(ms);
+            self.day = local.map(|t| t.date());
             self.night_minute = local.is_some_and(|time| !(6..22).contains(&time.hour()));
         }
         // Count both boundary days in this same ordered pass. This avoids
@@ -138,13 +145,6 @@ impl Totals {
     }
 }
 
-fn date(ms: i64) -> Option<NaiveDate> {
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map(|t| t.date_naive())
-}
-
 fn model_use_ms(
     ctx: &Ctx<'_>,
     model: &str,
@@ -154,6 +154,8 @@ fn model_use_ms(
     edges: Option<&ModelEdges>,
     range: TimeRange,
 ) -> StoreResult<i64> {
+    let calendar = tokencup_insights::ReportCalendar::for_settings(ctx.settings);
+    let date = |ms| calendar.wall_time(ms).map(|d| d.date());
     let day = &points[index];
     if let Some(ms) = local_ms.filter(|&ms| date(ms) == date(day.start_ms)) {
         let bounds = TimeRange {
@@ -185,6 +187,8 @@ pub(crate) fn populate_scoped(
     report: &mut YearWrapped,
     local: &LocalUsage,
 ) -> StoreResult<()> {
+    let calendar = tokencup_insights::ReportCalendar::for_settings(ctx.settings);
+    let local_date = |ms| calendar.wall_time(ms).map(|d| d.date());
     let range = report.recap.range;
     let daily = series(ctx, range, SeriesBucket::Day, None)?;
     let mut models = Vec::new();
@@ -253,7 +257,7 @@ pub(crate) fn populate_scoped(
     let mut streak = 0;
     let mut last = None::<NaiveDate>;
     for day in daily.points.iter().filter(|point| point.requests > 0) {
-        let Some(date) = date(day.start_ms) else {
+        let Some(date) = local_date(day.start_ms) else {
             continue;
         };
         let month = &mut months[date.month0() as usize];
@@ -269,7 +273,7 @@ pub(crate) fn populate_scoped(
         };
         longest_streak = longest_streak.max(streak);
         last = Some(date);
-        if active_days == 1 && report.recap.first_event_ms.and_then(self::date) != Some(date) {
+        if active_days == 1 && report.recap.first_event_ms.and_then(local_date) != Some(date) {
             report.recap.first_event_ms = Some(day.start_ms);
         }
         if priciest.is_none_or(|other: &UsagePoint| {
@@ -315,7 +319,7 @@ pub(crate) fn populate_scoped(
             api_equivalent_usd: daily.totals.cost_usd,
             paid_usd: None,
             cache_savings_usd: overview(ctx, range)?.cache_savings_usd,
-            priciest_day: date(day.start_ms).map(|date| DayHighlight {
+            priciest_day: local_date(day.start_ms).map(|date| DayHighlight {
                 date: date.to_string(),
                 cost_usd: day.cost_usd,
                 tokens: day.tokens.total(),

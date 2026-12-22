@@ -1,3 +1,4 @@
+import { reportFormatter } from "./reportTime.ts";
 import type { HistorySource } from "@tokencup/contract";
 import type { TFunction } from "i18next";
 import { int, locale, tokens, usd } from "./format";
@@ -9,7 +10,7 @@ function records(n: number): string {
   return tokens(n);
 }
 
-const day = (ms: number) => new Intl.DateTimeFormat(locale(), { month: "numeric", day: "numeric" }).format(ms);
+const day = (ms: number) => reportFormatter(locale(), { month: "numeric", day: "numeric" }).format(ms);
 
 /**
  * What a source brought, in one sentence (HISTORY-SOURCES.md "Telling the user"):

@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { DeviceScope, Overview, SeriesPoint, UsageSeries } from "@tokencup/contract";
 import { useMemo, useState, type CSSProperties } from "react";
 import { bucketKey, extrapolatedHint, fmtShare, isReady, poolLabel, topPool, useShareView } from "@/components/quota/QuotaShare";
@@ -50,7 +51,7 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
   const zh = i18n.language.startsWith("zh");
 
   const formatX = (ms: number, i: number) => {
-    const d = new Date(ms);
+    const d = reportDate(ms);
     if (hourly) return d.getHours() % 3 === 0 ? String(d.getHours()).padStart(2, "0") : null;
     const n = data.series.length;
     const every = Math.max(1, Math.ceil(n / 7));
@@ -66,7 +67,7 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
   if (quota) data.series.forEach((p, i) => shareOf(p.tsMs)?.extrapolated && (lastEx = i));
   const dashedBefore = lastEx < 0 ? null : (data.series[lastEx + 1]?.tsMs ?? Number.POSITIVE_INFINITY);
   const quotaTip = (p: SeriesPoint) => {
-    const d = new Date(p.tsMs);
+    const d = reportDate(p.tsMs);
     const s = shareOf(p.tsMs);
     const v = s?.percent ?? 0;
     return (
@@ -80,9 +81,9 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
   };
 
   const tip = (p: SeriesPoint) => {
-    const d = new Date(p.tsMs);
+    const d = reportDate(p.tsMs);
     const head = hourly
-      ? `${String(d.getHours()).padStart(2, "0")}:00 – ${String(new Date(p.tsMs + 3600_000).getHours()).padStart(2, "0")}:00`
+      ? `${String(d.getHours()).padStart(2, "0")}:00 – ${String(reportDate(p.tsMs + 3600_000).getHours()).padStart(2, "0")}:00`
       : d.toLocaleDateString(zh ? "zh-CN" : "en-US", { month: "short", day: "numeric", weekday: "short" });
     return (
       <div className="w-[130px]">
@@ -98,7 +99,7 @@ export function Hero({ data, series, rangeKey, live: useLive = true, scope = nul
   const unpriced = costKind(mix) === "none";
   const peak = data.series.reduce<SeriesPoint | null>((best, p) =>
     p.tsMs <= at && p.costUsd > (best?.costUsd ?? 0) ? p : best, null);
-  const peakTime = peak && new Date(peak.tsMs);
+  const peakTime = peak && reportDate(peak.tsMs);
   const peakLabel = peak && peakTime ? t("overview.peak", {
     at: hourly ? `${String(peakTime.getHours()).padStart(2, "0")}:00` : `${peakTime.getMonth() + 1}/${peakTime.getDate()}`,
     cost: usd(peak.costUsd, { compact: true }),

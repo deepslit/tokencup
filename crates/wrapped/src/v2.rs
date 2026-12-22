@@ -7,7 +7,9 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use chrono::{Datelike, Timelike};
+#[cfg(test)]
+use chrono::{Local, TimeZone};
 use tokencup_insights::Ctx;
 use tokencup_model::{
     Harness, TimeRange, WrappedAutonomy, WrappedAxis, WrappedCode, WrappedPersona, WrappedRun,
@@ -27,6 +29,7 @@ const PARALLEL_THRESHOLD: f64 = 0.25;
 const VERBOSITY_THRESHOLD: f64 = 120.0;
 
 pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<usage::LocalUsage> {
+    let calendar = tokencup_insights::ReportCalendar::for_settings(ctx.settings);
     let range = report.recap.range;
     let turns = ctx
         .store
@@ -45,7 +48,7 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
                 records.push(ts);
             }
             if ts < range.to_ms {
-                requests.record(session, ts, model, imported);
+                requests.record(session, ts, model, imported, &calendar);
             }
         })?;
     let mut tools = ToolTotals::default();
@@ -97,7 +100,8 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
     report.session_facts = (!facts.is_empty()).then_some(facts);
 
     let mut code = CodeTotals::default();
-    ctx.store.wrapped_edits(range, |edit| code.record(edit))?;
+    ctx.store
+        .wrapped_edits(range, |edit| code.record(edit, &calendar))?;
     let lines = code.months;
     report.code = code.finish();
     // Imported and archived totals can lack reliable request timestamps.
@@ -108,9 +112,8 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
     report.concurrency = requests.concurrency();
     if !complete_timestamps
         || report.recap.latest_night_ms.is_some_and(|ms| {
-            Local
-                .timestamp_millis_opt(ms)
-                .single()
+            calendar
+                .wall_time(ms)
                 .is_none_or(|time| (6..22).contains(&time.hour()))
         })
     {
@@ -412,10 +415,10 @@ struct CodeTotals {
 }
 
 impl CodeTotals {
-    fn record(&mut self, edit: Edit) {
+    fn record(&mut self, edit: Edit, calendar: &tokencup_insights::ReportCalendar) {
         self.added += edit.added;
         self.removed += edit.removed;
-        if let Some(date) = Local.timestamp_millis_opt(edit.ts_ms).single() {
+        if let Some(date) = calendar.wall_time(edit.ts_ms) {
             self.months[date.month0() as usize] += edit.added;
         }
         if let Some(language) = edit.extension.as_deref().and_then(language) {

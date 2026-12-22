@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { QuotaShare, QuotaSharePool, QuotaShares, QuotaWindowKind } from "@tokencup/contract";
 import type { TFunction } from "i18next";
 import { useMemo } from "react";
@@ -92,7 +93,7 @@ export function topPool(view: ShareView | null): QuotaSharePool | null {
 /** Row keys of the "day" / "hour" groups for a bucket start (local time). */
 export function bucketKey(ms: number, hourly: boolean): string {
   if (hourly) return String(ms);
-  const d = new Date(ms);
+  const d = reportDate(ms);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
@@ -119,7 +120,7 @@ export function uncertaintyHint(t: TFunction, p: QuotaSharePool | undefined): st
 
 /** "12月4日" / "Dec 4" */
 function fmtDay(ms: number): string {
-  const d = new Date(ms);
+  const d = reportDate(ms);
   return locale() === "zh-CN" ? `${d.getMonth() + 1}月${d.getDate()}日` : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 

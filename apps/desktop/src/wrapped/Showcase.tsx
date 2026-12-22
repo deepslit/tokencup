@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import type { YearWrapped } from "@tokencup/contract";
 import { ChevronLeft, ChevronRight, Crown, Orbit, Sparkles, Trophy, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
@@ -239,7 +240,7 @@ function Eras({ era, extras }: { era: ReturnType<typeof timeline>; extras: Extra
               {leaders.map((m) => (
                 <div className="wb-month" key={m.month}>
                   <span>
-                    {new Date(2024, m.month, 1).toLocaleDateString(lang(), { month: "short" })} · {req(m.requests)}
+                    {reportDate(2024, m.month, 1).toLocaleDateString(lang(), { month: "short" })} · {req(m.requests)}
                   </span>
                   <b>{name(m.name)}</b>
                 </div>

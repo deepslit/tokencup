@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type {
   Harness,
   ProjectLongestItem,
@@ -560,7 +561,7 @@ export function ProjectSessionsPage() {
 const tick = (ts: number, bucketMs: number) =>
   bucketMs === HOUR
     ? clock(ts)
-    : new Date(ts).toLocaleDateString(locale(), { month: "numeric", day: "numeric" });
+    : reportDate(ts).toLocaleDateString(locale(), { month: "numeric", day: "numeric" });
 
 function StatsCard({
   project,
@@ -725,11 +726,11 @@ function StatsCard({
 /* ── list + detail ── */
 
 function formatTimeWindow(s: SessionSummary) {
-  const startDay = new Date(s.startedMs).toLocaleDateString(locale(), {
+  const startDay = reportDate(s.startedMs).toLocaleDateString(locale(), {
     month: "numeric",
     day: "numeric",
   });
-  const endDay = new Date(s.lastActiveMs).toLocaleDateString(locale(), {
+  const endDay = reportDate(s.lastActiveMs).toLocaleDateString(locale(), {
     month: "numeric",
     day: "numeric",
   });
@@ -914,7 +915,7 @@ function DetailPanel({
   const worked = (s.busyMs ?? 0) + (s.awaitingUserMs ?? 0);
   const mix = mixOfSum(s.costUsd, s);
   const day = (ms: number) =>
-    new Date(ms).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
+    reportDate(ms).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
   const roleInfo = !isGroupedTask(s) && s.parentSessionId ? childRoleLabel(s) : null;
   const shareKey = `${s.harness}:${s.sessionId}`;
 

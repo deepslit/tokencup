@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { RecapPeriod, RecapReport, SeriesPoint, TimeRange } from "@tokencup/contract";
 import { ChevronLeft, ChevronRight, Clock3, Flame, Moon, Share2, Sparkles, Trophy, Zap } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
@@ -56,7 +57,7 @@ export function RecapPage() {
 
   return (
     <div className="px-2 pb-6">
-      <PageHeader title={festive ? t("recap.wrappedTitle", { year: new Date(range.fromMs).getFullYear() }) : t("nav.recap")} subtitle={t("recap.subtitle")}>
+      <PageHeader title={festive ? t("recap.wrappedTitle", { year: reportDate(range.fromMs).getFullYear() }) : t("nav.recap")} subtitle={t("recap.subtitle")}>
         <div className="flex flex-wrap items-center gap-2">
           <Segmented size="sm" value={period} onChange={pick} options={PERIODS.map((p) => ({ value: p, label: t(`recap.periods.${p}`) }))} />
           <button
@@ -153,11 +154,11 @@ function RecapBody({ r, festive, label }: { r: RecapReport; festive: boolean; la
   const hourly = step <= 2 * HOUR;
   const daily = r.period === "day";
   const lang = i18n.language;
-  const hh = (ms: number) => `${String(new Date(ms).getHours()).padStart(2, "0")}:00`;
+  const hh = (ms: number) => `${String(reportDate(ms).getHours()).padStart(2, "0")}:00`;
   const coverage = hourlyCoverage(r);
   const busiestHour = hourly && coverage === "complete" ? [...r.series].sort((a, b) => b.tokens - a.tokens)[0] : undefined;
   const formatX = (ms: number, i: number) => {
-    const d = new Date(ms);
+    const d = reportDate(ms);
     if (hourly) return i % 3 === 0 ? hh(ms) : null;
     if (monthly) return d.toLocaleDateString(lang, { month: "short" });
     const n = r.series.length;
@@ -265,7 +266,7 @@ function RecapBody({ r, festive, label }: { r: RecapReport; festive: boolean; la
             formatY={(v) => tokens(v, 0)}
             tooltip={(p) => (
               <div className="w-[130px]">
-                <div className="text-[11px] text-ink-3">{hourly ? `${hh(p.tsMs)} – ${hh(p.tsMs + HOUR)}` : new Date(p.tsMs).toLocaleDateString(lang, monthly ? { year: "numeric", month: "long" } : { month: "short", day: "numeric", weekday: "short" })}</div>
+                <div className="text-[11px] text-ink-3">{hourly ? `${hh(p.tsMs)} – ${hh(p.tsMs + HOUR)}` : reportDate(p.tsMs).toLocaleDateString(lang, monthly ? { year: "numeric", month: "long" } : { month: "short", day: "numeric", weekday: "short" })}</div>
                 <div className="num mt-0.5 text-[16px] text-ink">{tokens(p.tokens)}</div>
                 <div className="num text-[11px] text-ink-3">{usd(p.costUsd)} · {int(p.requests)} req</div>
               </div>
@@ -285,7 +286,7 @@ function RecapBody({ r, festive, label }: { r: RecapReport; festive: boolean; la
         <CardHeader title={t("recap.moments")} />
         <ul className="flex flex-col">
           {r.busiestDay && (
-            <Moment icon={<Flame size={15} />} label={t("recap.busiestDay")} value={new Date(r.busiestDay.date + "T00:00:00").toLocaleDateString(lang, { month: "long", day: "numeric", weekday: "short" })} sub={`${tokens(r.busiestDay.tokens)} tok · ${usd(r.busiestDay.costUsd, { decimals: 0 })}`} />
+            <Moment icon={<Flame size={15} />} label={t("recap.busiestDay")} value={reportDate(r.busiestDay.date + "T00:00:00").toLocaleDateString(lang, { month: "long", day: "numeric", weekday: "short" })} sub={`${tokens(r.busiestDay.tokens)} tok · ${usd(r.busiestDay.costUsd, { decimals: 0 })}`} />
           )}
           {r.latestNightMs && <Moment icon={<Moon size={15} />} label={t("recap.latestNight")} value={clock(r.latestNightMs)} sub={r.latestNightProject ?? undefined} />}
           {r.longestSession && <Moment icon={<Clock3 size={15} />} label={t("recap.longestSession")} value={duration(r.longestSession.lastActiveMs - r.longestSession.startedMs)} sub={r.longestSession.title ?? r.longestSession.projectName ?? undefined} />}

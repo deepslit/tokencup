@@ -746,10 +746,18 @@ pub fn update_settings_if_current<R: Runtime>(
     if base.is_some_and(|expected| expected != &prefs) {
         return Err("settings_conflict".into());
     }
+    let previous_zone = prefs.statistics_time_zone.clone();
     let previous_subscriptions = prefs.subscriptions.clone();
     let read_cc_switch = prefs.read_cc_switch;
     let history_sources = prefs.history_sources.clone();
     change(&mut prefs);
+    if prefs
+        .statistics_time_zone
+        .as_deref()
+        .is_some_and(|name| !tokencup_insights::ReportCalendar::valid_name(name))
+    {
+        return Err("invalid_statistics_time_zone".into());
+    }
     let invalid_money = |v: f64| !v.is_finite() || v < 0.0;
     if prefs.budget_daily_usd.is_some_and(invalid_money)
         || prefs.budget_monthly_usd.is_some_and(invalid_money)
@@ -789,6 +797,13 @@ pub fn update_settings_if_current<R: Runtime>(
         .configure(tokencup_store::git::enabled_projects(&prefs));
     let revision = state.next_settings_revision();
     drop(writer);
+    if previous_zone != prefs.statistics_time_zone {
+        state.devices.local_usage_changed();
+        state.analytics.invalidate();
+        if let Ok(mut wrapped) = state.wrapped.lock() {
+            wrapped.projects_changed();
+        }
+    }
     if read_cc_switch != prefs.read_cc_switch || history_sources != prefs.history_sources {
         let _ = state.sync.send(sync::Request::CheckHistory);
     }

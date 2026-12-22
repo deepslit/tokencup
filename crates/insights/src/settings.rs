@@ -33,6 +33,7 @@ pub fn set_default_language(chinese: bool) {
 
 pub fn defaults() -> AppSettings {
     AppSettings {
+        statistics_time_zone: None,
         prices_online: None,
         update_check: None,
         language: if ENGLISH.get() == Some(&true) {
@@ -110,6 +111,10 @@ pub fn load(store: &Store) -> Result<AppSettings> {
     // Older versions accepted negative prices and budgets. Repair only those
     // fields on read so a legacy value cannot block unrelated settings edits.
     let mut settings = AppSettings {
+        statistics_time_zone: saved["statisticsTimeZone"]
+            .as_str()
+            .filter(|name| crate::ReportCalendar::valid_name(name))
+            .map(str::to_owned),
         update_check: field(&saved, "updateCheck", base.update_check),
         prices_online: field(&saved, "pricesOnline", base.prices_online),
         language: field(&saved, "language", base.language),

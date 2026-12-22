@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import "./i18n";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -12,7 +13,7 @@ import { inSeason, setWrappedHidden, useWrappedHidden, wrappedYear } from "./sea
 /** Sidebar entry for the year-end easter egg: only Dec 1 – Jan 31, and the user can hide it. */
 export function WrappedEntry() {
   const { t } = useTranslation();
-  const today = new Date(useToday());
+  const today = reportDate(useToday());
   const year = wrappedYear(today);
   const hidden = useWrappedHidden(year);
   const qc = useQueryClient();

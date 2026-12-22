@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import { Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import type { DashboardVariant } from "@tokencup/contract";
@@ -45,7 +46,7 @@ export function OverviewPage() {
   // 0.17.0: ?sub= filters every read on the page to that subscription's usage, and the quota card to its account
   const picked = useSelectedSub();
   const d = overview.data;
-  const date = new Date().toLocaleDateString(i18n.language.startsWith("zh") ? "zh-CN" : "en-US", {
+  const date = reportDate().toLocaleDateString(i18n.language.startsWith("zh") ? "zh-CN" : "en-US", {
     month: "long",
     day: "numeric",
     weekday: "long",
@@ -60,7 +61,7 @@ export function OverviewPage() {
   return (
     <div className="px-2 pb-6">
       <PageHeader
-        title={t(`overview.greeting.${greetingKey(new Date().getHours())}`)}
+        title={t(`overview.greeting.${greetingKey(reportDate().getHours())}`)}
         subtitle={
           <>
             {date}

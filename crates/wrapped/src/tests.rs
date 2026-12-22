@@ -543,6 +543,7 @@ fn hidden_scan_wakes_on_resume_and_cancel() {
             s.spawn(|| {
                 tx.send(
                     Deadline {
+                        calendar: None,
                         until: None,
                         background: Some(&ctl),
                     }

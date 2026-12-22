@@ -1,3 +1,4 @@
+import { reportDate, reportFormatter, reportZone } from "./reportTime.ts";
 import type { TokenCounts } from "@tokencup/contract";
 import { splitModelTier, tierName } from "./modelTier";
 import i18n from "@/i18n";
@@ -12,18 +13,19 @@ const byLocale = <T,>(make: (language: string) => T) => {
   const cache = new Map<string, T>();
   return () => {
     const language = locale();
-    if (!cache.has(language)) cache.set(language, make(language));
-    return cache.get(language)!;
+    const key = language + "/" + (reportZone() ?? "system");
+    if (!cache.has(key)) cache.set(key, make(language));
+    return cache.get(key)!;
   };
 };
 const integer = byLocale((language) => new Intl.NumberFormat(language));
-const clockTime = byLocale((language) => new Intl.DateTimeFormat(language, { hour: "2-digit", minute: "2-digit", hour12: false }));
-const chartTime = byLocale((language) => new Intl.DateTimeFormat(language, {
+const clockTime = byLocale((language) => reportFormatter(language, { hour: "2-digit", minute: "2-digit", hour12: false }));
+const chartTime = byLocale((language) => reportFormatter(language, {
   month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
 }));
 export const chartMoment = (tsMs: number) => chartTime().format(tsMs);
-const weekday = byLocale((language) => new Intl.DateTimeFormat(language, { weekday: "short" }));
-const monthDay = byLocale((language) => new Intl.DateTimeFormat(language, { month: "short", day: "numeric" }));
+const weekday = byLocale((language) => reportFormatter(language, { weekday: "short" }));
+const monthDay = byLocale((language) => reportFormatter(language, { month: "short", day: "numeric" }));
 
 /** USD with sensible precision: $0.042 · $4.21 · $1,284 */
 export function usd(v: number, opts: { compact?: boolean; decimals?: number } = {}): string {
@@ -99,8 +101,8 @@ export function clock(ms: number): string {
 
 /** "今天 16:42" / "周四 09:10" / "12月8日" */
 export function when(ms: number, now = Date.now()): string {
-  const d = new Date(ms);
-  const today = new Date(now);
+  const d = reportDate(ms);
+  const today = reportDate(now);
   const sameDay = d.toDateString() === today.toDateString();
   const tomorrow = dayStart(now, 1) === startOfDay(ms);
   const zh = locale() === "zh-CN";

@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { Harness, ModelStats, TimeRange } from "@tokencup/contract";
 import { autoBucket, DAY, type RangeKey } from "@/lib/range";
 import { useScope } from "@/lib/subscriptionView";
@@ -200,7 +201,7 @@ export function ModelsPage() {
 /** "近 7 天" for a preset; the dates ("12/1–12/9") for a custom range. */
 function rangeLabel(t: ReturnType<typeof useTranslation>["t"], key: RangeKey, r: TimeRange): string {
   if (key !== "custom") return t(`beta.range.${key}`);
-  const md = (ms: number) => `${new Date(ms).getMonth() + 1}/${new Date(ms).getDate()}`;
+  const md = (ms: number) => `${reportDate(ms).getMonth() + 1}/${reportDate(ms).getDate()}`;
   return `${md(r.fromMs)}–${md(r.toMs - 1)}`;
 }
 

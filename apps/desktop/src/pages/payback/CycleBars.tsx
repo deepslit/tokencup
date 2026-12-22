@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import type { SubscriptionRoi } from "@tokencup/contract";
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -25,7 +26,7 @@ export function CycleBars({ cycles, selected, onSelect, tint: raw, height = 168 
   const max = Math.max(1, ...cycles.map((c) => Math.max(c.apiEquivalentUsd, c.projectedApiEquivalentUsd ?? 0, c.priceUsd))) * 1.08;
   const y = (v: number) => padT + (1 - v / max) * (height - padT - padB);
   const base = height - padB;
-  const month = (ms: number) => new Date(ms).toLocaleDateString(i18n.language, { month: "short" });
+  const month = (ms: number) => reportDate(ms).toLocaleDateString(i18n.language, { month: "short" });
   const hatch = `hatch-${raw.replace(/[^a-z0-9]/gi, "")}`;
 
   return (

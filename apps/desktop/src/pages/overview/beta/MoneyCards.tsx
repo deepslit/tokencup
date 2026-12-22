@@ -1,3 +1,4 @@
+import { reportDate } from "../../../lib/reportTime.ts";
 import type { DeviceScope, Overview, SeriesBucket, UsagePoint, UsageSeries } from "@tokencup/contract";
 import { memo, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -25,8 +26,8 @@ const L_HEAT: Light = { at: "0% 0%", at2: "100% 120%", hp: "55% 55%" };
 
 /** "14 点" / "12月3日 周三" / "12/1 – 12/7": a bucket named in a sentence. */
 export function whenOf(t: T, startMs: number, bucket: Bucket): string {
-  if (bucket === "hour") return t("beta.at.hour", { h: new Date(startMs).getHours() });
-  if (bucket === "day") return new Date(startMs).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
+  if (bucket === "hour") return t("beta.at.hour", { h: reportDate(startMs).getHours() });
+  if (bucket === "day") return reportDate(startMs).toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" });
   return bucketTitle(startMs, bucket);
 }
 
@@ -34,7 +35,7 @@ export function whenOf(t: T, startMs: number, bucket: Bucket): string {
 function xLabelOf(t: T, points: UsagePoint[], bucket: Bucket) {
   if (bucket !== "hour") return xLabeler(points, bucket, null, "");
   return (i: number) => {
-    const h = new Date(points[i].startMs).getHours();
+    const h = reportDate(points[i].startMs).getHours();
     return h % 6 ? null : h === 0 ? t("beta.at.hour", { h: 0 }) : String(h);
   };
 }
@@ -297,7 +298,7 @@ export const BxHeatCard = memo(function BxHeatCard({ scope }: { scope: DeviceSco
   const view = useMemo(() => {
     if (!s) return null;
     const now = Date.now();
-    const cells = s.points.map((p, k) => ({ k, p, d: Math.round((startOfDay(p.startMs) - range.fromMs) / DAY), h: new Date(p.startMs).getHours(), fut: p.startMs > now, cur: p.startMs <= now && now < p.startMs + 3600_000 }));
+    const cells = s.points.map((p, k) => ({ k, p, d: Math.round((startOfDay(p.startMs) - range.fromMs) / DAY), h: reportDate(p.startMs).getHours(), fut: p.startMs > now, cur: p.startMs <= now && now < p.startMs + 3600_000 }));
     const max = Math.max(...s.points.map((p) => p.costUsd), 0);
     const total = s.points.reduce((a, p) => a + p.costUsd, 0);
     const best = cells.reduce<(typeof cells)[number] | null>((a, c) => (c.p.costUsd > (a?.p.costUsd ?? 0) ? c : a), null);
@@ -306,7 +307,7 @@ export const BxHeatCard = memo(function BxHeatCard({ scope }: { scope: DeviceSco
     let w = 0;
     for (let h = 1; h <= 20; h++) if (byHour.slice(h, h + 4).reduce((a, b) => a + b, 0) > byHour.slice(w, w + 4).reduce((a, b) => a + b, 0)) w = h;
     const wShare = total > 0 ? byHour.slice(w, w + 4).reduce((a, b) => a + b, 0) / total : 0;
-    const days = Array.from({ length: 7 }, (_, d) => new Date(range.fromMs + d * DAY + 12 * 3600_000).toLocaleDateString(locale(), { weekday: "narrow" }));
+    const days = Array.from({ length: 7 }, (_, d) => reportDate(range.fromMs + d * DAY + 12 * 3600_000).toLocaleDateString(locale(), { weekday: "narrow" }));
     const grid: ((typeof cells)[number] | undefined)[] = [];
     for (const c of cells) if (c.d >= 0 && c.d < 7) grid[c.d * 24 + c.h] = c;
     return { cells, grid, max, total, best, w, wShare, days };
@@ -314,7 +315,7 @@ export const BxHeatCard = memo(function BxHeatCard({ scope }: { scope: DeviceSco
   const tipRef = useCellTip(host, (k) => {
     const c = view?.cells[k];
     if (!c || c.fut) return null;
-    const d = new Date(c.p.startMs);
+    const d = reportDate(c.p.startMs);
     return {
       title: `${d.toLocaleDateString(locale(), { month: "short", day: "numeric", weekday: "short" })} ${bucketTitle(c.p.startMs, "hour")}`,
       rows: [
@@ -334,7 +335,7 @@ export const BxHeatCard = memo(function BxHeatCard({ scope }: { scope: DeviceSco
     view.total <= 0 || !view.best
       ? t("beta.heat.footNone")
       : t("beta.heat.foot", {
-          when: `${new Date(view.best.p.startMs).toLocaleDateString(locale(), { weekday: "short" })} ${t("beta.at.hour", { h: view.best.h })}`,
+          when: `${reportDate(view.best.p.startMs).toLocaleDateString(locale(), { weekday: "short" })} ${t("beta.at.hour", { h: view.best.h })}`,
           v: usd(view.best.p.costUsd),
           from: view.w,
           to: view.w + 4,

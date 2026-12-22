@@ -1,3 +1,4 @@
+import { reportDate } from "./reportTime.ts";
 import type { AppSettings, Subscription } from "@tokencup/contract";
 
 /**
@@ -42,12 +43,12 @@ export function parseMonthlyUsd(value: string): number | null {
 /** `yyyy-mm-dd` in local time for <input type="date">, and back (local midnight). */
 export const toDateInput = (ms: number | null) => {
   if (ms == null) return "";
-  const d = new Date(ms);
+  const d = reportDate(ms);
   if (!Number.isFinite(d.getTime())) return "";
   return `${String(d.getFullYear()).padStart(4, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 export const fromDateInput = (v: string): number | null => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || v.startsWith("0000")) return null;
-  const ms = new Date(v + "T00:00:00").getTime();
+  const ms = reportDate(v + "T00:00:00").getTime();
   return toDateInput(ms) === v ? ms : null;
 };

@@ -65,7 +65,7 @@ fn recap_snapshot(
     scope: Option<&DeviceScope>,
 ) -> Result<RecapReport> {
     let peers = Peers::load(ctx, scope)?;
-    let calendar = Calendar::current();
+    let calendar = Calendar::for_settings(ctx.settings);
     let width = range.to_ms.saturating_sub(range.from_ms);
     let mut detail = EventDetails::new();
     let hourly = width <= OVERVIEW_HOURLY_LIMIT;
@@ -117,7 +117,12 @@ fn recap_snapshot(
                     .or_default()
                     .add(Totals::from_peer(usage, 0.0));
             }
-            if let Some((weekday, hour)) = peer_hour(peer, row.start_ms) {
+            if let Some((weekday, hour)) = calendar
+                .zone
+                .as_ref()
+                .and_then(|_| calendar.weekday_hour(row.start_ms))
+                .or_else(|| peer_hour(peer, row.start_ms))
+            {
                 let cell = &mut detail.rhythm[usize::from(weekday) * 24 + usize::from(hour)];
                 cell.requests += usage.requests;
                 cell.cost_usd += usage.cost_usd;
@@ -351,7 +356,7 @@ impl EventDetails {
                 hour_of_night * HOUR + hour.last_ms - calendar.floor(hour.last_ms, HOUR);
             latest = latest.max(Some((local_clock, hour.last_ms, hour.local_hour)));
         };
-        if calendar.offset_ms % HOUR == 0 {
+        if calendar.zone.is_none() && calendar.offset_ms % HOUR == 0 {
             store.visit_hour_usage(range, filter, record_hour)?;
         } else {
             // A fractional offset can split a UTC hour into two local hours.
@@ -369,7 +374,11 @@ impl EventDetails {
                 self.latest_night = Some(NightEvent {
                     local_clock_ms,
                     ts_ms,
-                    project_id: store.first_project_at(ts_ms, hour, filter)?,
+                    project_id: store.first_project_at(
+                        ts_ms,
+                        calendar.zone.is_none().then_some(hour),
+                        filter,
+                    )?,
                 });
             }
         }
@@ -733,7 +742,10 @@ mod tests {
             to_ms: start + 2 * DAY + 29,
         };
         for offset_ms in [0, HOUR / 2, -HOUR / 2] {
-            let calendar = Calendar { offset_ms };
+            let calendar = Calendar {
+                offset_ms,
+                zone: None,
+            };
             let filter = UsageFilter::default();
             let mut expected = EventDetails::new();
             let mut expected_series: BTreeMap<i64, Totals> = BTreeMap::new();

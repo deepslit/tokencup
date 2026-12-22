@@ -1,3 +1,4 @@
+import { reportDate } from "../lib/reportTime.ts";
 import type { Breakdown, BreakdownRow, Harness, RhythmCell, SeriesGroup, WrappedModel, YearWrapped } from "@tokencup/contract";
 
 export interface Player {
@@ -115,7 +116,7 @@ export function timeline(models: WrappedModel[]) {
 }
 
 export const dayIndex = (ms: number) => {
-  const d = new Date(ms);
+  const d = reportDate(ms);
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 };
 
@@ -128,12 +129,12 @@ export function calendar(groups: SeriesGroup[], year: number, asOf?: number) {
   let weekend: { name: string; share: number } | undefined;
   let cameo: { name: string; at: number; requests: number } | undefined;
   for (const group of groups.filter((g) => named(g.key))) {
-    const days = group.points.filter((p) => p.requests > 0 && new Date(p.startMs).getFullYear() === year);
-    if (days.length) debut.set(group.key, new Date(days[0].startMs).getMonth());
+    const days = group.points.filter((p) => p.requests > 0 && reportDate(p.startMs).getFullYear() === year);
+    if (days.length) debut.set(group.key, reportDate(days[0].startMs).getMonth());
     let total = 0,
       off = 0;
     for (const [i, p] of days.entries()) {
-      const d = new Date(p.startMs);
+      const d = reportDate(p.startMs);
       const bucket = months[d.getMonth()];
       bucket.set(group.key, (bucket.get(group.key) ?? 0) + p.requests);
       total += p.requests;
@@ -153,7 +154,7 @@ export function calendar(groups: SeriesGroup[], year: number, asOf?: number) {
     if (!instant || current.requests > instant.requests) instant = current;
     const previous = leaders[i - 1];
     if (!previous || previous.requests < 50) continue;
-    if (asOf != null && asOf < new Date(year, i + 1, 1).getTime()) continue;
+    if (asOf != null && asOf < reportDate(year, i + 1, 1).getTime()) continue;
     const drop = 1 - (months[i].get(previous.name) ?? 0) / previous.requests;
     if (drop >= 0.5 && drop > (turnover?.drop ?? 0)) turnover = { from: previous.name, to: current.name, drop };
   }

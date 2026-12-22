@@ -377,6 +377,17 @@ impl Store {
         range: TimeRange,
         filter: UsageFilter<'_>,
     ) -> StoreResult<Vec<(crate::DailyRollup, i64)>> {
+        self.filtered_daily_usage_with_offset(range, filter, None)
+    }
+
+    /// The caller splits at offset transitions and any non-hour midnight.
+    /// This projects retained timestamps without rewriting the ingestion calendar.
+    pub fn filtered_daily_usage_with_offset(
+        &self,
+        range: TimeRange,
+        filter: UsageFilter<'_>,
+        offset_seconds: Option<i32>,
+    ) -> StoreResult<Vec<(crate::DailyRollup, i64)>> {
         let mut result = Vec::new();
         for (range, full) in hour_ranges(range) {
             let mut sql = if full {
@@ -396,6 +407,14 @@ impl Store {
                     FROM routed_events WHERE ts_ms >= ? AND ts_ms < ?",
                 )
             };
+            if let Some(offset) = offset_seconds {
+                let stamp = if full { "hour_ms" } else { "ts_ms" };
+                sql = sql.replacen(
+                    "local_date",
+                    &format!("date({stamp} * 0.001 + ({offset}), 'unixepoch')"),
+                    1,
+                );
+            }
             let mut values = vec![range.from_ms.into(), range.to_ms.into()];
             filter.append(&mut sql, &mut values, &self.conn)?;
             sql.push_str(" GROUP BY 1, 2, 3, 4");
@@ -430,6 +449,17 @@ impl Store {
         range: TimeRange,
         filter: UsageFilter<'_>,
     ) -> StoreResult<Vec<crate::DailySession>> {
+        self.filtered_daily_sessions_with_offset(range, filter, None)
+    }
+
+    /// The caller splits at offset transitions and any non-hour midnight.
+    /// This projects retained timestamps without rewriting the ingestion calendar.
+    pub fn filtered_daily_sessions_with_offset(
+        &self,
+        range: TimeRange,
+        filter: UsageFilter<'_>,
+        offset_seconds: Option<i32>,
+    ) -> StoreResult<Vec<crate::DailySession>> {
         let mut result = Vec::new();
         for (range, full) in hour_ranges(range) {
             let source = if full {
@@ -438,6 +468,14 @@ impl Store {
                 "routed_events WHERE ts_ms >= ? AND ts_ms < ?"
             };
             let mut sql = format!("SELECT DISTINCT local_date, harness, COALESCE(project_id, '__unknown__'), model, session_id FROM {source}");
+            if let Some(offset) = offset_seconds {
+                let stamp = if full { "hour_ms" } else { "ts_ms" };
+                sql = sql.replacen(
+                    "local_date",
+                    &format!("date({stamp} * 0.001 + ({offset}), 'unixepoch')"),
+                    1,
+                );
+            }
             let mut values = vec![range.from_ms.into(), range.to_ms.into()];
             filter.append(&mut sql, &mut values, &self.conn)?;
             let mut stmt = self.conn.prepare_cached(&sql)?;

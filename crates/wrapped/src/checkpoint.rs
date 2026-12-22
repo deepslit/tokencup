@@ -11,9 +11,7 @@ use serde::Serialize;
 use tokencup_model::{Harness, NamedCount, TimeRange};
 use tokencup_store::Store;
 
-use crate::{
-    logs, phrase_id, read_cache, text, top_counts, year_range, Deadline, Input, Logs, Session,
-};
+use crate::{logs, phrase_id, read_cache, text, top_counts, Deadline, Input, Logs, Session};
 
 pub(super) struct Observer {
     pub db: PathBuf,
@@ -86,6 +84,9 @@ impl Resume {
         };
         let mut hash = DefaultHasher::new();
         ("session-v1", range.from_ms, range.to_ms).hash(&mut hash);
+        if let Some(cal) = deadline.calendar {
+            cal.time_zone().iana_name().hash(&mut hash);
+        }
         let mut this = Self {
             progress: ScanProgress {
                 year,
@@ -378,7 +379,12 @@ pub(super) fn top_phrases(
             .filter_map(|id| origins.get(id))
             .copied()
             .collect();
-        let range = year_range(year)?;
+        let range = super::reporting_year(
+            year,
+            tokencup_insights::settings::load(store)?
+                .statistics_time_zone
+                .as_deref(),
+        )?;
         for source in &logs.0 {
             deadline.check()?;
             if missing.is_empty() {
@@ -422,6 +428,7 @@ mod tests {
         let control =
             ScanControl::new(|| {}).with_checkpoints(PathBuf::new(), move |p| tx.send(p).unwrap());
         let deadline = Deadline {
+            calendar: None,
             until: None,
             background: Some(&control),
         };

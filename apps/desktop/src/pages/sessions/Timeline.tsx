@@ -1,3 +1,4 @@
+import { reportDate } from "../../lib/reportTime.ts";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { useScope } from "@/lib/subscriptionView";
 import type { SessionSummary } from "@tokencup/contract";
@@ -73,7 +74,7 @@ export function Timeline() {
           <svg width={width} height={height} className="overflow-visible">
             {Array.from({ length: 25 }, (_, i) => {
               const tx = (i / 24) * width;
-              const d = new Date(from + i * HOUR);
+              const d = reportDate(from + i * HOUR);
               return (
                 <g key={i}>
                   {/* solid 1px lines every 3 h only, on the pixel grid (no dotted hourly lines) */}

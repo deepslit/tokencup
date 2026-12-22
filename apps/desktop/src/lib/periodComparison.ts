@@ -1,3 +1,4 @@
+import { reportDate } from "./reportTime.ts";
 import type { SeriesBucket, TimeRange, UsagePoint, UsageSeries } from "@tokencup/contract";
 import { HOUR, isHourly } from "./range.ts";
 
@@ -5,7 +6,7 @@ type Bucket = Exclude<SeriesBucket, "auto">;
 
 function endOf(start: number, bucket: Bucket) {
   if (bucket === "hour") return start + HOUR;
-  const end = new Date(start);
+  const end = reportDate(start);
   end.setDate(end.getDate() + (bucket === "week" ? 7 : 1));
   return end.getTime();
 }

@@ -65,3 +65,36 @@ test("local hour covers non-integer offsets and both occurrences of a repeated h
     assert.equal(startOfHour(Date.parse("2026-11-01T01:56:00" + z)), Date.parse("2026-11-01T01:00:00" + z));
   }
 });
+
+import { reportDate, reportFormatter, setReportZone } from "./reportTime.ts";
+
+test("reporting zone changes calendar dates without changing instants or the host", () => {
+  process.env.TZ = "America/Los_Angeles";
+  const t = Date.parse("2026-12-31T16:00:00Z");
+  const system = rangeFor("today", t);
+  try {
+    setReportZone("Asia/Shanghai");
+    assert.equal(toDateInput(t - 1), "2026-12-31");
+    assert.equal(toDateInput(t), "2027-01-01");
+    assert.equal(reportDate(t).getTime(), t);
+    assert.equal(reportFormatter("en-US", { year: "numeric" }).format(t), "2027");
+    assert.equal(reportDate(t).getHours(), 0);
+    assert.equal(rangeFor("today", t).fromMs, t);
+    assert.equal(periodRange("month", 0, t).fromMs, t);
+    assert.equal(periodRange("year", 0, t).fromMs, t);
+    assert.equal(new Date(t).getFullYear(), 2026);
+    setReportZone("America/Los_Angeles");
+    for (const [day, hours] of [["2026-03-08", 23], ["2026-11-01", 25]] as const) {
+      const now = Date.parse(day + "T18:00:00Z");
+      const r = rangeFor("today", now);
+      assert.equal(r.toMs - r.fromMs, hours * HOUR);
+      const rolling = rangeFor("24h", now);
+      assert.equal(rolling.toMs - rolling.fromMs, DAY);
+    }
+    setReportZone("Asia/Kathmandu");
+    assert.equal(startOfHour(t), t - 45 * 60_000);
+  } finally {
+    setReportZone(null);
+  }
+  assert.deepEqual(rangeFor("today", t), system);
+});

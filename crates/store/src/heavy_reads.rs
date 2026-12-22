@@ -473,12 +473,15 @@ impl Store {
     pub fn first_project_at(
         &self,
         ts: i64,
-        local_hour: u8,
+        local_hour: Option<u8>,
         filter: UsageFilter<'_>,
     ) -> StoreResult<Option<String>> {
-        let mut sql =
-            String::from("SELECT project_id FROM routed_events WHERE ts_ms = ? AND local_hour = ?");
-        let mut values = vec![ts.into(), i64::from(local_hour).into()];
+        let mut sql = String::from("SELECT project_id FROM routed_events WHERE ts_ms = ?");
+        let mut values = vec![ts.into()];
+        if let Some(hour) = local_hour {
+            sql.push_str(" AND local_hour = ?");
+            values.push(i64::from(hour).into());
+        }
         filter.append(&mut sql, &mut values, &self.conn)?;
         sql.push_str(" ORDER BY rowid LIMIT 1");
         let mut stmt = self.conn.prepare_cached(&sql)?;

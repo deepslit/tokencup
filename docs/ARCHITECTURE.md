@@ -39,6 +39,7 @@
 - Token buckets are disjoint (see `TokenCounts` docs). Collectors normalize harness quirks.
 - Cost is computed at insert time with the price table of that moment, and can be recomputed (`store::reprice`).
 - Detail rows are kept for 400 days (configurable); daily rollups by (date, harness, project, model) are kept forever, so Wrapped and per-project history never lose the session/project dimension.
+- The optional statistics time zone is a per-device display and query preference. The desktop and CLI use IANA rules at the event instant. Named zones regroup retained usage from UTC hours, reading event detail at partial hours and splitting at offset changes. This leaves ingestion, prices, quota snapshots, the OS clock and sync payloads untouched. Archived and peer daily totals retain their recorded dates. Imported buckets with a timestamp use their recorded start and cannot be split into individual requests.
 - Project identity uses stable IDs shared across harnesses. The store preserves collector cwds, caches directory resolution, and groups usage by Git worktree, remote and path keys. See [Project Identity](design/PROJECT-IDENTITY.md).
 
 ## Runtime (src-tauri)
