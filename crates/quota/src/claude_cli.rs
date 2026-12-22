@@ -53,6 +53,7 @@ pub(crate) struct CliProbe {
 
 pub(crate) struct ProbeRequest<'a> {
     pub account: &'a str,
+    pub still_allowed: &'a dyn Fn() -> bool,
     pub generation: Option<[u8; 32]>,
     pub manual: bool,
     pub proxy: ProxySettings,
@@ -125,6 +126,9 @@ impl CliProbe {
         self.check_version(&binary, modified, command()?)?;
         if self::modified(&binary)? != modified {
             return Err("CLI changed after version check".into());
+        }
+        if !(request.still_allowed)() {
+            return Err("Claude CLI renewal paused or proxy changed".into());
         }
         let mut command = command()?;
         command.args(USAGE_ARGS);
@@ -674,6 +678,7 @@ pub(crate) mod tests {
             proxy: ProxySettings,
         ) -> Result<Vec<QuotaWindow>, String> {
             probe.usage(ProbeRequest {
+                still_allowed: &|| true,
                 generation: None,
                 account,
                 manual,
@@ -785,11 +790,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn disabling_network_during_version_check_prevents_usage() {
+        let fake = FakeCli::new("2.1.354 (Claude Code)");
+        let result = CliProbe::default().usage(ProbeRequest {
+            account: "fixture",
+            generation: Some([0; 32]),
+            still_allowed: &|| false,
+            manual: true,
+            proxy: Default::default(),
+            config_dir: &fake.0.path().join("test-login"),
+            data_dir: fake.0.path(),
+            path: fake.0.path().as_os_str(),
+            timeout: USAGE_TIMEOUT,
+        });
+        assert!(result.is_err());
+        assert_eq!(fake.count("version"), 1);
+        assert_eq!(fake.count("usage"), 0);
+    }
+
+    #[test]
     fn automatic_renewal_is_bounded_to_one_per_credential() {
         let fake = FakeCli::new("2.1.178 (Claude Code)");
         let probe = CliProbe::default();
         let run = |generation, manual| {
             probe.usage(ProbeRequest {
+                still_allowed: &|| true,
                 account: "a",
                 generation: Some([generation; 32]),
                 manual,

@@ -794,8 +794,12 @@ impl Scheduler {
                 if hidden.is_some() || !state.is_usage_visible() {
                     continue;
                 }
-                let results =
-                    claude.fetch_while_visible(&mut select, manual, || state.is_usage_visible());
+                let results = claude.fetch_while_enabled(&mut select, manual, || {
+                    state.is_usage_visible()
+                        && state
+                            .cached_settings(reader)
+                            .is_ok_and(|current| enabled(claude, &current, pass))
+                });
                 let resolved = claude.resolved_keys();
                 if *previous != resolved {
                     self.pending_claude_rekeys.extend(resolved.clone());

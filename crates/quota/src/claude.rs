@@ -330,23 +330,23 @@ impl QuotaProvider for ClaudeApi {
 
 impl NetworkQuotaProvider for ClaudeApi {
     fn fetch_selected(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt> {
-        self.fetch_while_visible(select, false, || true)
+        self.fetch_while_enabled(select, false, || true)
     }
 
     fn fetch_manual(&self, select: &mut dyn FnMut(&str) -> bool) -> Vec<QuotaAttempt> {
-        self.fetch_while_visible(select, true, || true)
+        self.fetch_while_enabled(select, true, || true)
     }
 }
 
 impl ClaudeApi {
-    /// Recheck visibility before any follow-up after a slow API or CLI operation.
-    pub fn fetch_while_visible(
+    /// Recheck visibility and network permission before any follow-up after a slow API or CLI operation.
+    pub fn fetch_while_enabled(
         &self,
         select: &mut dyn FnMut(&str) -> bool,
         manual: bool,
-        visible: impl Fn() -> bool,
+        enabled: impl Fn() -> bool,
     ) -> Vec<QuotaAttempt> {
-        if !visible() || !self.is_available() {
+        if !enabled() || !self.is_available() {
             return Vec::new();
         }
         // The CLI may update its own login. Read credentials again on every attempt.
@@ -363,19 +363,19 @@ impl ClaudeApi {
         };
         let resolved = std::cell::OnceCell::new();
         let route = || {
-            if !visible() {
+            if !enabled() {
                 return Err("Claude quota check paused");
             }
-            resolved
-                .get_or_init(resolve)
-                .as_ref()
-                .map_err(|error| *error)
+            let current = resolve()?;
+            if resolved.get_or_init(|| current.clone()) != &current {
+                return Err(proxy::CLAUDE_PROXY_ERROR);
+            }
+            Ok(current)
         };
         let client = std::cell::OnceCell::new();
         let http = |endpoint: &str, token: &str| {
             let proxy = route()?;
-            let client =
-                client.get_or_init(|| proxy.clone().build_client(crate::net::client_builder()));
+            let client = client.get_or_init(|| proxy.build_client(crate::net::client_builder()));
             request_json(client.as_ref(), endpoint, token)
         };
         let profiles = TOKEN_PROFILES.get_or_init(TokenProfiles::default);
@@ -396,11 +396,7 @@ impl ClaudeApi {
                 let dir = config_dir.ok_or(proxy::CLAUDE_PROXY_ERROR)?;
                 let original = credentials.as_ref().ok_or(LOGIN_EXPIRED)?;
                 let generation = fingerprint(oauth(original)).ok_or(LOGIN_EXPIRED)?;
-                let proxy = route()?.clone();
-                // A 401 may arrive well after the initial route was selected.
-                if proxy != resolve()? {
-                    return Err(proxy::CLAUDE_PROXY_ERROR.into());
-                }
+                let proxy = route()?;
                 proxy::validate_claude_cli(dir)?;
                 let data_dir = probe_data_dir().ok_or("CLI probe directory unavailable")?;
                 let path = crate::net::process::search_path().ok_or("CLI not found")?;
@@ -409,14 +405,13 @@ impl ClaudeApi {
                     generation: Some(generation),
                     manual,
                     config_dir: dir,
-                    proxy: proxy.clone(),
+                    proxy,
+                    still_allowed: &|| route().is_ok() && proxy::validate_claude_cli(dir).is_ok(),
                     data_dir: &data_dir,
                     path: &path,
                     timeout: USAGE_TIMEOUT,
                 });
-                if !visible() || proxy != resolve()? {
-                    return Err("Claude quota check paused or proxy changed".into());
-                }
+                route()?;
                 let (updated, from_keychain) = self.read_credentials();
                 if from_keychain != _from_keychain {
                     return Err("Claude login source changed".into());
