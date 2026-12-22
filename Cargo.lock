@@ -5153,7 +5153,7 @@ dependencies = [
 
 [[package]]
 name = "synclab"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "clap",
@@ -5829,7 +5829,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokencup-cli"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "clap",
@@ -5845,7 +5845,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-collector"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "json5",
@@ -5868,7 +5868,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-desktop"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "auto-launch",
  "base64 0.23.1",
@@ -5917,7 +5917,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-insights"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "jiff 0.2.46",
@@ -5935,7 +5935,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-model"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -5945,7 +5945,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-net"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "reqwest",
  "tokio",
@@ -5953,7 +5953,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-netsync"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "blake2 0.10.6",
  "chacha20poly1305 0.10.1",
@@ -5978,7 +5978,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-paths"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "dirs 7.0.0",
  "tempfile",
@@ -5986,7 +5986,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-peerdata"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "iana-time-zone",
@@ -6002,7 +6002,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-pricing"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "reqwest",
@@ -6015,7 +6015,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-quota"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -6041,7 +6041,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-resources"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "libc",
  "sysinfo",
@@ -6051,7 +6051,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-sqlite-ro"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -6060,7 +6060,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-store"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -6082,7 +6082,7 @@ dependencies = [
 
 [[package]]
 name = "tokencup-wrapped"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "chrono",
