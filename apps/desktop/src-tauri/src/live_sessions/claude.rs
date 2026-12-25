@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify_debouncer_full::file_id::{get_file_id, FileId};
 use tokencup_collector::live::ClaudeSessionFile;
 use tokencup_insights::live_sessions::{END_AFTER_IDLE_MS, IDLE_AFTER_MS, KEEP_ENDED_MS};
 use tokencup_model::SessionActivity;
@@ -16,7 +17,7 @@ use super::Request;
 pub(super) struct DirectoryWatch {
     root: PathBuf,
     watcher: RecommendedWatcher,
-    watched: BTreeSet<PathBuf>,
+    watched: BTreeMap<PathBuf, Option<FileId>>,
     aliases: Arc<Mutex<Aliases>>,
 }
 
@@ -55,7 +56,14 @@ impl DirectoryWatch {
                     .collect(),
                 _ => event.paths.clone(),
             };
-            if event.need_rescan() || paths.iter().any(|path| directory.starts_with(path)) {
+            // Windows also reports a directory last-write change to the parent
+            // when a session file is created or removed. The child watch already
+            // routes that file. Only structural changes need a fresh directory scan.
+            let metadata_only =
+                cfg!(windows) && event.kind == EventKind::Modify(notify::event::ModifyKind::Any);
+            if event.need_rescan()
+                || (!metadata_only && paths.iter().any(|path| directory.starts_with(path)))
+            {
                 let _ = updates.send(Request::ClaudeSeed);
             } else {
                 if paths.contains(&settings) {
@@ -74,7 +82,7 @@ impl DirectoryWatch {
         Some(Self {
             root,
             watcher,
-            watched: BTreeSet::new(),
+            watched: BTreeMap::new(),
             aliases,
         })
     }
@@ -82,19 +90,26 @@ impl DirectoryWatch {
     pub(super) fn register(&mut self) {
         // The nearest existing parent detects creation and replacement of
         // the session directory. Neither registration walks a tree.
-        let mut desired = BTreeSet::new();
+        let mut desired = BTreeMap::new();
         if let Some(parent) = self.root.ancestors().skip(1).find(|path| path.is_dir()) {
-            desired.insert(parent.to_owned());
+            desired.insert(parent.to_owned(), get_file_id(parent).ok());
         }
         if self.root.is_dir() {
-            desired.insert(self.root.clone());
+            desired.insert(self.root.clone(), get_file_id(&self.root).ok());
         }
-        for path in self.watched.difference(&desired) {
+        // notify on Windows overwrites its bookkeeping on a second watch()
+        // without cancelling the first read. Reuse a live watch only while the
+        // directory is the same, even across a rename and recreate at one path.
+        self.watched.retain(|path, id| {
+            if id.is_some() && desired.get(path) == Some(id) {
+                return true;
+            }
             let _ = self.watcher.unwatch(path);
-        }
+            false
+        });
         // Before watching, so the first events already map back.
         let mut aliases: Aliases = desired
-            .iter()
+            .keys()
             .filter_map(|path| {
                 let real = path.canonicalize().ok()?;
                 (real != *path).then(|| (real, path.clone()))
@@ -105,16 +120,17 @@ impl DirectoryWatch {
         if let Ok(mut current) = self.aliases.lock() {
             *current = aliases;
         }
-        // A backend can drop a watch on deletion while the directory is being
-        // replaced. Reassert registration when a directory event asks us to seed.
-        self.watched = desired
-            .into_iter()
-            .filter(|path| {
-                self.watcher
-                    .watch(path, RecursiveMode::NonRecursive)
+        for (path, id) in desired {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.watched.entry(path) {
+                if self
+                    .watcher
+                    .watch(entry.key(), RecursiveMode::NonRecursive)
                     .is_ok()
-            })
-            .collect();
+                {
+                    entry.insert(id);
+                }
+            }
+        }
     }
 }
 
@@ -375,6 +391,55 @@ mod tests {
         await_request(&receive, &|request| {
             matches!(request, Request::ClaudeSettingsChanged)
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repeated_seeds_do_not_multiply_session_notifications() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir(&root).unwrap();
+        let (send, receive) = mpsc::channel();
+        let mut watch = DirectoryWatch::new(root.clone(), send).unwrap();
+        for _ in 0..257 {
+            watch.register();
+        }
+
+        // Windows may report creation and several modifications for one write,
+        // but the number of notifications must not scale with the seed count.
+        let path = root.join("1001.json");
+        std::fs::write(&path, "{}").unwrap();
+        let is_change = |request: Request| matches!(request, Request::ClaudeChanged(paths) if paths.contains(&path));
+        await_request(&receive, &is_change);
+        let mut count = 1;
+        while let Ok(request) = receive.recv_timeout(Duration::from_millis(100)) {
+            if is_change(request) {
+                count += 1;
+                assert!(count <= 8, "one session write caused {count} updates");
+            }
+        }
+    }
+
+    #[test]
+    fn reseed_follows_a_replaced_session_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir(&root).unwrap();
+        let (send, receive) = mpsc::channel();
+        let mut watch = DirectoryWatch::new(root.clone(), send).unwrap();
+        watch.register();
+
+        std::fs::rename(&root, directory.path().join("previous")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        await_request(&receive, &|request| matches!(request, Request::ClaudeSeed));
+        watch.register();
+
+        let path = root.join("1001.json");
+        std::fs::write(&path, "{}").unwrap();
+        await_request(
+            &receive,
+            &|request| matches!(request, Request::ClaudeChanged(paths) if paths.contains(&path)),
+        );
     }
 
     #[test]
