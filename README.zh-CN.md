@@ -129,7 +129,7 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 以下为 v0.1.13 的安装包。也可以在[官网](https://tokencup.seekseed.site/#download)选择可用的国内镜像。
 
-**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_x64-setup.exe)（12.7 MB）。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
+**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_x64-setup.exe)（12.7 MB），也可从 [Gitee 国内镜像](https://gitee.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_x64-setup.exe) 下载。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
 
 **macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_universal.dmg)（32.0 MB）。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
 
