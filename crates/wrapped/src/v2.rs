@@ -136,7 +136,11 @@ pub(super) fn populate(ctx: &Ctx<'_>, report: &mut YearWrapped) -> StoreResult<u
 pub(super) use usage::{populate_scoped, LocalUsage};
 
 fn share(numerator: u64, denominator: u64) -> Option<f64> {
-    (denominator > 0).then(|| numerator as f64 / denominator as f64)
+    if denominator > 0 {
+        Some(numerator as f64 / denominator as f64)
+    } else {
+        None
+    }
 }
 
 fn persona(values: [Option<f64>; 4]) -> Option<WrappedPersona> {

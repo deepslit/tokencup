@@ -168,8 +168,11 @@ impl Group {
                 .collect(),
             timing_estimated: self.estimated > self.timed / 2,
             cache_hit_rate: cache_hit_rate(totals.tokens),
-            cost_per_m_output: (totals.tokens.output != 0)
-                .then(|| totals.cost_usd * 1_000_000.0 / totals.tokens.output as f64),
+            cost_per_m_output: if totals.tokens.output != 0 {
+                Some(totals.cost_usd * 1_000_000.0 / totals.tokens.output as f64)
+            } else {
+                None
+            },
         }
     }
 }

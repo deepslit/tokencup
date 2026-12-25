@@ -716,8 +716,9 @@ fn downsample(points: Vec<QuotaPoint>) -> Vec<QuotaPoint> {
 
 fn forecast(window: &QuotaWindow, history: &[QuotaSnapshot], now: i64) -> BurnForecast {
     let minutes = window.window_minutes.filter(|&minutes| minutes > 0);
-    let long_window = minutes.map_or_else(
-        || {
+    let long_window = match minutes {
+        Some(minutes) => minutes > 1440,
+        None => {
             matches!(
                 window.kind,
                 QuotaWindowKind::Weekly
@@ -725,9 +726,8 @@ fn forecast(window: &QuotaWindow, history: &[QuotaSnapshot], now: i64) -> BurnFo
                     | QuotaWindowKind::WeeklySonnet
                     | QuotaWindowKind::Monthly
             )
-        },
-        |minutes| minutes > 1440,
-    );
+        }
+    };
     let rate = if long_window {
         average_window_rate(window, history, now, minutes)
     } else {
