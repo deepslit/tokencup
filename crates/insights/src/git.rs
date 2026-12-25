@@ -259,10 +259,16 @@ fn build(ctx: &Ctx<'_>, range: TimeRange, scope: &DeviceScope) -> Result<GitView
         view.summary.languages = languages.into_values().collect();
         let summary = &mut view.summary;
         let lines = summary.lines_added.saturating_add(summary.lines_removed);
-        summary.cost_per_commit =
-            (summary.commits > 0).then(|| summary.committed_cost_usd / summary.commits as f64);
-        summary.cost_per_k_lines =
-            (lines > 0).then(|| summary.committed_cost_usd * 1000.0 / lines as f64);
+        summary.cost_per_commit = if summary.commits > 0 {
+            Some(summary.committed_cost_usd / summary.commits as f64)
+        } else {
+            None
+        };
+        summary.cost_per_k_lines = if lines > 0 {
+            Some(summary.committed_cost_usd * 1000.0 / lines as f64)
+        } else {
+            None
+        };
         Ok(())
     })?;
     Ok(view)

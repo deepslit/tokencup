@@ -515,7 +515,11 @@ impl Error {
     }
 
     fn relative(&self) -> Option<f64> {
-        (self.observed > 0.0).then(|| self.absolute / self.observed)
+        if self.observed > 0.0 {
+            Some(self.absolute / self.observed)
+        } else {
+            None
+        }
     }
 }
 

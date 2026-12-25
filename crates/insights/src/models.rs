@@ -40,7 +40,11 @@ impl Model {
             .iter()
             .map(|&(value, count)| value * count as f64)
             .sum();
-        let avg_ttft_ms = (ttft_count != 0).then(|| sum / ttft_count as f64);
+        let avg_ttft_ms = if ttft_count != 0 {
+            Some(sum / ttft_count as f64)
+        } else {
+            None
+        };
         ModelStats {
             billing: None,
             price_source: None,
@@ -53,11 +57,18 @@ impl Model {
             avg_ttft_ms,
             p50_ttft_ms: median(&mut self.ttfts),
             output_tokens_per_sec: median(&mut self.speeds),
-            cost_per_m_output: (self.totals.tokens.output > 0)
-                .then(|| self.totals.cost * 1_000_000.0 / self.totals.tokens.output as f64),
+            cost_per_m_output: if self.totals.tokens.output > 0 {
+                Some(self.totals.cost * 1_000_000.0 / self.totals.tokens.output as f64)
+            } else {
+                None
+            },
             cache_hit_rate: self.totals.tokens.cache_hit_rate(),
             error_rate: self.totals.error_rate(),
-            thumbs_up_rate: (self.rated > 0).then(|| self.thumbs_up as f64 / self.rated as f64),
+            thumbs_up_rate: if self.rated > 0 {
+                Some(self.thumbs_up as f64 / self.rated as f64)
+            } else {
+                None
+            },
             timing_estimated: self.estimated > self.timed / 2,
         }
     }

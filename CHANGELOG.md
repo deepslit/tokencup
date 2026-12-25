@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.1.13 - 2026-12-25
+
+- Fixed a Windows file watcher leak that could cause rising CPU and memory use during long sessions. Tokencup reuses watches across usage, live session and provider configuration refreshes, and reconnects when a directory is replaced.
+
 ## 0.1.12 - 2026-12-22
 
 - Choose Beijing or another time zone under Settings → Appearance → Statistics time zone. Reports follow the system by default. Changing the zone preserves original records and quota reset times. Archived and synced daily totals keep their recorded dates.

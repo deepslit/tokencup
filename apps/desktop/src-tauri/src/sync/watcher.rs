@@ -5,13 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::{
-    event::ModifyKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _,
-};
+use notify::{event::ModifyKind, Event, EventKind, RecursiveMode};
 use tokencup_collector::{antigravity, claude::ClaudeSource, codex::CodexSource};
 use tokencup_model::{Harness, UsageSource};
 
 use super::Request;
+use crate::watch_set::WatchSet;
 use crate::{live_sessions, state::AppState};
 
 type Roots = BTreeMap<PathBuf, BTreeSet<Harness>>;
@@ -179,7 +178,7 @@ impl Watcher {
         thread::Builder::new()
             .name("usage-watch".into())
             .spawn(move || {
-                let mut registered = Roots::new();
+                let routes = Arc::new(Mutex::new(Roots::new()));
                 let mut watcher = None;
                 while let Ok((roots, ready)) = receive.recv() {
                     let mut resolved = Roots::new();
@@ -188,25 +187,18 @@ impl Watcher {
                             resolved.entry(root).or_default().extend(harnesses);
                         }
                     }
-                    let mut added = BTreeSet::new();
-                    if watcher.is_none() || resolved != registered {
-                        added.extend(
-                            resolved
-                                .iter()
-                                .filter(|(root, harnesses)| {
-                                    registered.get(*root) != Some(*harnesses)
-                                })
-                                .flat_map(|(_, harnesses)| harnesses),
+                    if watcher.is_none() {
+                        watcher = watch(
+                            routes.clone(),
+                            queue.clone(),
+                            changes.clone(),
+                            visible.clone(),
                         );
-                        if let Some((next, complete)) =
-                            watch(&resolved, queue.clone(), changes.clone(), visible.clone())
-                        {
-                            watcher = Some(next);
-                            if complete {
-                                registered = resolved;
-                            }
-                        }
                     }
+                    let added = watcher
+                        .as_mut()
+                        .map(|watcher| update_routes(watcher, &routes, resolved))
+                        .unwrap_or_default();
                     if ready.is_some_and(|ready| ready.send(()).is_ok()) {
                         continue;
                     }
@@ -272,50 +264,100 @@ fn watch_roots(sources: &[std::sync::Arc<dyn UsageSource>]) -> Roots {
     roots
 }
 
+fn update_routes(
+    watcher: &mut WatchSet,
+    routes: &Mutex<Roots>,
+    resolved: Roots,
+) -> BTreeSet<Harness> {
+    // Publish routing before arming new paths. Never hold the callback lock
+    // while waiting for the native backend to acknowledge watch/unwatch.
+    let Ok(mut current) = routes.lock() else {
+        return BTreeSet::new();
+    };
+    let mut added: BTreeSet<Harness> = resolved
+        .iter()
+        .filter(|(path, harnesses)| current.get(*path) != Some(*harnesses))
+        .flat_map(|(_, harnesses)| harnesses.iter().copied())
+        .collect();
+    *current = resolved;
+    let wanted = current.keys().cloned().collect();
+    drop(current);
+    let armed = watcher.reconcile(wanted);
+    if let Ok(current) = routes.lock() {
+        for path in armed {
+            if let Some(harnesses) = current.get(&path) {
+                added.extend(harnesses);
+            }
+        }
+    }
+    added
+}
+
 fn watch(
-    roots: &Roots,
+    routes: Arc<Mutex<Roots>>,
     queue: Sender<Request>,
     pending: Arc<Mutex<Batch>>,
     visible: Arc<std::sync::atomic::AtomicBool>,
-) -> Option<(RecommendedWatcher, bool)> {
-    let paths = roots.clone();
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-        let _cpu = crate::cpu::measure("watcher");
-        #[cfg(all(test, windows))]
-        let _sample = super::steady_bench::busy::measure("watch");
-        let event = match result {
-            Ok(event) => event,
-            Err(_) => {
-                log::warn!("A filesystem watch reported an error");
-                return;
+) -> Option<WatchSet> {
+    WatchSet::new(
+        RecursiveMode::Recursive,
+        move |result: notify::Result<Event>| {
+            let _cpu = crate::cpu::measure("watcher");
+            #[cfg(all(test, windows))]
+            let _sample = super::steady_bench::busy::measure("watch");
+            let event = match result {
+                Ok(event) => event,
+                Err(_) => {
+                    log::warn!("A filesystem watch reported an error");
+                    return;
+                }
+            };
+            if let (Ok(paths), Ok(mut pending)) = (routes.lock(), pending.lock()) {
+                if pending.add(
+                    event,
+                    &paths,
+                    visible.load(std::sync::atomic::Ordering::Relaxed),
+                    Instant::now(),
+                ) {
+                    let _ = queue.send(Request::WatchPending);
+                }
             }
-        };
-        if let Ok(mut pending) = pending.lock() {
-            if pending.add(
-                event,
-                &paths,
-                visible.load(std::sync::atomic::Ordering::Relaxed),
-                Instant::now(),
-            ) {
-                let _ = queue.send(Request::WatchPending);
-            }
-        }
-    })
+        },
+    )
     .map_err(|_| log::warn!("Filesystem watch unavailable; scheduled sync remains active"))
-    .ok()?;
-    let mut complete = true;
-    for path in roots.keys() {
-        if watcher.watch(path, RecursiveMode::Recursive).is_err() {
-            complete = false;
-            log::warn!("Could not watch a usage source root");
-        }
-    }
-    Some((watcher, complete))
+    .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_root_routes_follow_source_changes_without_rearming() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let routes = Mutex::new(Roots::new());
+        let mut watcher = WatchSet::new(RecursiveMode::Recursive, |_| {}).unwrap();
+        for sources in [
+            BTreeSet::from([Harness::Kimi, Harness::Gemini]),
+            BTreeSet::from([Harness::Gemini]),
+            BTreeSet::from([Harness::Gemini, Harness::Copilot]),
+        ] {
+            let desired = Roots::from([(root.clone(), sources.clone())]);
+            assert_eq!(
+                update_routes(&mut watcher, &routes, desired.clone()),
+                sources
+            );
+            assert!(update_routes(&mut watcher, &routes, desired).is_empty());
+            let mut batch = Batch::default();
+            let event =
+                Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("usage.jsonl"));
+            assert!(batch.add(event, &routes.lock().unwrap(), false, Instant::now()));
+            assert_eq!(batch.affected, sources);
+        }
+        assert!(update_routes(&mut watcher, &routes, Roots::new()).is_empty());
+        assert!(routes.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn hidden_appends_use_one_fixed_window_and_become_due_on_show() {

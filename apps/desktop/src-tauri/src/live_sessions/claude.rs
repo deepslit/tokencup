@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use crate::watch_set::WatchSet;
 use notify::event::{AccessKind, AccessMode};
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecursiveMode};
 use tokencup_collector::live::ClaudeSessionFile;
 use tokencup_insights::live_sessions::{END_AFTER_IDLE_MS, IDLE_AFTER_MS, KEEP_ENDED_MS};
 use tokencup_model::SessionActivity;
@@ -15,8 +16,7 @@ use super::Request;
 
 pub(super) struct DirectoryWatch {
     root: PathBuf,
-    watcher: RecommendedWatcher,
-    watched: BTreeSet<PathBuf>,
+    watcher: WatchSet,
     aliases: Arc<Mutex<Aliases>>,
 }
 
@@ -38,43 +38,52 @@ impl DirectoryWatch {
         let settings = directory.with_file_name("settings.json");
         let aliases = Arc::new(Mutex::new(Aliases::new()));
         let event_aliases = aliases.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            let Ok(event) = event else {
-                return;
-            };
-            if event.kind.is_access()
-                && event.kind != EventKind::Access(AccessKind::Close(AccessMode::Write))
-            {
-                return;
-            }
-            let paths: Vec<_> = match event_aliases.lock() {
-                Ok(aliases) if !aliases.is_empty() => event
-                    .paths
-                    .iter()
-                    .map(|path| watched_path(&aliases, path))
-                    .collect(),
-                _ => event.paths.clone(),
-            };
-            if event.need_rescan() || paths.iter().any(|path| directory.starts_with(path)) {
-                let _ = updates.send(Request::ClaudeSeed);
-            } else {
-                if paths.contains(&settings) {
-                    let _ = updates.send(Request::ClaudeSettingsChanged);
+        let watcher = WatchSet::new(
+            RecursiveMode::NonRecursive,
+            move |event: notify::Result<Event>| {
+                let Ok(event) = event else {
+                    return;
+                };
+                if event.kind.is_access()
+                    && event.kind != EventKind::Access(AccessKind::Close(AccessMode::Write))
+                {
+                    return;
                 }
-                let paths: Vec<_> = paths
-                    .into_iter()
-                    .filter(|path| is_session_path(&directory, path))
-                    .collect();
-                if !paths.is_empty() {
-                    let _ = updates.send(Request::ClaudeChanged(paths));
+                let paths: Vec<_> = match event_aliases.lock() {
+                    Ok(aliases) if !aliases.is_empty() => event
+                        .paths
+                        .iter()
+                        .map(|path| watched_path(&aliases, path))
+                        .collect(),
+                    _ => event.paths.clone(),
+                };
+                // Windows also reports a directory last-write change to the parent
+                // when a session file is created or removed. The child watch already
+                // routes that file. Only structural changes need a fresh directory scan.
+                let metadata_only = cfg!(windows)
+                    && event.kind == EventKind::Modify(notify::event::ModifyKind::Any);
+                if event.need_rescan()
+                    || (!metadata_only && paths.iter().any(|path| directory.starts_with(path)))
+                {
+                    let _ = updates.send(Request::ClaudeSeed);
+                } else {
+                    if paths.contains(&settings) {
+                        let _ = updates.send(Request::ClaudeSettingsChanged);
+                    }
+                    let paths: Vec<_> = paths
+                        .into_iter()
+                        .filter(|path| is_session_path(&directory, path))
+                        .collect();
+                    if !paths.is_empty() {
+                        let _ = updates.send(Request::ClaudeChanged(paths));
+                    }
                 }
-            }
-        })
+            },
+        )
         .ok()?;
         Some(Self {
             root,
             watcher,
-            watched: BTreeSet::new(),
             aliases,
         })
     }
@@ -89,9 +98,6 @@ impl DirectoryWatch {
         if self.root.is_dir() {
             desired.insert(self.root.clone());
         }
-        for path in self.watched.difference(&desired) {
-            let _ = self.watcher.unwatch(path);
-        }
         // Before watching, so the first events already map back.
         let mut aliases: Aliases = desired
             .iter()
@@ -105,16 +111,7 @@ impl DirectoryWatch {
         if let Ok(mut current) = self.aliases.lock() {
             *current = aliases;
         }
-        // A backend can drop a watch on deletion while the directory is being
-        // replaced. Reassert registration when a directory event asks us to seed.
-        self.watched = desired
-            .into_iter()
-            .filter(|path| {
-                self.watcher
-                    .watch(path, RecursiveMode::NonRecursive)
-                    .is_ok()
-            })
-            .collect();
+        self.watcher.reconcile(desired);
     }
 }
 
@@ -375,6 +372,28 @@ mod tests {
         await_request(&receive, &|request| {
             matches!(request, Request::ClaudeSettingsChanged)
         });
+    }
+
+    #[test]
+    fn reseed_follows_a_replaced_session_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("sessions");
+        std::fs::create_dir(&root).unwrap();
+        let (send, receive) = mpsc::channel();
+        let mut watch = DirectoryWatch::new(root.clone(), send).unwrap();
+        watch.register();
+
+        std::fs::rename(&root, directory.path().join("previous")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        await_request(&receive, &|request| matches!(request, Request::ClaudeSeed));
+        watch.register();
+
+        let path = root.join("1001.json");
+        std::fs::write(&path, "{}").unwrap();
+        await_request(
+            &receive,
+            &|request| matches!(request, Request::ClaudeChanged(paths) if paths.contains(&path)),
+        );
     }
 
     #[test]

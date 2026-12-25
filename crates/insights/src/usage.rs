@@ -1411,7 +1411,11 @@ pub(crate) fn previous_delta(
 }
 
 fn change(current: f64, previous: f64) -> Option<f64> {
-    (previous != 0.0).then(|| (current - previous) / previous * 100.0)
+    if previous != 0.0 {
+        Some((current - previous) / previous * 100.0)
+    } else {
+        None
+    }
 }
 
 #[derive(Default)]
