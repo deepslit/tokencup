@@ -9,7 +9,7 @@
 See how much of your AI coding limits is left, what used it up, and whether the plan pays for itself.<br>
 A desktop dashboard and floating widget for Claude Code, Codex, Antigravity, Kimi Code and 13 more tools.
 
-**12.7 MB Windows installer (v0.1.9) · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
+**12.7 MB Windows installer (v0.1.13) · 0.1% of one CPU core when idle · 30 days of usage in 8 ms**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS preview](https://img.shields.io/badge/macOS-preview-e8a33d?logo=apple) ![Linux preview](https://img.shields.io/badge/Linux-preview-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -127,13 +127,13 @@ Make a shareable card for any week, month or custom range. From December 1 to Ja
 
 ## Install
 
-Download v0.1.9 below or visit the [download page](https://tokencup.seekseed.site/#download) for available mirrors.
+Download v0.1.13 below or visit the [download page](https://tokencup.seekseed.site/#download) for available mirrors.
 
-**Windows 10 / 11 (x64)** · [Download the installer](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) (12.7 MB). Windows SmartScreen may warn you because the installer is not code-signed.
+**Windows 10 / 11 (x64)** · [Download the installer](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_x64-setup.exe) (12.7 MB). Windows SmartScreen may warn you because the installer is not code-signed.
 
-**macOS (Apple silicon and Intel, preview)** · [Download the universal .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg) (31.8 MB). The app is not notarized by Apple. See [Installing on macOS](docs/INSTALL-macOS.md) for first-launch instructions.
+**macOS (Apple silicon and Intel, preview)** · [Download the universal .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_universal.dmg) (32.0 MB). The app is not notarized by Apple. See [Installing on macOS](docs/INSTALL-macOS.md) for first-launch instructions.
 
-**Linux (x86_64, preview)** · [Download the AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage) (92.4 MB) or [get the .deb for Debian and Ubuntu](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb) (19.0 MB). The AppImage needs `libfuse2` and supports in-app updates. Update the .deb manually. See [Installing on Linux](docs/INSTALL-linux.md).
+**Linux (x86_64, preview)** · [Download the AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_amd64.AppImage) (92.5 MB) or [get the .deb for Debian and Ubuntu](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_amd64.deb) (19.1 MB). The AppImage needs `libfuse2` and supports in-app updates. Update the .deb manually. See [Installing on Linux](docs/INSTALL-linux.md).
 
 Preview means that the automated tests pass on these systems, but nobody has used Tokencup there day to day yet. [Reporting what breaks](https://github.com/deepslit/tokencup/issues) is a real help. [What is tested and what is known not to work](docs/PLATFORMS.md).
 
