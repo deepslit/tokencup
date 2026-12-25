@@ -9,7 +9,7 @@
 AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼看清。<br>
 支持 Claude Code、Codex、Antigravity、Kimi Code 等 17 个工具的桌面看板和浮窗。
 
-**Windows 安装包（v0.1.9）12.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
+**Windows 安装包（v0.1.13）12.7 MB · 空闲时只占单个核心 0.1% · 8 毫秒查出 30 天用量**
 
 [![MIT](https://img.shields.io/badge/license-MIT-f0643c)](LICENSE) ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-3d8bff) ![macOS 预览版](https://img.shields.io/badge/macOS-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=apple) ![Linux 预览版](https://img.shields.io/badge/Linux-%E9%A2%84%E8%A7%88%E7%89%88-e8a33d?logo=linux&logoColor=white) ![Rust](https://img.shields.io/badge/engine-Rust-1d1f24?logo=rust) ![Tauri 2](https://img.shields.io/badge/app-Tauri%202-1d1f24?logo=tauri)
 
@@ -127,13 +127,13 @@ AI 编程的额度还剩多少、花在了哪里、订阅回没回本，一眼�
 
 ## 安装
 
-以下为 v0.1.9 的安装包。也可以在[官网](https://tokencup.seekseed.site/#download)选择可用的国内镜像。
+以下为 v0.1.13 的安装包。也可以在[官网](https://tokencup.seekseed.site/#download)选择可用的国内镜像。
 
-**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe)（12.7 MB），也可从 [Gitee 国内镜像](https://gitee.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_x64-setup.exe) 下载。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
+**Windows 10 / 11（x64）**　[下载安装包](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_x64-setup.exe)（12.7 MB）。安装包尚无 Windows 代码签名，SmartScreen 可能会提示。
 
-**macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_universal.dmg)（31.8 MB）。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
+**macOS（Apple 芯片和 Intel，预览版）**　[下载通用版 .dmg](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_universal.dmg)（32.0 MB）。应用尚未经 Apple 公证，首次打开请参阅 [macOS 安装说明](docs/INSTALL-macOS.md)（英文）。
 
-**Linux（x86_64，预览版）**　[下载 AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.AppImage)（92.4 MB） 或 [下载 Debian / Ubuntu 的 .deb](https://github.com/deepslit/tokencup/releases/download/v0.1.9/Tokencup_0.1.9_amd64.deb)（19.0 MB）。AppImage 需要 `libfuse2`，支持应用内更新，`.deb` 需手动更新。详见 [Linux 安装说明](docs/INSTALL-linux.md)（英文）。
+**Linux（x86_64，预览版）**　[下载 AppImage](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_amd64.AppImage)（92.5 MB） 或 [下载 Debian / Ubuntu 的 .deb](https://github.com/deepslit/tokencup/releases/download/v0.1.13/Tokencup_0.1.13_amd64.deb)（19.1 MB）。AppImage 需要 `libfuse2`，支持应用内更新，`.deb` 需手动更新。详见 [Linux 安装说明](docs/INSTALL-linux.md)（英文）。
 
 预览版的意思是：自动测试在这两个系统上都通过了，但还没有人在上面日常使用过。欢迎[告诉我们哪里有问题](https://github.com/deepslit/tokencup/issues)。[测试范围和已知问题](docs/PLATFORMS.md)（英文）。
 
