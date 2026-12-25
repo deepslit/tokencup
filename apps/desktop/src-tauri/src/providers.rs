@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use crate::watch_set::WatchSet;
+use notify::{Event, EventKind, RecursiveMode};
 use tauri::{AppHandle, Emitter, Runtime};
 use tokencup_model::{AppSettings, Harness, ProviderConfig, ProviderInput, ProviderOrigin};
 use tokencup_quota::providers::{
@@ -140,28 +141,30 @@ impl ConfigWatch {
         let (changed, mut events) = tokio::sync::mpsc::channel(1);
         let paths = Arc::new(Mutex::new(Vec::new()));
         let known = paths.clone();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-            let Ok(event) = event else { return };
-            let Ok(known) = known.lock() else { return };
-            if event.need_rescan()
-                || (!matches!(event.kind, EventKind::Access(_))
-                    && event.paths.iter().any(|path| {
-                        known
-                            .iter()
-                            .any(|target: &PathBuf| target.starts_with(path))
-                    }))
-            {
-                let _ = changed.try_send(());
-            }
-        })
+        let mut watcher = WatchSet::new(
+            RecursiveMode::NonRecursive,
+            move |event: notify::Result<Event>| {
+                let Ok(event) = event else { return };
+                let Ok(known) = known.lock() else { return };
+                if event.need_rescan()
+                    || (!matches!(event.kind, EventKind::Access(_))
+                        && event.paths.iter().any(|path| {
+                            known
+                                .iter()
+                                .any(|target: &PathBuf| target.starts_with(path))
+                        }))
+                {
+                    let _ = changed.try_send(());
+                }
+            },
+        )
         .ok()?;
         Some(Self(tauri::async_runtime::spawn(async move {
-            let mut registered = BTreeSet::new();
             loop {
                 if let Ok(mut paths) = paths.lock() {
                     *paths = event_paths(&targets);
                 }
-                update_watch_roots(&mut watcher, &targets, &mut registered);
+                watcher.reconcile(config_roots(&targets));
                 refresh();
                 if events.recv().await.is_none() {
                     break;
@@ -193,12 +196,8 @@ fn event_paths(targets: &[PathBuf]) -> Vec<PathBuf> {
     paths
 }
 
-fn update_watch_roots(
-    watcher: &mut RecommendedWatcher,
-    targets: &[PathBuf],
-    registered: &mut BTreeSet<PathBuf>,
-) {
-    let wanted: BTreeSet<_> = targets
+fn config_roots(targets: &[PathBuf]) -> BTreeSet<PathBuf> {
+    targets
         .iter()
         .flat_map(|target| {
             let mut parents = target.ancestors().skip(1).filter(|path| path.is_dir());
@@ -209,17 +208,7 @@ fn update_watch_roots(
                 .map(Path::to_owned)
                 .collect::<Vec<_>>()
         })
-        .collect();
-    for stale in registered.difference(&wanted) {
-        let _ = watcher.unwatch(stale);
-    }
-    registered.retain(|root| wanted.contains(root));
-    for root in wanted {
-        if !registered.contains(&root) && watcher.watch(&root, RecursiveMode::NonRecursive).is_ok()
-        {
-            registered.insert(root);
-        }
-    }
+        .collect()
 }
 
 fn load(store: &Store) -> CommandResult<(AppSettings, ProviderData)> {

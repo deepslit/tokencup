@@ -15,6 +15,7 @@ mod quota;
 mod state;
 mod sync;
 mod updates;
+mod watch_set;
 mod windows;
 mod wrapped;
 
