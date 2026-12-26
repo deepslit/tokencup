@@ -1453,12 +1453,14 @@ fn quota_command_latency() {
                         output: 400,
                         ..Default::default()
                     },
-                    latency_ms: Some(8_000),
+                    // Short outputs need a first-token timestamp for a speed sample.
+                    // 400 output tokens in 8 seconds of generation = 50 tokens/s.
+                    latency_ms: Some(9_000),
                     cwd: None,
                     project_id: None,
                     git_branch: None,
                     cost_usd: None,
-                    ttft_ms: None,
+                    ttft_ms: Some(1_000),
                     timing_estimated: false,
                     tool_calls: 0,
                     tool_names: Vec::new(),
