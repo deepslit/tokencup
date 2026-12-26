@@ -29,6 +29,9 @@ use tauri::{ipc::Invoke, Manager, Runtime};
 use tauri_plugin_log::{Target, TargetKind};
 
 use crate::state::AppState;
+use crate::windows::LaunchMode;
+
+const AUTOSTART_ARG: &str = "--autostart";
 
 // A completion channel lets installation wait on a single deadline even
 // when several workers are blocked in unrelated network calls.
@@ -177,7 +180,10 @@ pub fn run() {
     tokencup_insights::settings::set_default_language(language::system_is_chinese());
     let log_dir = paths.dir.join("logs");
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if LaunchMode::from_args(args) == LaunchMode::Tray {
+                return;
+            }
             windows::dispatch(app, |app| {
                 let _ = windows::open_main(app);
             });
@@ -198,7 +204,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::Builder::new().app_name("tokencup").build())
+        .plugin(tauri_plugin_autostart::Builder::new().app_name("tokencup").arg(AUTOSTART_ARG).build())
         .invoke_handler(command_handler())
         .on_window_event(windows::on_window_event)
         .setup(move |app| {
@@ -233,7 +239,8 @@ pub fn run() {
                 };
             app.manage(state);
             let handle = app.handle();
-            let window_work = windows::setup(handle, &settings, &data_dir)?;
+            let launch = LaunchMode::from_args(std::env::args_os());
+            let window_work = windows::setup(handle, &settings, &data_dir, launch)?;
             if let Some(prefs) = settings.sync.filter(|prefs| prefs.enabled) {
                 let app = handle.clone();
                 tauri::async_runtime::spawn_blocking(move || {

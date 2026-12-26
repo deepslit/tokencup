@@ -760,7 +760,7 @@ const zh = {
     retryFailed: "仍未生效，可修改设置后重试。",
     hotkeyRecording: "请按下组合键…",
     general: "通用",
-    launchOnStartup: "开机启动",
+    launchOnStartup: "开机启动时仅显示托盘图标",
     redact: "分享时隐藏项目名",
     redactDesc: "年度总结与分享卡中的项目名会替换为「项目 A / B / C」。",
     sources: "数据来源",

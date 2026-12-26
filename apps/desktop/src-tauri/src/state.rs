@@ -297,6 +297,11 @@ impl AppState {
                 .live_session_updates
                 .send(live_sessions::Request::VisibilityChanged);
             if !visible {
+                // Dashboard responses can retain two 4 MiB caches after the
+                // last WebView closes. Tray totals use their own reader.
+                self.analytics.invalidate();
+                self.overview.invalidate();
+                self.git.cache.invalidate();
                 if let Ok(mut readers) = self.idle_readers.lock() {
                     readers.clear();
                 }
@@ -501,6 +506,7 @@ impl AppState {
         _permit: OwnedSemaphorePermit,
         query: impl FnOnce(&Self, &Ctx<'_>) -> CommandResult<T>,
     ) -> CommandResult<T> {
+        let started_visible = self.is_usage_visible();
         let idle = self
             .idle_readers
             .lock()
@@ -528,10 +534,15 @@ impl AppState {
         // Queries own their snapshots. Drop a reader if a query left a
         // transaction open so it cannot retain a WAL read mark while idle.
         if store.is_autocommit() {
-            self.idle_readers
+            let mut idle = self
+                .idle_readers
                 .lock()
-                .map_err(|_| "Local readers unavailable")?
-                .push(store);
+                .map_err(|_| "Local readers unavailable")?;
+            // Drop late UI reads after close. Keep at most one warm handle
+            // for requests started in the tray (e.g. manual sync status).
+            if self.is_usage_visible() || (!started_visible && idle.is_empty()) {
+                idle.push(store);
+            }
         }
         result
     }
@@ -968,6 +979,25 @@ mod tests {
         prefs.language = "zh-CN".into();
         settings::save(&mut other, &prefs).unwrap();
         assert_eq!(load().unwrap().language, "zh-CN");
+    }
+
+    #[test]
+    fn tray_drops_readers_including_queries_finishing_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _, _) = AppState::open(dir.path().join("tray.db")).unwrap();
+        state.set_usage_visible(true);
+        state.try_read(|_| Ok(())).unwrap();
+        assert_eq!(state.idle_readers.lock().unwrap().len(), 1);
+        state
+            .try_read(|_| {
+                state.set_usage_visible(false);
+                Ok(())
+            })
+            .unwrap();
+        assert!(state.idle_readers.lock().unwrap().is_empty());
+        state.set_usage_visible(true);
+        state.try_read(|_| Ok(())).unwrap();
+        assert_eq!(state.idle_readers.lock().unwrap().len(), 1);
     }
 
     #[test]
