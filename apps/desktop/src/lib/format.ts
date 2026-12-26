@@ -1,5 +1,5 @@
 import { reportDate, reportFormatter, reportZone } from "./reportTime.ts";
-import type { TokenCounts } from "@tokencup/contract";
+export { totalTokens } from "./modelTokens";
 import { splitModelTier, tierName } from "./modelTier";
 import i18n from "@/i18n";
 import { dayStart, startOfDay } from "./range";
@@ -73,10 +73,6 @@ export function signedPct(p: number | null | undefined, digits = 0): string {
   if (p == null || !Number.isFinite(p)) return "—";
   const s = Math.abs(p).toFixed(digits);
   return (p > 0 ? "+" : p < 0 ? "−" : "±") + s + "%";
-}
-
-export function totalTokens(t: TokenCounts): number {
-  return t.input + t.output + t.cacheRead + t.cacheWrite + t.cacheWrite1h;
 }
 
 /** Countdown like 2h 14m / 3d 4h / 42s */

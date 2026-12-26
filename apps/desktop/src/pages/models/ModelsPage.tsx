@@ -22,7 +22,7 @@ import { DeviceFilter } from "@/components/ui/DeviceFilter";
 import { SubscriptionChip } from "@/components/ui/SubscriptionFilter";
 import { useRange } from "@/hooks/useRange";
 import { cn } from "@/lib/cn";
-import { int, pct, shortModel, usd } from "@/lib/format";
+import { int, pct, shortModel, totalTokens, usd } from "@/lib/format";
 import { HARNESS, modelColor } from "@/lib/harness";
 import { groupModels, VENDOR_NAME, VENDORS, vendorOf, type ModelGroup, type Vendor } from "@/lib/modelFamily";
 import { SpeedVsUsual, usualRange } from "./SpeedVsUsual";
@@ -36,10 +36,11 @@ import { Units } from "@/components/ui/Units";
 import { mixOfRows, type CostMix } from "@/lib/price";
 import { useRouteReady } from "@/perf/marks";
 
-type SortKey = "requests" | "ttft" | "tps" | "costPerM" | "cache" | "error" | "thumbs" | "cost";
+type SortKey = "tokens" | "requests" | "ttft" | "tps" | "costPerM" | "cache" | "error" | "thumbs" | "cost";
 
 /** Sort values; null (no data, or no price) always sorts last. */
 const getters: Record<SortKey, (m: ModelStats) => number | null> = {
+  tokens: (m) => totalTokens(m.tokens),
   requests: (m) => m.requests,
   ttft: (m) => m.p50TtftMs || null,
   tps: (m) => m.outputTokensPerSec || null,
@@ -238,6 +239,7 @@ function Leaderboard({ families, share, total, expanded, onToggle }: { families:
   const modelCount = countModels(rows.flatMap((r) => r.variants));
 
   const cols: [SortKey, string][] = [
+    ["tokens", t("overview.tokens")],
     ["requests", t("common.requests")],
     ["ttft", t("models.ttft")],
     ["tps", t("models.tps")],
@@ -356,6 +358,7 @@ const Row = memo(function Row({
           )}
         </span>
       </td>
+      <Td>{int(totalTokens(m.tokens))}</Td>
       <Td>{int(m.requests)}</Td>
       <Td est={m.timingEstimated}>
         <Units text={m.p50TtftMs ? `${(m.p50TtftMs / 1000).toFixed(2)}s` : "—"} />

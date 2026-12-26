@@ -1,6 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bestCache, pricedPerM, rankCompare } from "./modelRank.ts";
+import { modelTokens } from "./modelTokens.ts";
+
+test("token search totals matching tiers, including both cache writes and counting reasoning once", () => {
+  const tokens = { input: 10, output: 7, reasoning: 3, cacheRead: 100, cacheWrite: 4, cacheWrite1h: 2 };
+  const rows = [
+    { key: "gpt-6.3-astra", tokens },
+    { key: "another-model", tokens },
+    { key: "gpt-6.3-astra [Fast]", tokens: { ...tokens, input: 11 } },
+    { key: "__other__", tokens },
+  ];
+  const result = modelTokens(rows, " ASTRA ");
+  assert.deepEqual(result.matches.map((r) => r.total), [124, 123]);
+  assert.equal(result.total, 247);
+  assert.equal(modelTokens(rows).total, 370);
+  assert.deepEqual(modelTokens(rows, "absent"), { matches: [], total: 0 });
+  assert.equal(rows[0].key, "gpt-6.3-astra");
+});
 
 test("pricedPerM: unpriced and free models have no price", () => {
   assert.equal(pricedPerM({ costUsd: 12, costPerMOutput: 15 }), 15);

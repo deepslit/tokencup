@@ -141,6 +141,7 @@ function Breakdown({ by, range, scope, excluded, clear }: { by: Exclude<Tab, "re
           <thead>
             <tr className="text-left text-[11px] whitespace-nowrap text-ink-3">
               <th className={th}>{t(`std.col.${by}`)}</th>
+              {by === "model" && <th className={cn(th, "text-right")}>{t("overview.tokens")}</th>}
               <th className={cn(th, "text-right")}>{t("std.col.requests")}</th>
               <th className={th}>{t("std.col.cost")}</th>
               {share && <ShareHead className={cn(th, "text-right")} />}
@@ -156,6 +157,7 @@ function Breakdown({ by, range, scope, excluded, clear }: { by: Exclude<Tab, "re
                 <td className={td}>
                   <Name by={by} r={r} />
                 </td>
+                {by === "model" && <td className={cn(td, "num text-right")}>{int(totalTokens(r.tokens))}</td>}
                 <td className={cn(td, "num text-right")}>{int(r.requests)}</td>
                 <td className={cn(td, "relative min-w-[140px]")}>
                   <i

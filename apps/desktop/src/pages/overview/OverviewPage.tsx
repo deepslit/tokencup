@@ -14,6 +14,7 @@ import { useScope, useSelectedSub } from "@/lib/subscriptionView";
 import { subscriptionViews } from "@/lib/visibleSubs";
 import { useRouteReady } from "@/perf/marks";
 import { StandardOverview } from "./standard/StandardOverview";
+import { ModelTokens } from "./ModelTokens";
 // the Beta chunk (cards + beta.css) loads only when Beta is picked
 import { BetaOverview } from "./betaChunk";
 
@@ -88,6 +89,7 @@ export function OverviewPage() {
         <RangePicker state={rs} />
       </PageHeader>
 
+      <ModelTokens overview={d} range={range} rangeKey={key} scope={scope} />
       {variant === "beta" && series.data !== null ? (
         <Suspense fallback={<div className="skeleton h-[480px] rounded-[26px]" />}>
           <BetaOverview {...props} />
