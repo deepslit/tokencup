@@ -136,7 +136,7 @@ pub(super) struct Profile {
     insertion: Option<(usize, String)>,
 }
 
-// Keep the destination fixed throughout a toggle, even if a profile junction
+// Keep the destination fixed throughout a toggle, even if a profile link
 // is redirected. Ordinary paths keep their original registration fingerprints.
 struct ProfilePath {
     requested: PathBuf,
@@ -159,6 +159,23 @@ fn destination(path: &Path) -> Result<PathBuf> {
     #[cfg(windows)]
     if meta.is_symlink() {
         return Ok(junction_target(parent)?.join(path.file_name().ok_or("profile")?));
+    }
+    #[cfg(unix)]
+    if meta.is_symlink() {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid reads the process identity and takes no arguments.
+        let user = unsafe { libc::geteuid() };
+        if meta.uid() != user {
+            return Err("profile");
+        }
+        // Resolve only the directory. The file still goes through the normal
+        // no-link checks, including when the CLI hasn't created it yet.
+        let resolved = fs::canonicalize(parent).map_err(|_| "profile")?;
+        let dir = fs::symlink_metadata(&resolved).map_err(|_| "profile")?;
+        if !dir.is_dir() || dir.uid() != user || dir.mode() & 0o022 != 0 {
+            return Err("profile");
+        }
+        return Ok(resolved.join(path.file_name().ok_or("profile")?));
     }
     Err("profile")
 }

@@ -2,7 +2,8 @@
 
 ## 0.1.15 - 2026-12-28
 
-- Fixed a Windows issue where enhanced Claude CLI and Codex CLI collection reported a settings error when `.claude` or `.codex` was a directory junction to a local fixed drive. If you saw this error, retry the switch under Settings → Data sources and start a new CLI process. Both switches remain off by default.
+- Fixed a settings error when enabling enhanced Claude CLI or Codex CLI collection after moving the profile directory. Tokencup now supports Windows junctions to local fixed drives and macOS or Linux directory symlinks owned by you that point to your own directory with no group or other write access. The settings file itself must be a regular file.
+- If you saw this error, retry the switch under Settings → Data sources and start a new CLI process. Both switches remain off by default.
 
 ## 0.1.14 - 2026-12-28
 
