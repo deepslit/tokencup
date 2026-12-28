@@ -11,8 +11,10 @@ older calls that left no record.
 The main window switch manages the user-level `[otel]` section of `$CODEX_HOME/config.toml`
 (default `~/.codex/config.toml`). The caller cannot supply a file or destination. The parent
 directory must already exist. Windows profile directories can be junctions to local fixed drives.
+On macOS and Linux a directory symlink is allowed if the current user owns both link and target
+directory, and the directory has no group or other write bits.
 Tokencup binds ownership to the resolved path, checks it again before replacing the file, and
-aborts if the junction changed. The file itself cannot be a symlink or reparse point.
+aborts if the link changed. The file itself cannot be a symlink or reparse point.
 Tokencup refuses invalid TOML, oversized files,
 existing telemetry in user or profile tables, and known inherited telemetry conflicts.
 It adds one OTLP/HTTP JSON exporter to IPv4 loopback with a random route. It explicitly disables

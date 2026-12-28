@@ -10,21 +10,31 @@ use std::{
 };
 use tauri::test::{mock_builder, mock_context, noop_assets};
 
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 #[test]
-fn junction_profiles_round_trip_and_reject_retargeting() {
-    use std::process::Command;
+fn linked_profiles_round_trip_and_reject_retargeting() {
     let dir = tempfile::tempdir().unwrap();
     let link = dir.path().join("profile");
     let a = dir.path().join("local profile");
     let b = dir.path().join("other");
     fs::create_dir(&a).unwrap();
     fs::create_dir(&b).unwrap();
+    #[cfg(unix)]
+    for root in [&a, &b] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let point_to = |target: &std::path::Path| {
         if link.exists() {
+            #[cfg(windows)]
             fs::remove_dir(&link).unwrap();
+            #[cfg(unix)]
+            fs::remove_file(&link).unwrap();
         }
-        assert!(Command::new("cmd")
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target.file_name().unwrap(), &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
             .args(["/d", "/c", "mklink", "/J"])
             .arg(&link)
             .arg(target)
@@ -66,12 +76,41 @@ fn junction_profiles_round_trip_and_reject_retargeting() {
         load().uninstall(&r).unwrap();
         assert_eq!(fs::read_to_string(a.join(file)).unwrap(), original);
     }
-    // A junction is only valid as the profile directory, never as the file.
+    // A link is only valid as the profile directory, never as the file.
     assert!(Settings::load(Source::Claude, link.clone()).is_err());
     assert!(Settings::load(Source::Codex, link.clone()).is_err());
     fs::rename(&a, dir.path().join("moved")).unwrap();
     assert!(Settings::load(Source::Claude, link.join("settings.json")).is_err());
     assert!(Settings::load(Source::Codex, link.join("config.toml")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_symlinks_reject_shared_destinations_and_linked_files() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("real");
+    let link = dir.path().join("profile");
+    fs::create_dir(&target).unwrap();
+    symlink(&target, &link).unwrap();
+    for (source, file, content) in [
+        (Source::Claude, "settings.json", "{}"),
+        (Source::Codex, "config.toml", ""),
+    ] {
+        let load = || Settings::load(source, link.join(file));
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(load().is_err());
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut pending = load().unwrap();
+        let registration = pending.install(22222, "/tokencup/test").unwrap();
+        let outside = dir.path().join(file);
+        fs::write(&outside, content).unwrap();
+        symlink(&outside, target.join(file)).unwrap();
+        assert!(pending.save(&registration).is_err());
+        assert!(load().is_err());
+        assert!(target.join(file).is_symlink());
+        assert_eq!(fs::read_to_string(outside).unwrap(), content);
+    }
 }
 
 pub(super) fn sample() -> Value {
