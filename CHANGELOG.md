@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.1.15 - 2026-12-28
+
+- Fixed a Windows issue where enhanced Claude CLI and Codex CLI collection reported a settings error when `.claude` or `.codex` was a directory junction to a local fixed drive. If you saw this error, retry the switch under Settings → Data sources and start a new CLI process. Both switches remain off by default.
+
 ## 0.1.14 - 2026-12-28
 
 - When Tokencup starts at login, it now opens in the system tray. Usage collection and alerts keep running, and the dashboard loads when you open it.

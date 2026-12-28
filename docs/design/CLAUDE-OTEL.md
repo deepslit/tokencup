@@ -10,7 +10,10 @@ There is no retroactive recovery for calls that left no record.
 Only the main window's explicit toggle can edit Claude user settings. No changes to agent scripts,
 system environment, project settings, logs, login, proxy or API endpoint. The target is
 `$CLAUDE_CONFIG_DIR/settings.json` or `~/.claude/settings.json`. The profile directory must already exist.
-Tokencup refuses unreadable, linked, oversized or ambiguous JSON and conflicts in user settings or
+On Windows it can be a directory junction to a local fixed drive. Tokencup binds ownership to the
+resolved path and checks the junction again before replacing the file. Changing the target during
+a toggle aborts the write. The settings file itself cannot be a symlink or reparse point.
+Tokencup refuses unreadable, oversized or ambiguous JSON and conflicts in user settings or
 the environment it sees. Changes use a same-directory temporary file and a final content check before
 atomic replacement. A new settings file can remain as an empty object after disabling.
 

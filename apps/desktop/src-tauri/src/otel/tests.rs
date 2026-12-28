@@ -10,6 +10,70 @@ use std::{
 };
 use tauri::test::{mock_builder, mock_context, noop_assets};
 
+#[cfg(windows)]
+#[test]
+fn junction_profiles_round_trip_and_reject_retargeting() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("profile");
+    let a = dir.path().join("local profile");
+    let b = dir.path().join("other");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    let point_to = |target: &std::path::Path| {
+        if link.exists() {
+            fs::remove_dir(&link).unwrap();
+        }
+        assert!(Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(target)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    for (source, file, original) in [
+        (Source::Claude, "settings.json", r#"{"env":{"KEEP":"yes"}}"#),
+        (
+            Source::Codex,
+            "config.toml",
+            "# untouched\r\nmodel = 'test'\r\n",
+        ),
+    ] {
+        point_to(&a);
+        for root in [&a, &b] {
+            fs::write(root.join(file), original).unwrap();
+        }
+        let load = || Settings::load(source, link.join(file)).unwrap();
+        let mut pending = load();
+        let r = pending.install(22222, "/tokencup/test").unwrap();
+        point_to(&b);
+        assert!(pending.save(&r).is_err());
+        for root in [&a, &b] {
+            assert_eq!(fs::read_to_string(root.join(file)).unwrap(), original);
+        }
+        point_to(&a);
+        let mut pending = load();
+        let r = pending.install(22222, "/tokencup/test").unwrap();
+        pending.save(&r).unwrap();
+        assert_eq!(load().active_path(&r).unwrap(), "/tokencup/test");
+        fs::copy(a.join(file), b.join(file)).unwrap();
+        point_to(&b);
+        assert!(load().active_path(&r).is_err());
+        assert!(load().uninstall(&r).is_err());
+        point_to(&a);
+        load().uninstall(&r).unwrap();
+        assert_eq!(fs::read_to_string(a.join(file)).unwrap(), original);
+    }
+    // A junction is only valid as the profile directory, never as the file.
+    assert!(Settings::load(Source::Claude, link.clone()).is_err());
+    assert!(Settings::load(Source::Codex, link.clone()).is_err());
+    fs::rename(&a, dir.path().join("moved")).unwrap();
+    assert!(Settings::load(Source::Claude, link.join("settings.json")).is_err());
+    assert!(Settings::load(Source::Codex, link.join("config.toml")).is_err());
+}
+
 pub(super) fn sample() -> Value {
     json!({"resourceLogs":[{"resource":{"attributes":[{"key":"user.email","value":{"stringValue":"omit@example.test"}}]},
     "scopeLogs":[{"logRecords":[{"timeUnixNano":(state::now_ms()*1_000_000).to_string(),
