@@ -5,6 +5,11 @@ Tokencup is a local-first desktop dashboard for AI coding harness usage
 per-project and per-model stats, a floating widget, and a year-in-review.
 Read `docs/ARCHITECTURE.md` before starting.
 
+## Development tools
+Do not use Computer Use for development, debugging, previews or verification.
+Do not open or control the user's browser, desktop apps, mouse or keyboard.
+Use terminal commands, automated tests, builds and APIs instead.
+
 ## Ownership (do not edit outside your area)
 | Area | Owner |
 |---|---|
