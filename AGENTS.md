@@ -47,7 +47,9 @@ If your task needs a change outside your area, stop and write it under
     commands (`--no-optional-locks`, `--numstat` counts only): never file contents or diffs, never author emails stored,
     never synced.
 - Never write to another app's files or database (harness logs, harness configs, `~/.cc-switch/*`, project files).
-  Tokencup is read-only towards the outside world, with no exceptions (switching was removed, `docs/design/ACCOUNTS.md`).
+  The only exceptions are the two explicit user toggles for enhanced Claude CLI and Codex CLI collection.
+  Each can add or remove only its own telemetry entries in that tool's user settings
+  (`docs/design/CLAUDE-OTEL.md`, `docs/design/CODEX-OTEL.md`). No startup writes or automatic repair.
   Credentials found in harness files (`docs/design/ACCOUNTS.md` §1) are read at request time, kept in memory only, and
   sent only to that vendor's own quota endpoint (Claude also: Anthropic's profile endpoint to identify a token,
   `docs/design/ACCOUNTS.md` §3).

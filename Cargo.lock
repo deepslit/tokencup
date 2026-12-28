@@ -5876,6 +5876,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "core-foundation-sys",
  "core-graphics",
+ "httparse",
  "libc",
  "log",
  "notify",
@@ -5888,6 +5889,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -5910,6 +5912,8 @@ dependencies = [
  "tokencup-store",
  "tokencup-wrapped",
  "tokio",
+ "toml_edit",
+ "uuid",
  "window-vibrancy",
  "windows",
  "windows-registry",
@@ -6182,6 +6186,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

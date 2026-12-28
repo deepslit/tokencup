@@ -699,6 +699,29 @@ export function usePriceActions() {
   };
 }
 
+export function useEnhancedCollection(tool: "claude" | "codex") {
+  const collectionKey = ["enhanced-collection", tool] as const;
+  const client = useQueryClient();
+  const status = useQuery({
+    queryKey: collectionKey,
+    queryFn: () => optional(tool === "codex" ? source().getCodexCollection : source().getClaudeCollection),
+    staleTime: 0,
+  });
+  const busy = useIsMutating({ mutationKey: collectionKey }) > 0;
+  const change = useMutation({
+    mutationKey: collectionKey,
+    onMutate: () => client.cancelQueries({ queryKey: collectionKey }),
+    mutationFn: async (enabled: boolean) => {
+      const set = tool === "codex" ? source().setCodexCollection : source().setClaudeCollection;
+      if (!set) throw new Error("unavailable");
+      return set({ enabled });
+    },
+    onSuccess: (next) => client.setQueryData(collectionKey, next),
+    onSettled: () => client.invalidateQueries({ queryKey: collectionKey }),
+  });
+  return { status, change, busy };
+}
+
 export const useHistorySources = () =>
   useQuery({
     queryKey: qk.history,

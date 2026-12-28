@@ -31,6 +31,9 @@ const SLOW_READ: Duration = Duration::from_millis(100);
 pub type CommandResult<T> = Result<T, String>;
 
 pub struct AppState {
+    pub(crate) claude_otel: crate::otel::Control,
+    pub(crate) codex_otel: crate::otel::Control,
+    pub(crate) otel_hub: crate::otel::Hub,
     pub db: PathBuf,
     pub(crate) startup_started: Instant,
     pub(crate) migrations_applied: u32,
@@ -190,6 +193,9 @@ impl AppState {
                 db,
                 startup_started,
                 migrations_applied: writer.migrations_applied(),
+                claude_otel: crate::otel::Control::new(&writer, crate::otel::Source::Claude)?,
+                codex_otel: crate::otel::Control::new(&writer, crate::otel::Source::Codex)?,
+                otel_hub: Default::default(),
                 writer: Mutex::new(writer),
                 project_path_refresh: Mutex::new(()),
                 sync,

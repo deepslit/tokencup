@@ -96,6 +96,58 @@ fn tracker_base_totals_cover_all_native_tiers() -> StoreResult<()> {
 }
 
 #[test]
+fn claude_otel_is_idempotent_and_yields_to_native_sessions() -> StoreResult<()> {
+    let mut store = Store::open_in_memory()?;
+    let a = event("claude-otel:a", "shared", 10);
+    let b = event("claude-otel:b", "shared", 20);
+    let c = event("claude-otel:c", "other", 50);
+    let rows = [a.clone(), a, b, c];
+    assert_eq!(store.record_otel(&rows)?.inserted, 3);
+    assert!(!store.record_otel(&rows)?.changed());
+    assert_eq!(totals(&store)?, (80, 3));
+    apply(&mut store, "cc-switch", vec![row("cc-switch", 2, 30)])?;
+    assert_eq!(totals(&store)?, (80, 2));
+    store.clear_history_source("cc-switch")?;
+    assert_eq!(totals(&store)?, (80, 3));
+    store.write_events(vec![event("claude:msg_native", "shared", 33)])?;
+    assert_eq!(totals(&store)?, (83, 2));
+    assert!(!store.record_otel(&rows)?.changed());
+    assert_eq!(totals(&store)?, (83, 2));
+    let mut native_first = Store::open_in_memory()?;
+    native_first.write_events(vec![event("claude:msg_native", "shared", 33)])?;
+    assert_eq!(native_first.record_otel(&rows)?.inserted, 1);
+    assert_eq!(totals(&native_first)?, (83, 2));
+    Ok(())
+}
+
+#[test]
+fn codex_otel_never_adds_to_native_or_crosses_harnesses() -> StoreResult<()> {
+    let mut store = Store::open_in_memory()?;
+    let codex = |id, amount| UsageEvent {
+        harness: Harness::Codex,
+        model: "gpt-5.4".into(),
+        ..event(id, "shared", amount)
+    };
+    let rows = [
+        codex("codex-otel:one", 10),
+        codex("codex-otel:two", 20),
+        event("claude-otel:one", "shared", 40),
+    ];
+    assert_eq!(store.record_otel(&rows)?.inserted, 3);
+    assert!(!store.record_otel(&rows)?.changed());
+    assert_eq!(totals(&store)?, (70, 3));
+    store.write_events(vec![codex("codex:native", 31)])?;
+    assert_eq!(totals(&store)?, (71, 2));
+    assert_eq!(store.history_source_usage("codex-otel")?.events, 0);
+    assert_eq!(store.history_source_usage("claude-otel")?.events, 1);
+    assert!(!store
+        .record_otel(&[codex("codex-otel:late", 100)])?
+        .changed());
+    assert_eq!(totals(&store)?, (71, 2));
+    Ok(())
+}
+
+#[test]
 fn every_rank_pair_and_catch_up() -> StoreResult<()> {
     let ranks = [
         "collector",

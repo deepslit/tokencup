@@ -819,6 +819,16 @@ export const mockSource: DataSource = {
   },
   // history sources (contract 0.16.0)
   getHistorySources: () => delay(historySources(), 60),
+  getCodexCollection: async () => localStorage.getItem("tokencup.mock.codexCollection") === "on" ? "on" : "off",
+  setCodexCollection: async ({ enabled }) => {
+    localStorage.setItem("tokencup.mock.codexCollection", enabled ? "on" : "off");
+    return enabled ? "on" : "off";
+  },
+  getClaudeCollection: async () => localStorage.getItem("tokencup.mock.claudeCollection") === "on" ? "on" : "off",
+  setClaudeCollection: async ({ enabled }) => {
+    localStorage.setItem("tokencup.mock.claudeCollection", enabled ? "on" : "off");
+    return enabled ? "on" : "off";
+  },
   setHistorySourceEnabled: async ({ id, enabled }) => {
     const list = setHistoryEnabled(id, enabled);
     // cc-switch: its switch is readCcSwitch too (providers + history), kept in step like the backend
