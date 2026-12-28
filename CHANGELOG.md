@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.1.14 - 2026-12-28
+
+- When Tokencup starts at login, it now opens in the system tray. Usage collection and alerts keep running, and the dashboard loads when you open it.
+- Search by model in Overview to see token totals for the selected period. Hover over an abbreviated total in a model table to see the exact count.
+- Settings → Data sources now has separate switches for Claude CLI and Codex CLI sessions that leave no local log. Both are off by default. Each switch manages local telemetry settings in that CLI’s user configuration. Keep Tokencup running and start a new CLI process after switching. Native logs take priority to prevent double counting. Turn the switches off before uninstalling.
+
 ## 0.1.13 - 2026-12-25
 
 - Fixed a Windows file watcher leak that could cause rising CPU and memory use during long sessions. Tokencup reuses watches across usage, live session and provider configuration refreshes, and reconnects when a directory is replaced.
