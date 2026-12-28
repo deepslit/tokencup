@@ -7,6 +7,8 @@ import { Sparkline } from "@/components/charts/Sparkline";
 import { Card } from "@/components/ui/Card";
 import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { Cost } from "@/components/ui/Cost";
+import { ModelTokens } from "../ModelTokens";
+import type { RangeKey } from "@/lib/range";
 import { Pager } from "@/components/ui/Pager";
 import { ReadFailed } from "@/components/ui/ReadFailed";
 import { Skeleton } from "@/components/ui/misc";
@@ -37,7 +39,7 @@ const PAGE = 50;
  * picked (and stay cached). A harness filter (one toggle per harness in the range) narrows every tab; the body
  * scrolls inside the card past ~12 rows.
  */
-export const TablesCard = memo(function TablesCard({ range, scope }: { range: TimeRange; scope: DeviceScope | null }) {
+export const TablesCard = memo(function TablesCard({ range, rangeKey, scope }: { range: TimeRange; rangeKey: RangeKey; scope: DeviceScope | null }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("model");
   const [offList, setOffList] = useState<Harness[]>(offStored);
@@ -101,7 +103,7 @@ export const TablesCard = memo(function TablesCard({ range, scope }: { range: Ti
         {present.isError && !present.data ? <ReadFailed retry={() => present.refetch()} busy={present.isFetching} /> :
           offList.length && present.isPending ? <TableSkeleton /> :
           tab === "requests" ? <RequestLog key={view} range={range} scope={scope} excluded={excluded} harnesses={harnesses} /> :
-            <Breakdown key={view} by={tab} range={range} scope={scope} excluded={excluded} clear={() => { offStored = []; setOffList([]); }} />}
+            <Breakdown key={view} by={tab} rangeKey={rangeKey} range={range} scope={scope} excluded={excluded} clear={() => { offStored = []; setOffList([]); }} />}
       </div>
     </Card>
   );
@@ -110,7 +112,7 @@ export const TablesCard = memo(function TablesCard({ range, scope }: { range: Ti
 const th = "sticky top-0 z-[1] bg-[var(--widget-bg)] px-3 py-2 font-medium";
 const td = "border-t border-hairline-2 px-3 py-2";
 
-function Breakdown({ by, range, scope, excluded, clear }: { by: Exclude<Tab, "requests">; range: TimeRange; scope: DeviceScope | null; excluded: Harness[]; clear: () => void }) {
+function Breakdown({ by, range, rangeKey, scope, excluded, clear }: { rangeKey: RangeKey; by: Exclude<Tab, "requests">; range: TimeRange; scope: DeviceScope | null; excluded: Harness[]; clear: () => void }) {
   const { t } = useTranslation();
   const [requested, setPage] = useState(0);
   const q = useBreakdown(range, by as BreakdownBy, { scope, excludeHarnesses: excluded });
@@ -141,7 +143,7 @@ function Breakdown({ by, range, scope, excluded, clear }: { by: Exclude<Tab, "re
           <thead>
             <tr className="text-left text-[11px] whitespace-nowrap text-ink-3">
               <th className={th}>{t(`std.col.${by}`)}</th>
-              {by === "model" && <th className={cn(th, "text-right")}>{t("overview.tokens")}</th>}
+              {by === "model" && <th className={cn(th, "text-right")}><ModelTokens rows={rows} rangeKey={rangeKey} /></th>}
               <th className={cn(th, "text-right")}>{t("std.col.requests")}</th>
               <th className={th}>{t("std.col.cost")}</th>
               {share && <ShareHead className={cn(th, "text-right")} />}

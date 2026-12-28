@@ -56,7 +56,7 @@ export function StandardOverview({
       <LiveCard />
       <TokenMixCard data={overview} />
       <HarnessCard data={overview} />
-      {tables ? <TablesCard range={range} scope={scope} /> : null}
+      {tables ? <TablesCard range={range} rangeKey={rangeKey} scope={scope} /> : null}
       <DevicesCard data={overview} />
       {!tables && (
         <>

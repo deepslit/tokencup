@@ -125,7 +125,6 @@ const zh = {
     spendRange: "期间花费",
     tokens: "Token 总量",
     modelTokens: "模型 Token 用量",
-    allModels: "查看全部模型",
     matchedTokens: "匹配模型合计",
     freshInput: "非缓存输入",
     cacheHit: "缓存命中",

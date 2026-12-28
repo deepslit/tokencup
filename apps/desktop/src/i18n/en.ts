@@ -127,7 +127,6 @@ const en: Dict = {
     spendRange: "Spent in range",
     tokens: "Tokens",
     modelTokens: "Tokens by model",
-    allModels: "View all models",
     matchedTokens: "Matching models",
     freshInput: "Uncached input",
     cacheHit: "Cache hits",
