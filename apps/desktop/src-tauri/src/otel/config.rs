@@ -42,7 +42,7 @@ pub(super) struct Registration {
 }
 
 impl Registration {
-    fn new(profile: &Path, port: u16, endpoint: &str, had_env: bool) -> Self {
+    fn new(profile: &ProfilePath, port: u16, endpoint: &str, had_env: bool) -> Self {
         Self {
             port,
             cleanup_pending: false,
@@ -51,8 +51,8 @@ impl Registration {
             profile: Self::profile_id(profile),
         }
     }
-    fn profile_id(profile: &Path) -> [u8; 32] {
-        Sha256::digest(profile.as_os_str().as_encoded_bytes()).into()
+    fn profile_id(profile: &ProfilePath) -> [u8; 32] {
+        Sha256::digest(profile.target.as_os_str().as_encoded_bytes()).into()
     }
     fn owned_path(&self, url: &str) -> Option<String> {
         let hash: [u8; 32] = Sha256::digest(url.as_bytes()).into();
@@ -129,20 +129,105 @@ impl<'de> Deserialize<'de> for Object {
     }
 }
 pub(super) struct Profile {
-    path: PathBuf,
+    path: ProfilePath,
     before: Option<Vec<u8>>,
     root: Object,
     env: Object,
     insertion: Option<(usize, String)>,
 }
 
-fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+// Keep the destination fixed throughout a toggle, even if a profile junction
+// is redirected. Ordinary paths keep their original registration fingerprints.
+struct ProfilePath {
+    requested: PathBuf,
+    target: PathBuf,
+}
+
+impl ProfilePath {
+    fn new(requested: PathBuf) -> Result<Self> {
+        let target = destination(&requested)?;
+        Ok(Self { requested, target })
+    }
+}
+
+fn destination(path: &Path) -> Result<PathBuf> {
     let parent = path.parent().ok_or("profile")?;
-    if !fs::symlink_metadata(parent).is_ok_and(|m| m.is_dir()) {
+    let meta = fs::symlink_metadata(parent).map_err(|_| "profile")?;
+    if meta.is_dir() && !reparse_point(&meta) {
+        return Ok(path.to_owned());
+    }
+    #[cfg(windows)]
+    if meta.is_symlink() {
+        return Ok(junction_target(parent)?.join(path.file_name().ok_or("profile")?));
+    }
+    Err("profile")
+}
+
+fn reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
+}
+
+#[cfg(windows)]
+fn junction_target(parent: &Path) -> Result<PathBuf> {
+    use std::path::{Component, Prefix};
+    use windows::{
+        core::HSTRING,
+        Win32::Storage::FileSystem::{FindClose, FindFirstFileW, GetDriveTypeW, WIN32_FIND_DATAW},
+    };
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xa0000003;
+    const DRIVE_FIXED: u32 = 3;
+    let mut data = WIN32_FIND_DATAW::default();
+    let name = HSTRING::from(parent.as_os_str());
+    // SAFETY: the search string and output buffer live through the call.
+    // Close the returned search handle exactly once, before any further I/O.
+    unsafe {
+        let h = FindFirstFileW(&name, &mut data).map_err(|_| "profile")?;
+        FindClose(h).map_err(|_| "profile")?;
+    }
+    if data.dwReserved0 != IO_REPARSE_TAG_MOUNT_POINT {
         return Err("profile");
     }
+    let target = fs::read_link(parent).map_err(|_| "profile")?;
+    let local_drive = |dir: &Path| {
+        let Some(Component::Prefix(prefix)) = dir.components().next() else {
+            return false;
+        };
+        let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else {
+            return false;
+        };
+        let root = HSTRING::from(format!("{}:\\", char::from(drive)));
+        // SAFETY: root is a live, null-terminated drive root.
+        dir.is_absolute() && unsafe { GetDriveTypeW(&root) == DRIVE_FIXED }
+    };
+    if !local_drive(&target) {
+        return Err("profile");
+    }
+    let resolved = fs::canonicalize(&target).map_err(|_| "profile")?;
+    if !local_drive(&resolved)
+        || !fs::symlink_metadata(&resolved).is_ok_and(|m| m.is_dir() && !reparse_point(&m))
+    {
+        return Err("profile");
+    }
+    Ok(resolved)
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() && m.len() <= 1_048_576 && !m.permissions().readonly() => {
+        Ok(m)
+            if m.is_file()
+                && !reparse_point(&m)
+                && m.len() <= 1_048_576
+                && !m.permissions().readonly() =>
+        {
             fs::read(path).map(Some).map_err(|_| "profile")
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -161,7 +246,8 @@ pub(super) fn inherited_conflict() -> bool {
 }
 impl Profile {
     pub fn load(path: PathBuf) -> Result<Self> {
-        let before = read(&path)?;
+        let path = ProfilePath::new(path)?;
+        let before = read(&path.target)?;
         let root: Object =
             serde_json::from_slice(before.as_deref().unwrap_or(b"{}")).map_err(|_| "profile")?;
         let env = match root.0.get("env") {
@@ -299,15 +385,19 @@ impl Profile {
     }
 }
 
-fn replace(path: &Path, before: &Option<Vec<u8>>, next: &[u8]) -> Result<()> {
+fn replace(profile: &ProfilePath, before: &Option<Vec<u8>>, next: &[u8]) -> Result<()> {
     if next.len() > 1_048_576 {
         return Err("profile");
+    }
+    let path = &profile.target;
+    if destination(&profile.requested)? != *path {
+        return Err("conflict");
     }
     let mut tmp = NamedTempFile::new_in(path.parent().ok_or("profile")?).map_err(|_| "profile")?;
     tmp.write_all(next)
         .and_then(|_| tmp.as_file().sync_all())
         .map_err(|_| "profile")?;
-    if read(path)?.as_deref() != before.as_deref() {
+    if destination(&profile.requested)? != *path || read(path)?.as_deref() != before.as_deref() {
         return Err("conflict");
     }
     if before.is_none() {

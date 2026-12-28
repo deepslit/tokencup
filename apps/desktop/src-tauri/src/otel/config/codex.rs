@@ -1,4 +1,4 @@
-use super::{read, replace, Registration, Result};
+use super::{read, replace, ProfilePath, Registration, Result};
 use std::path::PathBuf;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -33,7 +33,7 @@ fn profile_override(doc: &DocumentMut) -> bool {
 }
 
 pub(in crate::otel) struct Profile {
-    path: PathBuf,
+    path: ProfilePath,
     before: Option<Vec<u8>>,
     doc: DocumentMut,
     addition: Option<String>,
@@ -41,7 +41,8 @@ pub(in crate::otel) struct Profile {
 
 impl Profile {
     pub(super) fn load(path: PathBuf) -> Result<Self> {
-        let before = read(&path)?;
+        let path = ProfilePath::new(path)?;
+        let before = read(&path.target)?;
         let doc = parse(before.as_deref().unwrap_or_default())?;
         Ok(Self {
             path,
