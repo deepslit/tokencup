@@ -13,6 +13,7 @@ import { Pager } from "@/components/ui/Pager";
 import { ReadFailed } from "@/components/ui/ReadFailed";
 import { Skeleton } from "@/components/ui/misc";
 import { Segmented } from "@/components/ui/Segmented";
+import { TokenTotal } from "@/components/ui/TokenTotal";
 import { useBreakdown, useQuotaShares, useRequests } from "@/data/queries";
 import { ShareCell, ShareHead, useShareView } from "@/components/quota/QuotaShare";
 import { cn } from "@/lib/cn";
@@ -159,7 +160,7 @@ function Breakdown({ by, range, rangeKey, scope, excluded, clear }: { rangeKey: 
                 <td className={td}>
                   <Name by={by} r={r} />
                 </td>
-                {by === "model" && <td className={cn(td, "num text-right")}>{int(totalTokens(r.tokens))}</td>}
+                {by === "model" && <td className={cn(td, "num text-right")}><TokenTotal counts={r.tokens} /></td>}
                 <td className={cn(td, "num text-right")}>{int(r.requests)}</td>
                 <td className={cn(td, "relative min-w-[140px]")}>
                   <i

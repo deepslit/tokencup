@@ -33,6 +33,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { tuned } from "@/lib/tone";
 import { Cost } from "@/components/ui/Cost";
 import { Units } from "@/components/ui/Units";
+import { TokenTotal } from "@/components/ui/TokenTotal";
 import { mixOfRows, type CostMix } from "@/lib/price";
 import { useRouteReady } from "@/perf/marks";
 
@@ -358,7 +359,7 @@ const Row = memo(function Row({
           )}
         </span>
       </td>
-      <Td>{int(totalTokens(m.tokens))}</Td>
+      <Td><TokenTotal counts={m.tokens} /></Td>
       <Td>{int(m.requests)}</Td>
       <Td est={m.timingEstimated}>
         <Units text={m.p50TtftMs ? `${(m.p50TtftMs / 1000).toFixed(2)}s` : "—"} />

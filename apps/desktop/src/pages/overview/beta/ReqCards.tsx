@@ -5,10 +5,11 @@ import { BucketTipLayer, useBucketTip, type TipRow } from "@/components/charts/b
 import { Sparkline } from "@/components/charts/Sparkline";
 import { useElementSize } from "@/components/charts/useElementSize";
 import { Cost } from "@/components/ui/Cost";
+import { TokenTotal } from "@/components/ui/TokenTotal";
 import { useBreakdown } from "@/data/queries";
 import { ERROR_KINDS, errorsByKindOf, type ErrorKind } from "@/lib/errors";
 import { ModelTokens } from "../ModelTokens";
-import { int, shortModel, tokens, totalTokens, usd } from "@/lib/format";
+import { int, shortModel, usd } from "@/lib/format";
 import { HARNESS, harnessMeta } from "@/lib/harness";
 import { mixOfSum } from "@/lib/price";
 import { previousRange, type RangeKey } from "@/lib/range";
@@ -169,7 +170,7 @@ export const BxModelCard = memo(function BxModelCard({ range, scope, rangeKey }:
               <div className="truncate text-[13px]">{shortModel(r.label)}</div>
               <div className="bx-meta truncate">
                 {r.harnesses.map((h) => harnessMeta(h).short).join(" · ")}
-                {` · ${tokens(totalTokens(r.tokens))} tok`}
+                {" · "}<TokenTotal counts={r.tokens} /> tok
                 {r.speed != null && ` · ${Math.round(r.speed)} tok/s`}
               </div>
             </div>
