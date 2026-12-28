@@ -15,7 +15,7 @@ import { HarnessLogo } from "@/components/ui/HarnessLogo";
 import { Segmented } from "@/components/ui/Segmented";
 import { BILLING_DAYS, Select } from "@/components/ui/Select";
 import { Skeleton } from "@/components/ui/misc";
-import { useDetectedPlans, useHistorySources, useQuotas, useRoi, useSettings, useSyncNow, useUpdateSettings, useWidgetVisibility } from "@/data/queries";
+import { useEnhancedCollection, useDetectedPlans, useHistorySources, useQuotas, useRoi, useSettings, useSyncNow, useUpdateSettings, useWidgetVisibility } from "@/data/queries";
 import { DEFAULT_PALETTE, PALETTE_SWATCHES, PALETTES, paletteOf, type PaletteId } from "@/lib/palette";
 import { useOsReducedMotion } from "@/lib/motionPref";
 import { cn } from "@/lib/cn";
@@ -589,6 +589,31 @@ function General({ s, update }: P) {
   );
 }
 
+function CollectionSetting({ tool }: { tool: "claude" | "codex" }) {
+  const { t } = useTranslation();
+  const { status, change, busy } = useEnhancedCollection(tool);
+  if (status.data === null || status.isPending) return null;
+  const label = t(`settings.${tool}Collection`);
+  const error = change.isError ? String(change.error) : "";
+  const message = error === "conflict" ? "conflict" : error === "profile" ? (tool === "codex" ? "codexProfile" : "profile")
+    : error || status.isError ? "failed" : status.data === "blocked" || status.data === "degraded" ? status.data : null;
+  return (
+    <div className="mt-3 border-t border-hairline-2 pt-1">
+      <Field label={label} desc={<>
+        {t(`settings.${tool}CollectionDesc`)}
+        <details className="mt-1 max-w-[70ch]">
+          <summary className="cursor-pointer text-ink-2">{t("settings.collectionPrivacy")}</summary>
+          <p className="mt-1">{t(tool === "codex" ? "settings.codexPrivacyDesc" : "settings.collectionPrivacyDesc")}</p>
+        </details>
+      </>}>
+        <Toggle checked={!!status.data && status.data !== "off"} disabled={busy || !status.data}
+          onChange={(enabled) => change.mutate(enabled)} label={label} />
+      </Field>
+      {message && <p role="alert" className="pb-1 text-[12px] text-bad">{t(`settings.collectionNotice.${message}`)}</p>}
+    </div>
+  );
+}
+
 function Sources({ s, update }: P) {
   const { t } = useTranslation();
   const sync = useSyncNow();
@@ -641,6 +666,8 @@ function Sources({ s, update }: P) {
           </ul>
         </details>
       )}
+      <CollectionSetting tool="claude" />
+      <CollectionSetting tool="codex" />
       {history.data && <HistorySources list={history.data} />}
       {/* with history sources (0.16.0), cc-switch's row is this switch (readCcSwitch kept in step by the backend) */}
       {history.isSuccess && !history.data?.some((x) => x.id === "cc-switch") && (

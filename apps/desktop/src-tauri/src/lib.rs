@@ -8,6 +8,7 @@ mod language;
 mod legacy;
 mod live_sessions;
 mod metrics;
+mod otel;
 mod platform;
 mod prices;
 mod providers;
@@ -85,6 +86,9 @@ fn command_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + '
     use devices::*;
     use history::{get_history_sources, set_history_source_enabled};
     use live_sessions::*;
+    use otel::{
+        get_claude_collection, get_codex_collection, set_claude_collection, set_codex_collection,
+    };
     use prices::{get_price_status, refresh_prices, set_manual_price};
     use providers::*;
     use updates::*;
@@ -139,6 +143,10 @@ fn command_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + '
         sync_now,
         get_settings,
         get_history_sources,
+        get_claude_collection,
+        set_claude_collection,
+        get_codex_collection,
+        set_codex_collection,
         set_history_source_enabled,
         set_settings,
         get_desktop_status,
@@ -233,6 +241,7 @@ pub fn run() {
                 };
             app.manage(state);
             let handle = app.handle();
+            otel::startup(handle);
             let window_work = windows::setup(handle, &settings, &data_dir)?;
             if let Some(prefs) = settings.sync.filter(|prefs| prefs.enabled) {
                 let app = handle.clone();
@@ -287,6 +296,8 @@ fn stop_workers<R: Runtime>(app: &tauri::AppHandle<R>, state: &AppState) {
     if let Ok(mut wrapped) = state.wrapped.lock() {
         wrapped.shutdown();
     }
+    state.claude_otel.shutdown();
+    state.codex_otel.shutdown();
     let _ = state.sync.send(sync::Request::Shutdown);
     state.prices.stop();
     state.devices.shutdown();

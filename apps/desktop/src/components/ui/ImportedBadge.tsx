@@ -10,6 +10,9 @@ import { useHistorySources } from "@/data/queries";
 export function ImportedBadge({ from }: { from: string }) {
   const { t } = useTranslation();
   const name = useHistorySources().data?.find((s) => s.id === from)?.name ?? from;
+  if (from === "claude-otel" || from === "codex-otel") {
+    return <span className="pl-badge shrink-0 text-ink-3" title={t(from === "codex-otel" ? "settings.codexCollection" : "settings.claudeCollection")}>OTel</span>;
+  }
   return (
     <span className="pl-badge shrink-0" style={{ "--badge": "var(--ink-3)" } as CSSProperties} title={t("history.markerHint", { name })}>
       <History size={10} />

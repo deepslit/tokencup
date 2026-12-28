@@ -1,6 +1,6 @@
 # Privacy
 
-- **Local only.** Tokencup reads harness logs on your machine and stores derived numbers in a local SQLite file. No telemetry, no accounts, no cloud.
+- **Local storage.** Tokencup reads harness logs on your machine and stores derived numbers in a local SQLite file. Tokencup has no analytics service or cloud account.
 - **Multi-device sync (off by default).** When you turn it on and pair your own devices, each sends the others usage summaries only: daily totals by tool, model and project, session totals for 30 days (no titles or prompts), quota snapshots keyed by hashed account ids. Devices talk directly over your LAN (or a VPN such as Tailscale you add yourself), encrypted and authenticated with keys made at pairing; no Tokencup server is involved. Project names can be withheld (setting "同步项目名称"). Unpairing deletes that device's data on this side. Spec: `docs/design/MULTI-DEVICE.md`.
 - **What is stored:** per-response token counts, model id, timestamps, cost, session id, working-directory path, git branch, tool names, the name of each command (not its arguments), paths of files the AI edited with line counts, a session title (first prompt, truncated). For projects where you turn on Git stats: commit hash, time, branch and subject line. Not stored in the database: prompt/response bodies, file contents, credentials.
 - **Year review by your own agent (optional):** if you choose "Create the prompt" in Wrapped, Tokencup writes a digest file in its data folder with yearly totals and a sample of your own prompts (shortened, with keys, tokens and emails masked). It goes nowhere unless you give it to your agent. You can delete it on the last Wrapped page.
@@ -11,7 +11,8 @@
   after that their quotas refresh with the normal poll, and each can be switched off.
 - **Unofficial endpoints:** some quota endpoints are not publicly documented and may change or be rate-limited. Offline sources (e.g. Codex `rate_limits` in session logs) are preferred when available.
 - **Price tables:** once a day, and sooner when a new model shows up, Tokencup downloads a public price table whole (models.dev, else LiteLLM's table via jsDelivr or GitHub). It sends nothing about you or the models you use. Settings can turn this off; bundled prices, manual prices and family estimates still work. Spec: `docs/design/PRICES.md`.
-- **Read-only:** Tokencup never modifies harness files or other apps' data.
+- **Enhanced Claude CLI collection (off by default).** Only switching this feature on or off changes Claude user settings. Tokencup adds or removes its own telemetry entries. Logs, scripts and other tools remain read-only. The local receiver discards identities and conversation content. Claude may include identity metadata in transit. On shared machines or with managed telemetry, review the [limitations](design/CLAUDE-OTEL.md) before opting in. Disable before uninstalling. Previously counted usage remains available.
+- **Enhanced Codex CLI collection (off by default).** Its independent switch manages only Tokencup's telemetry entries in the Codex user configuration. Codex can include tool output snippets and identity metadata even with prompt and answer logging disabled. Tokencup discards them. A different local process could occupy the port while Tokencup is closed. [Review the limitations](design/CODEX-OTEL.md) and switch off before uninstalling.
 - **Sharing:** Wrapped cards are rendered locally; project names can be hidden before export.
 
 ## App updates

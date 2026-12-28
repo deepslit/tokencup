@@ -17,6 +17,8 @@ commands.allow = [
     "get_subscription_roi", "get_subscription_history", "get_detected_plans", "get_recap",
     "get_year_wrapped", "get_wrapped_agent_prompt", "import_wrapped_agent", "clear_year_wrapped",
     "get_history_sources", "set_history_source_enabled",
+    "get_claude_collection", "set_claude_collection",
+    "get_codex_collection", "set_codex_collection",
     "get_sync_status", "sync_now", "get_settings", "set_settings", "get_desktop_status", "retry_desktop_settings", "show_widget",
     "get_devices", "start_pairing", "cancel_pairing", "pair_device", "unpair_device", "add_device_address",
     "hide_widget", "show_widget_menu", "open_main_window", "save_png",

@@ -31,6 +31,10 @@ export const tauriSource: DataSource = {
   getMergeCandidates: (a) => invoke(COMMANDS.getMergeCandidates, a),
   // 0.16.0, optional until B50: an older backend rejects them and the history UI stays hidden
   getHistorySources: () => invoke(COMMANDS.getHistorySources),
+  getClaudeCollection: () => invokeKnown(COMMANDS.getClaudeCollection),
+  setClaudeCollection: (a) => invoke(COMMANDS.setClaudeCollection, a),
+  getCodexCollection: () => invokeKnown(COMMANDS.getCodexCollection),
+  setCodexCollection: (a) => invoke(COMMANDS.setCodexCollection, a),
   setHistorySourceEnabled: (a) => invoke(COMMANDS.setHistorySourceEnabled, a),
   getSessions: (a) => invoke(COMMANDS.getSessions, a),
   rateSession: (a) => invoke(COMMANDS.rateSession, a),

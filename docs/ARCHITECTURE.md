@@ -51,6 +51,8 @@
 - Windows: `main` (dashboard), `widget` (frameless, transparent, always-on-top, skip taskbar, Mica/Acrylic on Windows, vibrancy on macOS), tray icon with today's cost (tooltip on Windows, title on macOS, label and first menu line on Linux).
 - Data dir: `tokencup_store::default_data_dir()` — `$TOKENCUP_DATA_DIR` if set (every `cargo` run in this repo sets it to `.dev/data`), else the OS data dir + `dev.tokencup.app` (same as Tauri `app_data_dir()`). It holds `tokencup.db`, the price cache, webview data and logs; the desktop app and CLI share it. Folder layout: `docs/DEV-ENVIRONMENT.md`.
 
+- [Enhanced Claude CLI collection](design/CLAUDE-OTEL.md) and [enhanced Codex CLI collection](design/CODEX-OTEL.md) are independently off by default. Only an explicit toggle can add or remove Tokencup's own telemetry entries in the respective user settings. The tools share a loopback OTLP/HTTP listener with separate random paths. Disabling the last one releases the port. Native usage takes precedence for each session.
+
 ## Harness data locations (override with env vars for tests)
 Other apps' SQLite databases are opened only through `tokencup_sqlite_ro::open` (or the Antigravity reader in
 `collector/common/database`): nothing in their folders is created, written or deleted, and rows still in their WAL are

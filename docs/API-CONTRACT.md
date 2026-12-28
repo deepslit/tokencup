@@ -94,6 +94,10 @@ The model id in `UsageEvent`, request detail, prices, rollups and sync denotes a
 | `open_main_window` | `{ path? }` | `void` | shows the main window; `path` (starting with `/`) routes it via `app://navigate` |
 | `show_widget_menu` | – | `void` | native right-click menu on the widget: size, always-on-top, click-through, hide on fullscreen, open, settings, hide, quit | |
 | `get_history_sources` | – | `HistorySource[]` | other trackers found and what each imported (0.16.0) |
+| `get_claude_collection` | – | `ClaudeCollection` | Cached local status. `off` by default, `on` while listening, `blocked` when configured but stopped, `degraded` after a write failure. |
+| `set_claude_collection` | `{ enabled: boolean }` | `ClaudeCollection` | Main window only. Explicit local opt-in or removal of managed Claude settings. Rejections include `conflict`, `profile`, `port`, `database`. Keeps prior usage. [Details](design/CLAUDE-OTEL.md) |
+| `get_codex_collection` | – | `CollectionStatus` | Local Codex status, independently `off` by default. Same states as `ClaudeCollection`. |
+| `set_codex_collection` | `{ enabled: boolean }` | `CollectionStatus` | Main window only. Adds or removes owned Codex OTLP settings. Same errors as Claude. Prior usage survives. [Details](design/CODEX-OTEL.md) |
 | `set_history_source_enabled` | `id, enabled` | `HistorySource[]` | off removes that source's imported rows (0.16.0) |
 | `fit_widget` | `height` | `void` | widget only: height (logical px) follows the visible content, clamped to the size's maximum (0.15.0) | |
 | `get_live_sessions` | – | `LiveSession[]` | not ended, or ended < 10 min ago; spec `docs/design/LIVE-SESSIONS.md` |

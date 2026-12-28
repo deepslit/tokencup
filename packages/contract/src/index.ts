@@ -64,6 +64,8 @@ import type {
 } from "./types";
 
 export * from "./types";
+export type CollectionStatus = "off" | "on" | "blocked" | "degraded";
+export type ClaudeCollection = CollectionStatus;
 
 /** Tauri command names (snake_case, as registered in Rust). */
 export const COMMANDS = {
@@ -122,6 +124,10 @@ export const COMMANDS = {
   showWidgetMenu: "show_widget_menu",
   fitWidget: "fit_widget",
   getHistorySources: "get_history_sources",
+  getClaudeCollection: "get_claude_collection",
+  setClaudeCollection: "set_claude_collection",
+  getCodexCollection: "get_codex_collection",
+  setCodexCollection: "set_codex_collection",
   setHistorySourceEnabled: "set_history_source_enabled",
   getLiveSessions: "get_live_sessions",
   getProviders: "get_providers",
@@ -280,6 +286,10 @@ export interface DataSource {
    * (docs/design/HISTORY-SOURCES.md). Optional until backend B50 lands.
    */
   getHistorySources?(): Promise<HistorySource[]>;
+  getClaudeCollection?(): Promise<ClaudeCollection>;
+  setClaudeCollection?(args: { enabled: boolean }): Promise<ClaudeCollection>;
+  getCodexCollection?(): Promise<CollectionStatus>;
+  setCodexCollection?(args: { enabled: boolean }): Promise<CollectionStatus>;
   /** Turn one history source on or off; off removes its imported rows. Returns the updated list. */
   setHistorySourceEnabled?(args: { id: string; enabled: boolean }): Promise<HistorySource[]>;
   /** `history://updated`: a source was found, progressed or finished importing. */

@@ -18,6 +18,8 @@ pub use stats::SourceUsage;
 
 pub(super) const DAY: i64 = 86_400_000;
 const LEGACY_KEY: &str = "cc-switch:history";
+const CLAUDE_OTEL: &str = "claude-otel";
+const CODEX_OTEL: &str = "codex-otel";
 
 fn cursor_key(id: &str) -> String {
     format!("history:cursor:{id}")
@@ -113,6 +115,55 @@ fn claim(row: &rusqlite::Row<'_>, from: usize) -> rusqlite::Result<Claim> {
 }
 
 impl Store {
+    /// Native logs and OTLP have different event IDs. Prefer the entire native
+    /// session even when its first usage arrives long after a telemetry batch.
+    pub fn record_otel(&mut self, events: &[UsageEvent]) -> StoreResult<Changes> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut affected = Affected::default();
+        {
+            let mut add = tx.prepare_cached(
+                "INSERT OR IGNORE INTO history_candidates
+                    (id,source,priority,part,harness,rank,session_id,message_id,from_ms,to_ms,model,payload)
+                 SELECT ?1, ?2, ?3, 'live', ?8, 3, ?4, NULL, ?5, ?5, ?6, ?7
+                 WHERE NOT EXISTS (SELECT 1 FROM events
+                     WHERE harness=?8 AND session_id=?4 AND imported=0)"
+            )?;
+            for event in events {
+                let source = match event.harness {
+                    Harness::Claude if event.id.starts_with("claude-otel:") => CLAUDE_OTEL,
+                    Harness::Codex if event.id.starts_with("codex-otel:") => CODEX_OTEL,
+                    _ => continue,
+                };
+                let harness = event.harness.as_str();
+                if add.execute(params![
+                    event.id,
+                    source,
+                    SOURCES.len(),
+                    event.session_id,
+                    event.ts_ms,
+                    event.model,
+                    serde_json::to_string(event)?,
+                    harness
+                ])? > 0
+                {
+                    affected
+                        .sessions
+                        .insert((harness.into(), event.session_id.clone()));
+                    affected.time(harness, event.ts_ms);
+                }
+            }
+        }
+        if affected.sessions.is_empty() {
+            return Ok(Changes::default());
+        }
+        let changes = reconcile(&tx, &mut self.resolver, self.pricer.as_deref(), affected)?;
+        crate::heavy_reads::refresh(&tx)?;
+        tx.commit()?;
+        Ok(changes)
+    }
+
     pub fn history_cursor(&self, id: &str) -> StoreResult<Cursor> {
         if let Some(cursor) = self.kv_get(&cursor_key(id))? {
             return Ok(cursor);
@@ -457,6 +508,21 @@ pub(crate) fn reconcile(
         changes.removed += delete_active(conn,
             "harness = ?1 AND session_id = ?2 AND history_rank IN (2, 3) AND (history_source != ?3 OR ?4)",
             params![harness, session, source, own], &mut affected)?;
+        if own && matches!(harness.as_str(), "claude" | "codex") {
+            conn.prepare_cached(
+                "DELETE FROM history_candidates INDEXED BY history_session_claim
+                WHERE harness = ?1 AND session_id = ?2 AND rank IN (2, 3) AND source = ?3",
+            )?
+            .execute(params![
+                harness,
+                session,
+                if harness == "codex" {
+                    CODEX_OTEL
+                } else {
+                    CLAUDE_OTEL
+                }
+            ])?;
+        }
         if !own {
             pending(
                 conn,
