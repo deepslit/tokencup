@@ -5,8 +5,10 @@ import { BucketTipLayer, useBucketTip, type TipRow } from "@/components/charts/b
 import { Sparkline } from "@/components/charts/Sparkline";
 import { useElementSize } from "@/components/charts/useElementSize";
 import { Cost } from "@/components/ui/Cost";
+import { TokenTotal } from "@/components/ui/TokenTotal";
 import { useBreakdown } from "@/data/queries";
 import { ERROR_KINDS, errorsByKindOf, type ErrorKind } from "@/lib/errors";
+import { ModelTokens } from "../ModelTokens";
 import { int, shortModel, usd } from "@/lib/format";
 import { HARNESS, harnessMeta } from "@/lib/harness";
 import { mixOfSum } from "@/lib/price";
@@ -155,7 +157,12 @@ export const BxModelCard = memo(function BxModelCard({ range, scope, rangeKey }:
   const when = rangeKey === "today" ? t("beta.model.yesterday") : t("beta.model.previous");
   const foot = !top || total <= 0 ? t("beta.model.footNone") : top.d == null ? t("beta.model.footNew", { model: shortModel(top.r.label), p: Math.round((top.r.costUsd / total) * 100) }) : t(top.d >= 0 ? "beta.model.footUp" : "beta.model.footDown", { model: shortModel(top.r.label), p: Math.round((top.r.costUsd / total) * 100), when, d: Math.round(Math.abs(top.d)) });
   return (
-    <BxCard role="neu" span={6} light={L_MODEL} q={t("beta.model.q")} scope={rangeName} foot={<Rich text={foot} />}>
+    <BxCard role="neu" span={6} light={L_MODEL} q={t("beta.model.q")}
+      scope={<span className="flex items-center gap-3 text-[12px]">
+        <ModelTokens rows={cur} rangeKey={rangeKey} />
+        <span className="bx-scope">{rangeName}</span>
+      </span>}
+      foot={<Rich text={foot} />}>
       <div className="mt-2.5">
         {rows.map(({ r, d }) => (
           <div key={r.key} className="bx-row" style={{ gridTemplateColumns: "minmax(0, 1fr) 110px 98px 58px" }}>
@@ -163,6 +170,7 @@ export const BxModelCard = memo(function BxModelCard({ range, scope, rangeKey }:
               <div className="truncate text-[13px]">{shortModel(r.label)}</div>
               <div className="bx-meta truncate">
                 {r.harnesses.map((h) => harnessMeta(h).short).join(" · ")}
+                {" · "}<TokenTotal counts={r.tokens} /> tok
                 {r.speed != null && ` · ${Math.round(r.speed)} tok/s`}
               </div>
             </div>

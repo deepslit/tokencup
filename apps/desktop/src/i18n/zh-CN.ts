@@ -124,6 +124,9 @@ const zh = {
     spendToday: "今日花费",
     spendRange: "期间花费",
     tokens: "Token 总量",
+    modelTokens: "模型 Token 用量",
+    matchedTokens: "匹配模型合计",
+    freshInput: "非缓存输入",
     cacheHit: "缓存命中",
     cacheSaved: "省下 {{amount}}",
     requests: "请求数",
@@ -520,7 +523,7 @@ const zh = {
   },
   models: {
 
-    subtitle: "速度 · 成本 · 口碑",
+    subtitle: "Token 用量 · 速度 · 成本 · 口碑",
     quadrant: "速度 × 成本",
     quadrantHint: "气泡大小 = 请求数",
     fast: "快",
