@@ -41,6 +41,25 @@ const DASHBOARD_POSITION_KEY: &str = "main_bounds";
 #[cfg(windows)]
 const WIDGET_FRAME_TIMEOUT: Duration = Duration::from_millis(300);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchMode {
+    Dashboard,
+    Tray,
+}
+
+impl LaunchMode {
+    pub fn from_args(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Self {
+        if args
+            .into_iter()
+            .any(|arg| arg.as_ref() == crate::AUTOSTART_ARG)
+        {
+            Self::Tray
+        } else {
+            Self::Dashboard
+        }
+    }
+}
+
 pub struct WindowState {
     ui: Mutex<Widget>,
     dashboard: Mutex<Dashboard>,
@@ -167,6 +186,17 @@ struct VisibilityChange {
 }
 
 impl Widget {
+    // A tray launch defers the saved widget until the first dashboard open.
+    // An explicit toggle (even one still being persisted) takes precedence.
+    fn resume_saved_widget(&mut self) -> bool {
+        if self.wanted || !self.prefs.enabled || self.pending_enabled.is_some() {
+            return false;
+        }
+        self.wanted = true;
+        self.fullscreen = self.prefs.hide_on_fullscreen && platform::fullscreen();
+        true
+    }
+
     fn begin_visibility(&mut self, visible: bool) -> VisibilityChange {
         self.visibility_version = self.visibility_version.wrapping_add(1);
         VisibilityChange {
@@ -712,6 +742,10 @@ fn open_dashboard<R: Runtime>(
         &window,
         pending.as_ref().and_then(|request| request.path.as_deref()),
     )?;
+    let resume = state.ui.lock().is_ok_and(|mut ui| ui.resume_saved_widget());
+    if resume && reconcile_widget(app, Instant::now()).is_err() {
+        log::warn!("Could not restore the widget after login");
+    }
     Ok(())
 }
 
@@ -1545,6 +1579,7 @@ pub fn setup(
     app: &AppHandle,
     settings: &AppSettings,
     data_dir: &std::path::Path,
+    launch: LaunchMode,
 ) -> Result<Receiver<()>, Box<dyn std::error::Error>> {
     let positions = {
         let state = app.state::<AppState>();
@@ -1561,7 +1596,7 @@ pub fn setup(
     };
     let (wake, receiver) = mpsc::sync_channel(1);
     app.manage(WindowState {
-        ui: Mutex::new(initial_widget(settings)),
+        ui: Mutex::new(initial_widget(settings, launch)),
         dashboard: Mutex::default(),
         positions: Mutex::new(positions),
         webview_dir: data_dir.join("webview"),
@@ -1571,16 +1606,18 @@ pub fn setup(
     });
     setup_tray(app)?;
     crate::updates::start(app, settings)?;
-    open_main(app)?;
+    if launch == LaunchMode::Dashboard {
+        open_main(app)?;
+    }
     apply_settings(app, settings);
     Ok(receiver)
 }
 
-fn initial_widget(settings: &AppSettings) -> Widget {
+fn initial_widget(settings: &AppSettings, launch: LaunchMode) -> Widget {
     Widget {
         prefs: settings.widget.clone(),
         theme: settings.theme,
-        wanted: settings.widget.enabled,
+        wanted: launch == LaunchMode::Dashboard && settings.widget.enabled,
         phase: Phase::Absent,
         generation: 0,
         visible: false,
@@ -2352,6 +2389,43 @@ mod tests {
     }
 
     #[test]
+    fn only_login_launches_stay_in_the_tray() {
+        assert_eq!(LaunchMode::from_args(["tokencup"]), LaunchMode::Dashboard);
+        assert_eq!(
+            LaunchMode::from_args(["tokencup", "--autostart-off"]),
+            LaunchMode::Dashboard
+        );
+        assert_eq!(
+            LaunchMode::from_args(["tokencup", "--autostart"]),
+            LaunchMode::Tray
+        );
+        assert_eq!(
+            LaunchMode::from_args(vec![String::from("--autostart")]),
+            LaunchMode::Tray
+        );
+    }
+
+    #[test]
+    fn tray_defers_saved_widget_and_respects_explicit_toggles() {
+        let mut settings = tokencup_insights::settings::defaults();
+        settings.widget.enabled = true;
+        settings.widget.hide_on_fullscreen = false;
+        let mut ui = initial_widget(&settings, LaunchMode::Tray);
+        assert!(ui.prefs.enabled);
+        assert_eq!(widget_action(&ui), None);
+        assert_eq!(poll_cadence(&ui), (false, false));
+        assert!(ui.resume_saved_widget());
+        assert_eq!(widget_action(&ui), Some(true));
+        assert!(!ui.resume_saved_widget());
+        let _ = ui.begin_visibility(false);
+        assert!(!ui.resume_saved_widget());
+        assert_eq!(widget_action(&ui), None);
+        assert!(initial_widget(&settings, LaunchMode::Dashboard).wanted);
+        settings.widget.enabled = false;
+        assert!(!initial_widget(&settings, LaunchMode::Tray).resume_saved_widget());
+    }
+
+    #[test]
     fn cold_dashboard_uses_its_config_label_and_initial_deep_link() {
         use tauri::test::{mock_builder, mock_context, noop_assets};
 
@@ -2369,7 +2443,7 @@ mod tests {
         let settings = tokencup_insights::settings::defaults();
         let (wake, _) = mpsc::sync_channel(1);
         let state = WindowState {
-            ui: Mutex::new(initial_widget(&settings)),
+            ui: Mutex::new(initial_widget(&settings, LaunchMode::Tray)),
             dashboard: Mutex::default(),
             positions: Mutex::default(),
             webview_dir: std::path::PathBuf::new(),
@@ -2451,7 +2525,7 @@ mod tests {
     fn widget_visibility_commits_only_after_success_and_rejects_stale_rollbacks() {
         let mut settings = tokencup_insights::settings::defaults();
         settings.widget.enabled = false;
-        let mut ui = initial_widget(&settings);
+        let mut ui = initial_widget(&settings, LaunchMode::Dashboard);
         let failed = ui.begin_visibility(true);
         assert!(ui.visibility_save.is_none());
         ui.finish_visibility(&failed, false, None).unwrap();
@@ -2486,7 +2560,7 @@ mod tests {
     fn widget_lifecycle_tracks_toggle_setting_and_fullscreen() {
         let mut settings = tokencup_insights::settings::defaults();
         settings.widget.enabled = false;
-        let mut ui = initial_widget(&settings);
+        let mut ui = initial_widget(&settings, LaunchMode::Dashboard);
         assert_eq!(widget_action(&ui), None);
         ui.wanted = !ui.wanted; // Hotkey toggles desired widget visibility.
         assert_eq!(widget_action(&ui), Some(true));
@@ -2512,7 +2586,7 @@ mod tests {
     #[test]
     fn widget_poller_parks_without_a_deadline() {
         let settings = tokencup_insights::settings::defaults();
-        let mut ui = initial_widget(&settings);
+        let mut ui = initial_widget(&settings, LaunchMode::Dashboard);
         ui.prefs.click_through = true;
         ui.prefs.hide_on_fullscreen = true;
         assert_eq!(poll_cadence(&ui), (false, false));

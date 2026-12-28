@@ -761,7 +761,7 @@ const en: Dict = {
     retryFailed: "Still unavailable. Try changing this setting.",
     hotkeyRecording: "Press keys…",
     general: "General",
-    launchOnStartup: "Launch at login",
+    launchOnStartup: "Start in the system tray at login",
     redact: "Hide project names when sharing",
     redactDesc: "Wrapped and share cards show “Project A / B / C” instead.",
     sources: "Data sources",

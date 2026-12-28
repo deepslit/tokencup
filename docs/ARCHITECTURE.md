@@ -49,6 +49,7 @@
 - Safety net: a full incremental sync every 5 minutes.
 - Quota: poll every `quota_poll_minutes` (default 5) for providers enabled in settings; offline sources (Codex rollout) refresh on every sync → `quota://updated`.
 - Windows: `main` (dashboard), `widget` (frameless, transparent, always-on-top, skip taskbar, Mica/Acrylic on Windows, vibrancy on macOS), tray icon with today's cost (tooltip on Windows, title on macOS, label and first menu line on Linux).
+- Login launches pass `--autostart` and create only the tray. Duplicate login launches leave the running instance alone. A tray click or manual launch opens the dashboard and restores an enabled widget. The tray menu and shortcut can also open the widget independently. Closing the last window releases dashboard response caches and idle readers while incremental collection and alerts continue.
 - Data dir: `tokencup_store::default_data_dir()` — `$TOKENCUP_DATA_DIR` if set (every `cargo` run in this repo sets it to `.dev/data`), else the OS data dir + `dev.tokencup.app` (same as Tauri `app_data_dir()`). It holds `tokencup.db`, the price cache, webview data and logs; the desktop app and CLI share it. Folder layout: `docs/DEV-ENVIRONMENT.md`.
 
 ## Harness data locations (override with env vars for tests)
